@@ -22,13 +22,14 @@ wired into the PostgreSQL-mandatory terminal gate (`ci-gate.needs`), and is also
 runnable locally.
 
 Per `version-support-policy.md` (VSP-R006), `integration-mariadb` is a **matrix of
-the four supported MariaDB LTS lines** — 10.11, 11.4, 11.8, 12.3 — each a pinned
-digest driving the full qualification independently. The verifier's version prefix
-is the matrix leg's exact LTS prefix (`10.11.` / `11.4.` / `11.8.` / `12.3.`),
-passed as `MARIADB_QUAL_VERSION_PREFIX`. MariaDB qualification is independent of
-MySQL's, and all four lines were verified live to need no version-specific catalog
-SQL (including `information_schema.INNODB_LOCKS` / `INNODB_LOCK_WAITS`, which
-MariaDB retains across every supported generation and MySQL 8.0 removed).
+the six qualified MariaDB lines** — the LTS lines 10.11, 11.4, 11.8, 12.3 and the
+current rolling releases 13.0, 13.1 — each a pinned digest driving the full
+qualification independently. The verifier's version prefix is the matrix leg's
+exact prefix (`10.11.` / `11.4.` / `11.8.` / `12.3.` / `13.0.` / `13.1.`), passed
+as `MARIADB_QUAL_VERSION_PREFIX`. MariaDB qualification is independent of MySQL's,
+and all lines were verified live to need no version-specific catalog SQL (including
+`information_schema.INNODB_LOCKS` / `INNODB_LOCK_WAITS`, which MariaDB retains
+across every supported generation and MySQL 8.0 removed).
 
 ## Coverage receipt — live vs fixture (explicit)
 
@@ -49,8 +50,8 @@ MariaDB retains across every supported generation and MySQL 8.0 removed).
   Dev Image seeded by `examples/mariadb-init.sql` (read-only `signals_ro` with
   `SELECT, PROCESS` + deterministic schema/workload). Defaults to 11.4.13
   (`mariadb@sha256:250e1609…`); `MARIADB_IMAGE` + `EXPECTED_VERSION_PREFIX`
-  override it so any qualified LTS line (10.11 / 11.8 / 12.3) can be driven
-  locally. A dedicated container name so a developer's own MariaDB container is
+  override it so any qualified line (10.11 / 11.8 / 12.3 / 13.0 / 13.1) can be
+  driven locally. A dedicated container name so a developer's own MariaDB container is
   never touched. In CI the MariaDB is a per-leg service container seeded by a job
   step; the fixture script is the local path.
 - **Producer** — `cmd/signals` + `cmd/signalsctl` (`collect now --force`,
@@ -73,8 +74,8 @@ MariaDB retains across every supported generation and MySQL 8.0 removed).
   `query_results` row whose decoded row count equals `query_runs.row_count`.
 - **Given** two cycles + a daemon restart, **when** snapshots are enumerated,
   **then** each is a distinct ULID (no overwrite), `engine=mariadb`, version
-  matching the matrix leg's LTS prefix (`10.11.` / `11.4.` / `11.8.` / `12.3.`),
-  and the restart appends.
+  matching the matrix leg's prefix (`10.11.` / `11.4.` / `11.8.` / `12.3.` /
+  `13.0.` / `13.1.`), and the restart appends.
 - **Given** one exact snapshot exported through the production exporter, **then**
   `metadata.json` declares `engine=mariadb` + `engine_version`;
   `collector_status.json` / `query_catalog.json` contain only MariaDB collectors;
@@ -89,9 +90,9 @@ MariaDB retains across every supported generation and MySQL 8.0 removed).
 - **MDLQ-R002** — Each enumerated MariaDB snapshot passes `VerifyCadenceSnapshot`
   with `engine="mariadb"`, `expected=ExpectedCollectorsFor("mariadb")`, and the
   running leg's `versionPrefix` (`MARIADB_QUAL_VERSION_PREFIX`, one of `10.11.` /
-  `11.4.` / `11.8.` / `12.3.`; default `11.`): engine/version, exactly the expected
-  collector set, every collector `status='success'`, reconciled result evidence,
-  snapshot_id match.
+  `11.4.` / `11.8.` / `12.3.` / `13.0.` / `13.1.`; default `11.`): engine/version,
+  exactly the expected collector set, every collector `status='success'`,
+  reconciled result evidence, snapshot_id match.
 - **MDLQ-R003** — A legitimate zero-row success (`mariadb_replication_status_v1` on a
   standalone server) passes; it is never a failure.
 - **MDLQ-R004** — One exact snapshot passes `VerifyExportReconciliation`:
@@ -100,10 +101,11 @@ MariaDB retains across every supported generation and MySQL 8.0 removed).
 - **MDLQ-R005** — The MariaDB live qualification runs in CI as a pinned
   `integration-mariadb` job and is a dependency of the terminal `ci-gate` (so it
   routes through the same PostgreSQL-mandatory gate, #528 req #4).
-- **MDLQ-R006** — `integration-mariadb` is a matrix of the four supported MariaDB
-  LTS lines (10.11, 11.4, 11.8, 12.3), each a pinned digest running the full
-  qualification independently with its own `MARIADB_QUAL_VERSION_PREFIX`; dropping
-  a required LTS leg is caught by `TestMariaDBVersionMatrixQualifiesLTS` (VSP-R006).
+- **MDLQ-R006** — `integration-mariadb` is a matrix of the six qualified MariaDB
+  lines — the LTS lines 10.11, 11.4, 11.8, 12.3 and the current rolling releases
+  13.0, 13.1 — each a pinned digest running the full qualification independently
+  with its own `MARIADB_QUAL_VERSION_PREFIX`; dropping a required leg is caught by
+  `TestMariaDBVersionMatrixQualifiesLTS` (VSP-R006).
 
 ## Invariants
 
@@ -123,8 +125,8 @@ MariaDB retains across every supported generation and MySQL 8.0 removed).
 
 ## Constraints
 
-- Pinned MariaDB images by digest (one per LTS leg); per-leg version-prefix guard
-  (`10.11.` / `11.4.` / `11.8.` / `12.3.`). No cloud/AWS.
+- Pinned MariaDB images by digest (one per leg); per-leg version-prefix guard
+  (`10.11.` / `11.4.` / `11.8.` / `12.3.` / `13.0.` / `13.1.`). No cloud/AWS.
 - The live test is `//go:build mariadb_live` and SKIPs unless `MARIADB_QUAL_*` is set
   by the orchestrator.
 

@@ -14,12 +14,12 @@ it agrees with them (umbrella-owns-decisions).
 
 **Given:** the MariaDB version policy. **When:** `version-support-policy.md` and
 `mariadb-support.md` are compared. **Then:** both state MariaDB 10.11 + 11.4 +
-11.8 + 12.3 LTS as the qualified (live CI) lines, other maintained releases
-best-effort, 10.6-and-earlier unsupported — no independent or conflicting claim,
-and both state MariaDB qualification is independent of MySQL. **Expected Result:**
-The shared matrix is the single source; the `integration-mariadb` matrix covering
-the four LTS lines is enforced by `TestMariaDBVersionMatrixQualifiesLTS` (TC-VSP-04).
-Agreement is by citation.
+11.8 + 12.3 LTS + 13.0 + 13.1 rolling as the qualified (live CI) lines, 10.6 LTS
+(community-EOL) and other maintained releases best-effort, pre-10.x unsupported —
+no independent or conflicting claim, and both state MariaDB qualification is
+independent of MySQL. **Expected Result:** The shared matrix is the single source;
+the `integration-mariadb` matrix covering the six qualified lines is enforced by
+`TestMariaDBVersionMatrixQualifiesLTS` (TC-VSP-04). Agreement is by citation.
 
 ---
 
