@@ -29,15 +29,15 @@ the current maintained MariaDB **LTS** lines **and the current rolling releases*
 each a separate pinned live leg; MariaDB qualification is **independent of MySQL**
 and one line never implies another. For MariaDB:
 
-- **Qualified (live CI):** MariaDB **10.11 LTS** (10.11.19), **11.4 LTS** (11.4.13),
-  **11.8 LTS** (11.8.9), **12.3 LTS** (12.3.3), and the current rolling releases
-  **13.0** and **13.1** — each a pinned digest in the `integration-mariadb` matrix,
-  all 15 collectors `status=success`. Verified live with no version-specific SQL
-  needed.
-- **Best-effort:** **10.6 LTS** (community EOL 2026-07-06 — demoted from qualified,
-  not dropped: collected, never rejected) and other maintained 10.x / 11.x / 12.x /
-  13.x releases and non-pinned patch releases. The MariaDB-native catalog SQL is
-  stable across these, but they are not pinned in CI.
+- **Qualified (live CI):** MariaDB **10.6 LTS** (10.6.28), **10.11 LTS** (10.11.19),
+  **11.4 LTS** (11.4.13), **11.8 LTS** (11.8.9), **12.3 LTS** (12.3.3), and the
+  current rolling releases **13.0** and **13.1** — each a pinned digest in the
+  `integration-mariadb` matrix, all 15 collectors `status=success`. Verified live
+  with no version-specific SQL needed. 10.6 is actively maintained (community
+  server 10.6.28) and qualified under the retain-EOL policy.
+- **Best-effort:** other maintained 10.x / 11.x / 12.x / 13.x releases and
+  non-pinned patch releases. The MariaDB-native catalog SQL is stable across these,
+  but they are not pinned in CI.
 - **Unsupported:** any line lacking the `information_schema.INNODB_*` views the
   catalog reads (pre-10.x generations).
 - **Unknown versions** are collected best-effort with the real `engine_version`
@@ -92,7 +92,7 @@ state, and Galera (wsrep) cluster status. The workload identity is the MariaDB
 | ID | Rule |
 |----|------|
 | **MDS-R001** | This support page carries no independent support claim: the version matrix, grants, defaults, collectors, and identity are owned by the cited specs and this page agrees with them (VSP-R005). |
-| **MDS-R002** | MariaDB support claims distinguish qualified (live CI: 10.11 + 11.4 + 11.8 + 12.3 LTS + 13.0 + 13.1 rolling) from best-effort (incl. 10.6 LTS, community-EOL) and unsupported, per `version-support-policy.md`; one image never qualifies another line, and MySQL qualification never implies MariaDB (VSP-R006). |
+| **MDS-R002** | MariaDB support claims distinguish qualified (live CI: 10.6 + 10.11 + 11.4 + 11.8 + 12.3 LTS + 13.0 + 13.1 rolling) from best-effort and unsupported, per `version-support-policy.md`; one image never qualifies another line, and MySQL qualification never implies MariaDB (VSP-R006). |
 
 ## Traceability
 
