@@ -95,7 +95,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg: [14, 15, 16, 17, 18]
+        pg: [14, 15, 16, 17, 18, 19]
     services:
       postgres:
         image: postgres:${{ matrix.pg }}
@@ -630,7 +630,7 @@ jobs:
   # #528 — M0 PostgreSQL lock. Branch protection is not a reliable control on
   # a single-maintainer account, so the guarantee lives IN the workflow: this
   # terminal job depends on every gate and FAILS the whole run unless each one
-  # succeeded — PostgreSQL explicitly (integration-pg across 14-18 +
+  # succeeded — PostgreSQL explicitly (integration-pg across 14-19 +
   # built-image-smoke). `if: always()` means it runs even when a dependency
   # fails OR is skipped, so a silently-skipped PostgreSQL job turns the run red
   # here rather than passing unnoticed. A Signals change can therefore never go
