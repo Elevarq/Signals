@@ -26,9 +26,11 @@ established support matrix is unchanged and referenced, not expanded.
 ## Per-engine matrix (each vendor on its own terms)
 
 ### PostgreSQL (community major-version model)
-- **Qualified:** 14, 15, 16, 17, 18 — the `integration-pg` CI matrix (live service
-  containers `postgres:14`…`18`), the established 1.x support matrix. Unchanged by
-  this policy.
+- **Qualified:** 14, 15, 16, 17, 18, 19 — the `integration-pg` CI matrix (live
+  service containers `postgres:14`…`19`). PostgreSQL 19 is forward-ported from
+  the 1.x line (#830). 14 is retained though upstream-EOL: per the retain-EOL
+  policy we drop a version only on an unpatched security problem with real
+  attack surface, never on the upstream calendar alone.
 
 ### MySQL (LTS + Innovation model; driver: go-sql-driver/mysql)
 **Principle:** Signals qualifies the relevant MySQL **LTS** releases and may
