@@ -756,7 +756,7 @@ Replay Tier-1 columns + index-inventory collectors (17 collectors).
 
 Spec: `specifications/mariadb-live-qualification.md` (ACTIVE, MDLQ-R001..R006,
 INV-MDLQ-01..03). The normal cmd/signals daemon collects a real MariaDB (CI
-service container `integration-mariadb`, a four-leg LTS matrix, + local Dev
+service container `integration-mariadb`, a six-leg matrix (4 LTS + 2 rolling), + local Dev
 Image) and exports through the production exporter; success asserted as
 status='success' with reconciled evidence. Verifier shared with
 SingleStore/MySQL (engine-generic). Harness:
@@ -767,11 +767,11 @@ SingleStore/MySQL (engine-generic). Harness:
 | Rule ID | Rule Summary | Test ID(s) | Coverage Status | Evidence Type | Notes |
 |---------|-------------|------------|-----------------|---------------|-------|
 | MDLQ-R001 | Producer is the normal cmd/signals daemon; never direct Collect/CatalogFor or a standalone ZIP writer | TestMariaDBLiveCadenceQualification, TestMariaDBLiveExportReconciliation | COVERED | INTEGRATION | `//go:build mariadb_live`; driven by scripts/mariadb-live-qual.sh against the pinned MariaDB (CI service + local Dev Image). |
-| MDLQ-R002 | Each MariaDB snapshot passes VerifyCadenceSnapshot (engine=mariadb, every collector status='success', reconciled evidence, ids unique, restart appends) | TestMariaDBLiveCadenceQualification | COVERED | INTEGRATION | #638. All 15 collectors success on all four LTS lines (10.11/11.4/11.8/12.3), local runs; per-leg version prefix via MARIADB_QUAL_VERSION_PREFIX. |
-| MDLQ-R003 | Legitimate empty results are successes, never failures | TestMariaDBLiveCadenceQualification | COVERED | INTEGRATION | MariaDB catalog is all-green under SELECT,PROCESS across all four LTS lines (perf_schema-gated + replication/Galera standalone = legitimate empties). |
+| MDLQ-R002 | Each MariaDB snapshot passes VerifyCadenceSnapshot (engine=mariadb, every collector status='success', reconciled evidence, ids unique, restart appends) | TestMariaDBLiveCadenceQualification | COVERED | INTEGRATION | #638/#832. All 15 collectors success on all six lines (10.11/11.4/11.8/12.3 LTS + 13.0/13.1 rolling), local runs; per-leg version prefix via MARIADB_QUAL_VERSION_PREFIX. |
+| MDLQ-R003 | Legitimate empty results are successes, never failures | TestMariaDBLiveCadenceQualification | COVERED | INTEGRATION | MariaDB catalog is all-green under SELECT,PROCESS across all six lines (perf_schema-gated + replication/Galera standalone = legitimate empties). |
 | MDLQ-R004 | One exact snapshot passes VerifyExportReconciliation: metadata engine/version, no foreign PG collector, collected==persisted==exported, INFO redacted, manifest complete | TestMariaDBLiveExportReconciliation, TestMariaDBExportSerializationReconciles | COVERED | INTEGRATION | Live + deterministic serialization legs. |
 | MDLQ-R005 | The MariaDB live qualification runs in CI as integration-mariadb and is a dependency of ci-gate | TestCIGateRequiresPostgreSQL | COVERED | STRUCTURAL | M0 guard asserts every integration-* job is in ci-gate.needs. |
-| MDLQ-R006 | integration-mariadb is a four-leg LTS matrix (10.11/11.4/11.8/12.3), each pinned by digest with its own version prefix; dropping a required leg goes red | TestMariaDBVersionMatrixQualifiesLTS | COVERED | STRUCTURAL | #638. Parses ci.yml integration-mariadb matrix; mirrors the MySQL matrix guard. |
+| MDLQ-R006 | integration-mariadb is a six-leg matrix (10.11/11.4/11.8/12.3 LTS + 13.0/13.1 rolling), each pinned by digest with its own version prefix; dropping a required leg goes red | TestMariaDBVersionMatrixQualifiesLTS | COVERED | STRUCTURAL | #638/#832. Parses ci.yml integration-mariadb matrix; mirrors the MySQL matrix guard. |
 | INV-MDLQ-01 | Collection is read-only; no writes beyond the one-time seed | TestMariaDBLiveCadenceQualification | COVERED | INTEGRATION | Collectors are SELECT-only (MDC-R001). |
 | INV-MDLQ-02 | Dedicated container/service + isolated temp store; never touches a developer's own MariaDB | TestMariaDBLiveExportReconciliation | COVERED | INTEGRATION | mariadb-dev-fixture fail-closed, refuses existing container (#588); EXTERNAL mode for CI. |
 | INV-MDLQ-03 | status='success' is the success signal; a row/snapshot count is never sufficient | TestMariaDBLiveCadenceQualification | COVERED | INTEGRATION | Shared verifier asserts status, not counts. |
@@ -925,8 +925,9 @@ INV-VSP-01/02) + `specifications/mysql-support.md` (ACTIVE, MYS-R001/R002) +
 `specifications/mariadb-support.md` (ACTIVE, MDS-R001/R002, #638).
 Tiered qualified/best-effort/unsupported/unknown per engine (honest per-vendor
 release models); MySQL 8.0 + 8.4 LTS + 9.7 LTS live-qualified in the
-integration-mysql matrix; MariaDB 10.11 + 11.4 + 11.8 + 12.3 LTS live-qualified in
-the integration-mariadb matrix (#638). No large per-engine matrix added.
+integration-mysql matrix; MariaDB 10.11 + 11.4 + 11.8 + 12.3 LTS + 13.0 + 13.1
+rolling live-qualified in the integration-mariadb matrix (#638/#832). No large
+per-engine matrix added.
 
 | Rule ID | Rule Summary | Test ID(s) | Coverage Status | Evidence Type | Notes |
 |---------|-------------|------------|-----------------|---------------|-------|
@@ -939,9 +940,9 @@ the integration-mariadb matrix (#638). No large per-engine matrix added.
 | INV-VSP-02 | No silent evidence downgrade; a missing view is an explicit empty/skipped | — | COVERED | DOC | #625. Reuses the per-engine degrade model. |
 | MYS-R001 | MySQL support page carries no independent claim; agrees with the cited specs | TestMySQLVersionMatrixQualifies80And84 | COVERED | DOC | #547. Index cites VSP/MYG/MYC/ECONN/WMM. |
 | MYS-R002 | MySQL support distinguishes qualified (8.0+8.4+9.7) / best-effort / unsupported | TestMySQLVersionMatrixQualifies80And84 | COVERED | BEHAVIORAL | #547. One image never qualifies the whole 8.x line. |
-| VSP-R006 | MariaDB 10.11 + 11.4 + 11.8 + 12.3 LTS each qualified as separate pinned live legs; independent of MySQL; one LTS line never implies another | TestMariaDBVersionMatrixQualifiesLTS | COVERED | STRUCTURAL | #638. Parses ci.yml integration-mariadb matrix; red if any leg dropped. All four verified live (15/15 collectors success, no version-specific SQL; INNODB_LOCKS/LOCK_WAITS present on all four). |
+| VSP-R006 | MariaDB 10.11 + 11.4 + 11.8 + 12.3 LTS + 13.0 + 13.1 rolling each qualified as separate pinned live legs; 10.6 (community-EOL) best-effort not dropped; independent of MySQL; one line never implies another | TestMariaDBVersionMatrixQualifiesLTS | COVERED | STRUCTURAL | #638/#832. Parses ci.yml integration-mariadb matrix; red if any leg dropped. All lines verified live (15/15 collectors success, no version-specific SQL; INNODB_LOCKS/LOCK_WAITS present on all). |
 | MDS-R001 | MariaDB support page carries no independent claim; agrees with the cited specs | TestMariaDBVersionMatrixQualifiesLTS | COVERED | DOC | #638. Index cites VSP/MDG/MDC/ECONN/WMM. |
-| MDS-R002 | MariaDB support distinguishes qualified (10.11+11.4+11.8+12.3 LTS) / best-effort / unsupported; MySQL qualification never implies MariaDB | TestMariaDBVersionMatrixQualifiesLTS | COVERED | BEHAVIORAL | #638. One image never qualifies another LTS line. |
+| MDS-R002 | MariaDB support distinguishes qualified (10.11+11.4+11.8+12.3 LTS + 13.0+13.1 rolling) / best-effort (incl. 10.6 community-EOL) / unsupported; MySQL qualification never implies MariaDB | TestMariaDBVersionMatrixQualifiesLTS | COVERED | BEHAVIORAL | #638/#832. One image never qualifies another line. |
 
 ## #530 — producer conformance corpus
 

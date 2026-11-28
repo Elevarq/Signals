@@ -253,10 +253,12 @@ jobs:
   # PostgreSQL-mandatory terminal gate.
   integration-mariadb:
     runs-on: ubuntu-24.04
-    # #638: qualify the four supported MariaDB LTS lines live (each a pinned
-    # digest). MariaDB qualification is independent of MySQL's, and one LTS line
-    # qualified never implies another — each runs the full daemon -> exporter
-    # qualification. See specifications/version-support-policy.md (VSP-R006).
+    # #638/#832: qualify the four supported MariaDB LTS lines plus the current
+    # rolling releases (13.0, 13.1) live (each a pinned digest). MariaDB
+    # qualification is independent of MySQL's, and one line qualified never implies
+    # another — each runs the full daemon -> exporter qualification. See
+    # specifications/version-support-policy.md (VSP-R006). 10.6 (community-EOL
+    # 2026-07-06) rides the best-effort path, not a pinned leg.
     strategy:
       fail-fast: false
       matrix:
@@ -277,6 +279,15 @@ jobs:
           - mariadb_version: "12.3"
             image: mariadb@sha256:99c125f103f5d081ebbc9ffe064e63daf7f688ac33a5f7f29af2d7260a96debf
             version_prefix: "12.3."
+          # 13.0, 13.1 — current rolling releases (#832), each a pinned digest
+          # running the full live qualification. Same shape as the LTS legs; the
+          # MariaDB-native catalog SQL is unchanged across these generations.
+          - mariadb_version: "13.0"
+            image: mariadb@sha256:54f493ea0d60b621a5bff84e5b20100f8b86b6efa6b79158e04756c5194a5e4d
+            version_prefix: "13.0."
+          - mariadb_version: "13.1"
+            image: mariadb@sha256:b7738e01f283ab4d79d96777a587bb8dc2ad057554a11231e7c8d363a5892e6d
+            version_prefix: "13.1."
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

@@ -211,7 +211,7 @@ genuinely idle workload MUST NOT all look like the same empty success:
 ## Constraints
 
 - **Adversarial normalization matrix** — INV-SQT-01 verified live against
-  **MySQL 8.0, 8.4, 9.7** and **MariaDB 10.11, 11.4, 11.8, 12.3**, using
+  **MySQL 8.0, 8.4, 9.7** and **MariaDB 10.11, 11.4, 11.8, 12.3, 13.0, 13.1**, using
   statements that embed string, numeric, `IN (...)` list, and comment literals;
   the retained `DIGEST_TEXT` must contain `?` placeholders and none of the
   injected literals on every line, or the line is withheld (SQT-R009).

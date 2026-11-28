@@ -129,8 +129,8 @@ never normalized to MySQL); `mariadb_index_inventory_v1` carries PRIMARY
 idx_tenant_created with columns in the exact order [tenant_id, created_at].
 
 **Expected Result:** Pass — `TestMariaDBLiveReplayTier1Evidence` across every
-pinned `integration-mariadb` LTS leg (10.11, 11.4, 11.8, 12.3); the deterministic
-verifier logic is covered by `TestVerifyReplayTier1Evidence_*`.
+pinned `integration-mariadb` leg (10.11, 11.4, 11.8, 12.3, 13.0, 13.1); the
+deterministic verifier logic is covered by `TestVerifyReplayTier1Evidence_*`.
 
 ---
 

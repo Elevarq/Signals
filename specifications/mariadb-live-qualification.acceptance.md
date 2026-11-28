@@ -13,12 +13,13 @@ locally.
 
 **Rule:** MDLQ-R002, MDLQ-R003, INV-MDLQ-03
 
-**Given:** a live seeded MariaDB (`SELECT, PROCESS`) on any qualified LTS line and a
+**Given:** a live seeded MariaDB (`SELECT, PROCESS`) on any qualified line and a
 snapshot collected by the normal daemon.
 
 **When:** `VerifyCadenceSnapshot(s, ExpectedCollectorsFor("mariadb"), "mariadb", prefix)`
 runs over the persisted snapshot, where `prefix` is the running leg's
-`MARIADB_QUAL_VERSION_PREFIX` (`10.11.` / `11.4.` / `11.8.` / `12.3.`).
+`MARIADB_QUAL_VERSION_PREFIX` (`10.11.` / `11.4.` / `11.8.` / `12.3.` / `13.0.` /
+`13.1.`).
 
 **Then:** engine is `mariadb`, version matches the leg's prefix, the run set equals
 exactly the 17 MariaDB collectors, every collector is `status='success'`
@@ -81,7 +82,7 @@ PostgreSQL-free green path).
 
 ---
 
-### TC-MLQ-05: four MariaDB LTS legs are pinned in CI (structural)
+### TC-MLQ-05: six MariaDB legs are pinned in CI (structural)
 
 **Rule:** MDLQ-R006, VSP-R006
 
@@ -90,8 +91,9 @@ PostgreSQL-free green path).
 **When:** the `integration-mariadb` job's matrix is parsed
 (`TestMariaDBVersionMatrixQualifiesLTS`).
 
-**Then:** the matrix has four legs covering `10.11`, `11.4`, `11.8`, and `12.3`,
-each pinned by image digest, each carrying its own `version_prefix`.
+**Then:** the matrix has six legs covering the LTS lines `10.11`, `11.4`, `11.8`,
+`12.3` and the current rolling releases `13.0`, `13.1`, each pinned by image
+digest, each carrying its own `version_prefix`.
 
-**Expected Result:** Pass when all four qualified LTS legs are present and pinned;
+**Expected Result:** Pass when all six qualified legs are present and pinned;
 red when any is dropped or unpinned.
