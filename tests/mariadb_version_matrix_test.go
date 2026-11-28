@@ -9,9 +9,9 @@ import (
 )
 
 // TC-VSP-04 (version-support-policy.md VSP-R006; mariadb-live-qualification.md
-// MDLQ-R006): the integration-mariadb CI job must qualify the six supported
-// MariaDB lines — the LTS lines 10.11, 11.4, 11.8, 12.3 and the current rolling
-// releases 13.0, 13.1 — as separate pinned live legs. This parses the real
+// MDLQ-R006): the integration-mariadb CI job must qualify the seven supported
+// MariaDB lines — the LTS lines 10.6, 10.11, 11.4, 11.8, 12.3 and the current
+// rolling releases 13.0, 13.1 — as separate pinned live legs. This parses the real
 // workflow, so it cannot drift from what CI runs: drop any of these legs (leaving
 // a support claim with no evidence) and this goes red. MariaDB qualification is
 // independent of MySQL's (VSP-R006).
@@ -40,13 +40,14 @@ func TestMariaDBVersionMatrixQualifiesLTS(t *testing.T) {
 	}
 
 	legs := wf.Jobs.IntegrationMariaDB.Strategy.Matrix.Include
-	if len(legs) < 6 {
-		t.Fatalf("integration-mariadb must qualify the six MariaDB lines (10.11 + 11.4 + 11.8 + 12.3 LTS + 13.0 + 13.1 rolling); got %d legs (VSP-R006)", len(legs))
+	if len(legs) < 7 {
+		t.Fatalf("integration-mariadb must qualify the seven MariaDB lines (10.6 + 10.11 + 11.4 + 11.8 + 12.3 LTS + 13.0 + 13.1 rolling); got %d legs (VSP-R006)", len(legs))
 	}
 	// Each qualified line must be present, pinned by digest, and carry a
 	// version_prefix matching its line (so the live verifier asserts the exact
 	// generation, not just a shared major).
 	want := map[string]string{
+		"10.6":  "10.6.",
 		"10.11": "10.11.",
 		"11.4":  "11.4.",
 		"11.8":  "11.8.",

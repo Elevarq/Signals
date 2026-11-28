@@ -262,20 +262,25 @@ jobs:
   # PostgreSQL-mandatory terminal gate.
   integration-mariadb:
     runs-on: ubuntu-24.04
-    # #638/#832: qualify the four supported MariaDB LTS lines plus the current
-    # rolling releases (13.0, 13.1) live (each a pinned digest). MariaDB
-    # qualification is independent of MySQL's, and one line qualified never implies
-    # another — each runs the full daemon -> exporter qualification. See
-    # specifications/version-support-policy.md (VSP-R006). 10.6 (community-EOL
-    # 2026-07-06) rides the best-effort path, not a pinned leg.
+    # #638/#832/#838: qualify the five supported MariaDB LTS lines (incl. 10.6,
+    # actively maintained under the retain-EOL policy) plus the current rolling
+    # releases (13.0, 13.1) live (each a pinned digest). MariaDB qualification is
+    # independent of MySQL's, and one line qualified never implies another — each
+    # runs the full daemon -> exporter qualification. See
+    # specifications/version-support-policy.md (VSP-R006).
     strategy:
       fail-fast: false
       matrix:
         include:
-          # 10.11, 11.4, 11.8, 12.3 LTS — each a pinned digest (Q3 2026 patch),
-          # each running the full live qualification (#638). The version_prefix is
-          # the exact LTS engine_version the verifier asserts per line. Verified
-          # live to need no version-specific catalog SQL across all four.
+          # 10.6, 10.11, 11.4, 11.8, 12.3 LTS — each a pinned digest (Q3 2026
+          # patch), each running the full live qualification (#638/#838). The
+          # version_prefix is the exact LTS engine_version the verifier asserts per
+          # line. Verified live to need no version-specific catalog SQL across all.
+          # 10.6 is actively maintained (community server 10.6.28) and qualified
+          # under the retain-EOL policy (#838).
+          - mariadb_version: "10.6"
+            image: mariadb@sha256:75079c0fb96894284d00d035bc4bef94234814f6f6c28b79877bc69d3285d760
+            version_prefix: "10.6."
           - mariadb_version: "10.11"
             image: mariadb@sha256:0d0945c57f75b3a3b9ebe71aedaaad005fa5305054e8fca3d2e42a8c92b43b5e
             version_prefix: "10.11."

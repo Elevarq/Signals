@@ -82,7 +82,7 @@ PostgreSQL-free green path).
 
 ---
 
-### TC-MLQ-05: six MariaDB legs are pinned in CI (structural)
+### TC-MLQ-05: seven MariaDB legs are pinned in CI (structural)
 
 **Rule:** MDLQ-R006, VSP-R006
 
@@ -91,9 +91,9 @@ PostgreSQL-free green path).
 **When:** the `integration-mariadb` job's matrix is parsed
 (`TestMariaDBVersionMatrixQualifiesLTS`).
 
-**Then:** the matrix has six legs covering the LTS lines `10.11`, `11.4`, `11.8`,
-`12.3` and the current rolling releases `13.0`, `13.1`, each pinned by image
+**Then:** the matrix has seven legs covering the LTS lines `10.6`, `10.11`, `11.4`,
+`11.8`, `12.3` and the current rolling releases `13.0`, `13.1`, each pinned by image
 digest, each carrying its own `version_prefix`.
 
-**Expected Result:** Pass when all six qualified legs are present and pinned;
+**Expected Result:** Pass when all seven qualified legs are present and pinned;
 red when any is dropped or unpinned.
