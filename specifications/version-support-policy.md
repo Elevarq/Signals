@@ -45,12 +45,15 @@ line.
   - **8.4 LTS** (`mysql@sha256:76f03588…`, 8.4.x).
   - **9.7 LTS** (`mysql@sha256:8fb11c38…`, 9.7.4) — GA 2026-04-21; verified live,
     all 16 collectors success with no version-specific SQL change needed.
+  - **26.10** (`mysql@sha256:9092489f…`, 26.10.0) — current Innovation/calendar
+    release (GA 2026-10-20), explicitly qualified with its own pinned live leg.
   Each is evaluated independently; a green image on one line never established
   another.
-- **Best-effort:** the **Innovation** track — since MySQL 26.7.0 this is
-  calendar-versioned (`YY.M.P`, e.g. 26.7, 26.10) — plus non-pinned LTS patch
+- **Best-effort:** the **Innovation** track other than the explicitly-qualified
+  26.10 — calendar-versioned (`YY.M.P`, e.g. 26.7) — plus non-pinned LTS patch
   releases. The catalog SQL is version-stable but these are not pinned in CI.
-  9.7 qualification does **not** imply 26.x support.
+  The 26.10 pinned leg does **not** imply support for any other Innovation
+  release; each is qualified only via its own pinned leg.
 - **Unsupported:** < 8.0 — the activity/lock collectors rely on
   `performance_schema.data_locks` / `data_lock_waits` and the digest/replication
   views introduced in 8.0; earlier lines lack them.
@@ -103,9 +106,11 @@ generation is evaluated on its own pinned image.
   with every collector `status=success`; the matrix links each qualified range to
   its CI image + result. No version is claimed qualified without that evidence
   (INV-VSP-01).
-- **VSP-R002** | MySQL **8.0, 8.4 LTS, and 9.7 LTS are each qualified** as separate
-  pinned live legs of `integration-mysql`; no single image qualifies the rest of
-  its line, and an LTS qualification never implies the Innovation (26.x) track.
+- **VSP-R002** | MySQL **8.0, 8.4 LTS, 9.7 LTS, and the 26.10 Innovation release
+  are each qualified** as separate pinned live legs of `integration-mysql`; no
+  single image qualifies the rest of its line, and a qualification never implies
+  any other Innovation (26.x) release — 26.10 is qualified only because it has
+  its own pinned leg.
 - **VSP-R003** | Each engine's policy is independent: MariaDB is never inferred
   from MySQL; SingleStore and ClickHouse are stated from their own qualified
   release + upstream status, not stale assumptions.

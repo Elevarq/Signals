@@ -13,8 +13,8 @@ tiers (#625), the MySQL 8.0 + 8.4 + 9.7 live qualification, and the MariaDB
 **Rule:** VSP-R001, VSP-R002, INV-VSP-01
 
 **Given:** `.github/workflows/ci.yml`. **When:** the `integration-mysql` job's
-matrix is parsed. **Then:** it has ≥3 legs covering `8.0`, `8.4`, and `9.7`, each
-a pinned image digest. **Expected Result:** Pass —
+matrix is parsed. **Then:** it has ≥4 legs covering `8.0`, `8.4`, `9.7`, and
+`26.10`, each a pinned image digest. **Expected Result:** Pass —
 `TestMySQLVersionMatrixQualifies80And84`. Guards against silently dropping any
 qualified leg (which would leave a support claim without evidence).
 
@@ -26,9 +26,9 @@ qualified leg (which would leave a support claim without evidence).
 
 **Given:** the pinned per-engine CI images. **When:** the `integration-*` live
 qualifications run. **Then:** every collector persists `status=success` through
-the real daemon → exporter for each qualified image (PostgreSQL 14–18, MySQL
-8.0 + 8.4 + 9.7, MariaDB 10.11 + 11.4 + 11.8 + 12.3 + 13.0 + 13.1, SingleStore
-9.1.x, ClickHouse 24.8). **Expected Result:** Confirmed by the `integration-*` jobs (each
+the real daemon → exporter for each qualified image (PostgreSQL 14–19, MySQL
+8.0 + 8.4 + 9.7 + 26.10, MariaDB 10.11 + 11.4 + 11.8 + 12.3 + 13.0 + 13.1,
+SingleStore 9.1.x, ClickHouse 24.8). **Expected Result:** Confirmed by the `integration-*` jobs (each
 engine's `*LiveCadenceQualification`).
 
 ---

@@ -220,6 +220,15 @@ jobs:
           - mysql_version: "9.7"
             image: mysql@sha256:8fb11c38b3551e22d50adbb688f027f8ff4ea2d2445aa277c1cc97b4af85ec54
             version_prefix: "9."
+          # 26.10 Innovation (calendar-versioned current release, 2026-10-20) —
+          # #831: qualify the current 26.x Innovation line live so the 26.x
+          # support claim carries evidence. Collection is engine-neutral; the
+          # catalog/performance_schema views the MySQL collector reads are stable
+          # across 8.x/9.x/26.x. Same pinned-digest + full daemon -> exporter
+          # qualification as the LTS legs. See specifications/version-support-policy.md.
+          - mysql_version: "26.10"
+            image: mysql@sha256:9092489f49fb59c4ba6c1425c6a59f71f864f24bf4339a5a26b718adc7a8b343
+            version_prefix: "26."
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
