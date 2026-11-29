@@ -6,6 +6,15 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **POC integration consolidated onto `poc/multi-engine` (#833, umbrella
+  Elevarq/Analyzer#4406).** `poc/multi-engine` is now the active 2.0 POC
+  integration branch and the canonical home for all new POC work; the former
+  `poc/singlestore` branch is frozen/retiring (not deleted). `ci.yml` qualifies
+  direct pushes to `poc/multi-engine` (replacing `poc/singlestore` in the push
+  trigger), and the specs that name the active POC branch were repointed.
+
 ## [2.0.0-poc.6] - 2026-11-08
 
 POC prerelease. Headline: the #640 Tier-2/Tier-3 higher-fidelity Replay

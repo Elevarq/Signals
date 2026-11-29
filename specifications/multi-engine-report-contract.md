@@ -7,7 +7,8 @@ ACTIVE
 ## Purpose
 
 Define — and make verifiable on the **producer side** — the `signals-snapshot.v1`
-export contract as the five 2.0 engines on `poc/singlestore` actually emit it:
+export contract as the five 2.0 engines on `poc/multi-engine` (the active 2.0 POC
+integration branch; `poc/singlestore` is frozen/retiring) actually emit it:
 PostgreSQL, SingleStore, MySQL, MariaDB, ClickHouse. This is the umbrella contract
 for Elevarq/Signals #530. It owns the cross-cutting shape (members, metadata,
 per-collector evidence, enums, redaction, manifest) that every engine's export

@@ -3,16 +3,18 @@ name: CI
 on:
   push:
     # Qualify the active integration lines on direct push, not only via PRs
-    # (#723 / F17a): main is the production line; poc/singlestore is the active
-    # 2.0 POC integration branch. Without poc/singlestore here, a direct push
-    # to the POC line ran no CI, so unqualified 2.0 changes could become the
-    # branch head. (Enforcing these contexts as *required* checks is a separate
-    # branch-protection/ruleset settings change owned by the repo admin.)
-    branches: [main, poc/singlestore]
+    # (#723 / F17a; #833): main is the production line; poc/multi-engine is the
+    # active 2.0 POC integration branch (consolidated from poc/singlestore,
+    # which is now frozen/retiring). Without poc/multi-engine here, a direct
+    # push to the POC line ran no CI, so unqualified 2.0 changes could become
+    # the branch head. (Enforcing these contexts as *required* checks is a
+    # separate branch-protection/ruleset settings change owned by the repo
+    # admin.)
+    branches: [main, poc/multi-engine]
   pull_request:
 
 concurrency:
-  # Scope per-branch so a poc/singlestore push and a main push qualify
+  # Scope per-branch so a poc/multi-engine push and a main push qualify
   # concurrently instead of serializing on one shared CI group.
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false

@@ -13,8 +13,9 @@ collector catalog, and no reporting dispatch. PostgreSQL is the sole engine that
 collects today; the identity defaults to PostgreSQL everywhere so existing
 behaviour is byte-for-byte preserved.
 
-Part of the multi-engine rebuild on `poc/singlestore` (atop the M0 PostgreSQL
-regression lock, #528). The engine the wire protocol shares (MySQL-wire for
+Part of the multi-engine rebuild on `poc/multi-engine` (the active 2.0 POC
+integration branch; consolidated from the now-frozen `poc/singlestore`), atop
+the M0 PostgreSQL regression lock (#528). The engine the wire protocol shares (MySQL-wire for
 SingleStore/MySQL/MariaDB) is irrelevant here; this spec is purely about the
 declared identity.
 
