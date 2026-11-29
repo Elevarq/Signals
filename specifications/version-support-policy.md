@@ -76,12 +76,14 @@ generation is evaluated on its own pinned image.
   - **11.4 LTS** (`mariadb@sha256:250e1609…`, 11.4.13) — upstream EOL 2029-05-29.
   - **11.8 LTS** (`mariadb@sha256:f16d7a34…`, 11.8.9) — upstream EOL 2028-06-04.
   - **12.3 LTS** (`mariadb@sha256:99c125f1…`, 12.3.3) — upstream EOL 2029-06-12.
-  - **13.0** (`mariadb@sha256:54f493ea…`) — current rolling release.
   - **13.1** (`mariadb@sha256:b7738e01…`) — current rolling release.
   Each is evaluated independently; a green image on one line never established
   another.
-- **Best-effort:** other maintained 10.x / 11.x / 12.x / 13.x releases and
-  non-pinned LTS/rolling patch releases. MariaDB's `information_schema`
+- **Best-effort:** **13.0** (superseded rolling release — replaced by 13.1 with
+  new functionality — now at community EOL; demoted from qualified, **not
+  dropped**: never rejected at runtime, `engine_version` recorded truthfully,
+  collected best-effort) and other maintained 10.x / 11.x / 12.x / 13.x releases
+  and non-pinned LTS/rolling patch releases. MariaDB's `information_schema`
   (InnoDB views, `GLOBAL_*`), `performance_schema`-off-by-default behavior, and
   Galera (wsrep) differ from MySQL, so MySQL qualification says **nothing** about
   MariaDB.
@@ -115,11 +117,14 @@ generation is evaluated on its own pinned image.
   from MySQL; SingleStore and ClickHouse are stated from their own qualified
   release + upstream status, not stale assumptions.
 - **VSP-R006** | MariaDB **10.6, 10.11, 11.4, 11.8, and 12.3 LTS plus the current
-  rolling releases 13.0 and 13.1 are each qualified** as separate pinned live legs
-  of `integration-mariadb`; MariaDB qualification is independent of MySQL (a MySQL
+  rolling release 13.1 are each qualified** as separate pinned live legs of
+  `integration-mariadb`; MariaDB qualification is independent of MySQL (a MySQL
   8.0/8.4/9.7 result establishes nothing for MariaDB, and vice versa), and one
   MariaDB line never implies another. 10.6 LTS is actively maintained (community
-  server 10.6.28) and qualified under the retain-EOL policy (VSP-R004).
+  server 10.6.28) and qualified under the retain-EOL policy. 13.0 is a superseded
+  rolling release (replaced by 13.1) at community EOL — demoted to best-effort,
+  collected, never rejected — not dropped; retain-EOL protects long-lived LTS
+  lines, not a transient superseded rolling release (VSP-R004).
 - **VSP-R004** | Unknown / best-effort / older-than-qualified versions are
   collected **best-effort** — never rejected at runtime (no blanket version gate)
   — with `engine_version` recorded truthfully; a collector whose view is absent on
@@ -147,7 +152,7 @@ unsupported version) requires Analyzer coordination and is out of scope here.
 Acceptance: `specifications/version-support-policy.acceptance.md`. VSP-R002 is
 CI-gated by `TestMySQLVersionMatrixQualifies80And84` and VSP-R006 by
 `TestMariaDBVersionMatrixQualifiesLTS` (both parse `ci.yml`; the MariaDB matrix
-covers 10.6, 10.11, 11.4, 11.8, 12.3, 13.0, 13.1). The per-engine
+covers 10.6, 10.11, 11.4, 11.8, 12.3, 13.1). The per-engine
 qualified rows are exercised by the `integration-*` live qualifications. The
 MySQL support page (`mysql-support.md`, #547), the MariaDB support page
 (`mariadb-support.md`, #638), and the `integration-mysql` / `integration-mariadb`
