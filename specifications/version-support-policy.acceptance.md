@@ -4,8 +4,8 @@
 
 `specifications/version-support-policy.md` — the cross-engine version support
 tiers (#625), the MySQL 8.0 + 8.4 + 9.7 live qualification, and the MariaDB
-10.6 + 10.11 + 11.4 + 11.8 + 12.3 LTS + 13.0 + 13.1 rolling live qualification
-(#638, #832, #838).
+10.6 + 10.11 + 11.4 + 11.8 + 12.3 LTS + 13.1 rolling live qualification
+(#638, #832, #838, #840).
 
 ## Test Cases
 
@@ -28,7 +28,7 @@ qualified leg (which would leave a support claim without evidence).
 **Given:** the pinned per-engine CI images. **When:** the `integration-*` live
 qualifications run. **Then:** every collector persists `status=success` through
 the real daemon → exporter for each qualified image (PostgreSQL 14–19, MySQL
-8.0 + 8.4 + 9.7 + 26.10, MariaDB 10.6 + 10.11 + 11.4 + 11.8 + 12.3 + 13.0 + 13.1,
+8.0 + 8.4 + 9.7 + 26.10, MariaDB 10.6 + 10.11 + 11.4 + 11.8 + 12.3 + 13.1,
 SingleStore 9.1.x, ClickHouse 24.8). **Expected Result:** Confirmed by the `integration-*` jobs (each
 engine's `*LiveCadenceQualification`).
 
@@ -39,8 +39,8 @@ engine's `*LiveCadenceQualification`).
 **Rule:** VSP-R001, VSP-R006, INV-VSP-01
 
 **Given:** `.github/workflows/ci.yml`. **When:** the `integration-mariadb` job's
-matrix is parsed. **Then:** it has seven legs covering the LTS lines `10.6`,
-`10.11`, `11.4`, `11.8`, `12.3` and the current rolling releases `13.0`, `13.1`,
+matrix is parsed. **Then:** it has six legs covering the LTS lines `10.6`,
+`10.11`, `11.4`, `11.8`, `12.3` and the current rolling release `13.1`,
 each a pinned image digest. **Expected Result:** Pass —
 `TestMariaDBVersionMatrixQualifiesLTS`. Guards
 against silently dropping any qualified MariaDB leg (which would leave a support
