@@ -6,14 +6,47 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.0.0-beta.1] - 2026-11-28
+
+First 2.0 **beta** prerelease, cut from the `poc/multi-engine` integration
+branch (umbrella Elevarq/Analyzer#4406, release tracking #843). It promotes the
+POC line past the `poc.N` series: a refreshed, independently-qualified engine
+version matrix (PostgreSQL 19, MySQL 26.10, MariaDB 13.0/13.1 and 10.6), a
+security dependency bump, and the consolidation of all POC work onto a single
+canonical branch. No collection-contract changes vs `2.0.0-poc.6`; this beta is
+a qualification + hygiene milestone, not a new-capability release.
+
+### Added
+
+- **PostgreSQL 19 qualified (#830, #834).** PG 19 collection is forward-ported
+  and qualified as a pinned live CI leg; every collector reports `success`
+  against the pinned PG 19 image.
+- **MySQL 26.10 (current Innovation) qualified (#831, #837).** Added as its own
+  pinned live leg of `integration-mysql`. Per VSP-R002 this qualifies 26.10
+  only — it implies nothing for any other 26.x Innovation release.
+- **MariaDB 13.0 / 13.1 (current rolling) qualified (#832, #836)** as pinned
+  live legs of `integration-mariadb`, independent of the MySQL matrix
+  (VSP-R006).
+- **MariaDB 10.6 LTS promoted to a qualified pinned CI leg (#838)** under the
+  retain-EOL policy (community server 10.6.28, actively maintained).
+
 ### Changed
 
-- **POC integration consolidated onto `poc/multi-engine` (#833, umbrella
+- **MariaDB 13.0 reclassified from qualified to best-effort (#840).** 13.0 is a
+  superseded rolling release (replaced by 13.1) at community EOL — demoted to
+  best-effort (collected, never rejected; VSP-R004), not dropped. retain-EOL
+  protects long-lived LTS lines, not a transient superseded rolling release.
+- **POC integration consolidated onto `poc/multi-engine` (#833, #842, umbrella
   Elevarq/Analyzer#4406).** `poc/multi-engine` is now the active 2.0 POC
   integration branch and the canonical home for all new POC work; the former
   `poc/singlestore` branch is frozen/retiring (not deleted). `ci.yml` qualifies
   direct pushes to `poc/multi-engine` (replacing `poc/singlestore` in the push
   trigger), and the specs that name the active POC branch were repointed.
+
+### Security / hardening
+
+- **Bump `go.opentelemetry.io/otel` suite to v1.47.0 (#835)** to clear
+  GO-2026-6974.
 
 ## [2.0.0-poc.6] - 2026-11-08
 

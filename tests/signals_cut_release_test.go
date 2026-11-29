@@ -62,6 +62,49 @@ func setupReleaseRepo(t *testing.T, version string) string {
 	return repo
 }
 
+// setupPrereleaseRepo is setupReleaseRepo for the prerelease path: the
+// release commit lives on the POC integration branch poc/multi-engine (not
+// main), with Chart.yaml/values.yaml/CHANGELOG all in lockstep at version
+// (mirroring how every v2.0.0-poc.N tag was actually cut). onPoc selects
+// which branch HEAD points at and which branch origin carries, so a test
+// can prove a prerelease from main is rejected.
+func setupPrereleaseRepo(t *testing.T, version string, onPoc bool) string {
+	t.Helper()
+	repo := t.TempDir()
+	branch := "main"
+	if onPoc {
+		branch = "poc/multi-engine"
+	}
+	git(t, repo, "init", "-q", "-b", branch)
+
+	mkdir := func(p string) {
+		if err := os.MkdirAll(filepath.Join(repo, p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(p, body string) {
+		if err := os.WriteFile(filepath.Join(repo, p), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mkdir("deploy/helm/signals")
+	write("deploy/helm/signals/Chart.yaml",
+		"apiVersion: v2\nname: signals\nversion: "+version+"\nappVersion: \""+version+"\"\n")
+	write("deploy/helm/signals/values.yaml",
+		"image:\n  repository: ghcr.io/elevarq/signals\n  tag: \""+version+"\"\n  pullPolicy: IfNotPresent\n")
+	write("CHANGELOG.md",
+		"# Changelog\n\n## [Unreleased]\n\n## ["+version+"] - 2026-11-28\n\n### Added\n- thing\n")
+
+	git(t, repo, "add", "-A")
+	git(t, repo, "commit", "-q", "-m", "release "+version)
+
+	bare := t.TempDir()
+	git(t, bare, "init", "-q", "--bare")
+	git(t, repo, "remote", "add", "origin", bare)
+	git(t, repo, "push", "-q", "-u", "origin", branch)
+	return repo
+}
+
 func runCutRelease(t *testing.T, repo string, args ...string) (string, error) {
 	t.Helper()
 	script := filepath.Join(repoRoot(t), "scripts", "cut-release.sh")
@@ -93,7 +136,11 @@ func TestCutRelease_PassesAllGatesOnDryRun(t *testing.T) {
 
 func TestCutRelease_RejectsBadTagFormat(t *testing.T) {
 	repo := setupReleaseRepo(t, "1.2.3")
-	for _, bad := range []string{"1.2.3", "v1.2", "v1.2.3-rc1", "v1.2.3-beta.1"} {
+	// Genuinely malformed tags: not SemVer, missing a component, a trailing
+	// dash with no suffix, or an invalid suffix character. GA (vX.Y.Z) and
+	// SemVer prerelease (vX.Y.Z-suffix) are the only accepted shapes — the
+	// prerelease-format cases are exercised by the poc/multi-engine tests.
+	for _, bad := range []string{"1.2.3", "v1.2", "v1.2.3-", "v1.2.3-beta_1", "vX.Y.Z"} {
 		out, err := runCutRelease(t, repo, bad, "--dry-run")
 		if err == nil {
 			t.Errorf("tag %q should be rejected:\n%s", bad, out)
@@ -101,6 +148,58 @@ func TestCutRelease_RejectsBadTagFormat(t *testing.T) {
 		if !strings.Contains(out, "not a release tag") {
 			t.Errorf("tag %q: expected format message, got:\n%s", bad, out)
 		}
+	}
+}
+
+// A SemVer prerelease tag cut from poc/multi-engine passes the format and
+// branch gates (the v2.0.0-beta.1 path). The chart is in lockstep, matching
+// how every v2.0.0-poc.N tag was actually cut, so the lockstep gate passes.
+func TestCutRelease_PrereleaseFromPocPasses(t *testing.T) {
+	repo := setupPrereleaseRepo(t, "2.0.0-beta.1", true)
+	out, err := runCutRelease(t, repo, "v2.0.0-beta.1", "--dry-run")
+	if err != nil {
+		t.Fatalf("prerelease from poc/multi-engine should pass, got error: %v\n%s", err, out)
+	}
+	for _, want := range []string{
+		"prerelease",
+		"HEAD == origin/poc/multi-engine",
+		"version lockstep",
+		"CHANGELOG entry found",
+		"--dry-run",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("prerelease dry-run output missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "push") && !strings.Contains(out, "would") {
+		t.Errorf("dry-run must not push:\n%s", out)
+	}
+}
+
+// A prerelease tag whose release commit is on main (not poc/multi-engine)
+// is rejected by the branch gate — prereleases are cut from the POC branch.
+func TestCutRelease_PrereleaseFromMainFails(t *testing.T) {
+	repo := setupPrereleaseRepo(t, "2.0.0-beta.1", false)
+	out, err := runCutRelease(t, repo, "v2.0.0-beta.1", "--dry-run")
+	if err == nil {
+		t.Fatalf("prerelease from main should fail the branch gate:\n%s", out)
+	}
+	if !strings.Contains(out, "origin/poc/multi-engine") {
+		t.Errorf("expected poc/multi-engine branch-gate failure, got:\n%s", out)
+	}
+}
+
+// A GA tag (no prerelease suffix) still requires origin/main: the same repo
+// shape but on the POC branch must be rejected, proving the GA path is
+// unchanged and never silently accepts a non-main commit.
+func TestCutRelease_GARequiresMain(t *testing.T) {
+	repo := setupPrereleaseRepo(t, "1.2.3", true) // GA version, but on poc/multi-engine
+	out, err := runCutRelease(t, repo, "v1.2.3", "--dry-run")
+	if err == nil {
+		t.Fatalf("GA tag not on main should fail the branch gate:\n%s", out)
+	}
+	if !strings.Contains(out, "origin/main") {
+		t.Errorf("expected origin/main branch-gate failure for GA tag, got:\n%s", out)
 	}
 }
 
