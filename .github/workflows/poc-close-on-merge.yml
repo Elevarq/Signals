@@ -1,0 +1,45 @@
+name: Close linked issues on poc-branch merge
+
+# GitHub only auto-closes "Closes #N" when a PR merges to the DEFAULT branch.
+# Active work lands on poc/* branches, so their linked issues never auto-close
+# and pile up as zombie-open. This closes them on merge. Uses
+# pull_request_target so it runs from the default-branch definition with an
+# issues:write token; it never checks out PR code (no untrusted execution).
+on:
+  pull_request_target:
+    types: [closed]
+    branches:
+      - 'poc/**'
+      - 'poc-*'
+
+permissions:
+  issues: write
+  contents: read
+
+jobs:
+  close-linked:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    steps:
+      - name: Close issues linked by the merged PR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_NUM: ${{ github.event.pull_request.number }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          nums="$(printf '%s\n%s\n' "$PR_TITLE" "${PR_BODY:-}" \
+            | grep -ioE '(close[sd]?|fix(e[sd])?|resolve[sd]?)[[:space:]]+#[0-9]+' \
+            | grep -oE '[0-9]+' | sort -u || true)"
+          if [ -z "$nums" ]; then
+            echo "No linked issues in PR #$PR_NUM"; exit 0
+          fi
+          for n in $nums; do
+            echo "Closing #$n (PR #$PR_NUM merged to $BASE)"
+            gh issue close "$n" --repo "$REPO" \
+              --comment "Auto-closed: PR #$PR_NUM merged to \`$BASE\` (a non-default branch; GitHub does not auto-close linked issues on non-default merges)." \
+              || echo "Could not close #$n (already closed / not an issue in this repo)"
+          done
