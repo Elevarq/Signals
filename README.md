@@ -76,6 +76,23 @@ The project is open source because we think data collection should be
 transparent. You can read every SQL query Elevarq Signals will run. You can
 audit the binary. You own the output.
 
+## Part of the Elevarq platform
+
+Elevarq Signals is complete on its own — a free, open-source, read-only
+collector you can run against any PostgreSQL. It is also the collection
+layer of the [Elevarq](https://elevarq.com) platform: **Elevarq Analyzer**
+(commercial) turns Signals snapshots into evidence-grounded findings and
+safe, reviewed fixes — a senior-DBA-grade read of your database on the
+schedule you set, run off-production with a local model matched to the
+PostgreSQL version you run. Signals collects the evidence; Analyzer
+explains what is wrong, why, and how to fix it, and your engineers ship
+the change. It is periodic, deep analysis, not a real-time monitoring agent.
+
+- Keep using Signals standalone for portable, auditable snapshots.
+- Or pair it with Analyzer for automated analysis and recommendations —
+  see [how it works](https://elevarq.com/how-it-works) and
+  [Elevarq Analyzer](https://elevarq.com/products/analyzer).
+
 ## What Elevarq Signals does
 
 - Connects to one or more PostgreSQL instances (14+) — **passwordless via
