@@ -31,7 +31,27 @@ does not publish a `latest` tag, so do not rely on one.
 
 ### 2. Configure
 
-Create a minimal configuration file:
+**Fast path — point Signals at a database in one step (#870).** Instead of
+hand-authoring the config block and remembering the engine/port, you can print
+the exact monitoring-role grant and add a verified target from a single DSN:
+
+```bash
+# 1. Print the exact least-privilege grant (no superuser) and run it once
+#    against your database as a role that can CREATE ROLE:
+signalsctl print-grant                 # PostgreSQL; --role to change the name
+
+# 2. Add the target from one DSN — the engine and default port are inferred,
+#    the connection is verified, and a ready, secret-free config block is
+#    emitted (use --write to append it to your signals.yaml targets: list):
+signalsctl add-target "postgres://signals@localhost/postgres?sslmode=prefer" \
+  --name my-database --write signals.yaml
+```
+
+`add-target` accepts a URL DSN (`postgres://user@host:port/dbname?sslmode=...`)
+or a keyword DSN (`host=... dbname=... user=...`); a missing port defaults to
+5432. No secret is ever printed. PostgreSQL is Signals' only collection engine.
+
+Or author the configuration file by hand:
 
 ```yaml
 # signals.yaml
@@ -74,6 +94,13 @@ signalsctl export --output snapshot.zip
 ```
 
 The output is a self-contained ZIP archive in `signals-snapshot.v1` format.
+To scope the export to one target, `--target-id` accepts either the numeric id
+or the target **name** (#870), so you no longer have to run `status` to map a
+name to an id first:
+
+```bash
+signalsctl export --target-id my-database --output my-database.zip
+```
 
 ### 6. Check status
 
@@ -252,7 +279,10 @@ Credentials are read fresh on each connection attempt. They are never cached in 
 
 ### Monitoring Role Setup
 
-Create a dedicated read-only role for Elevarq Signals. The following works across RDS, Cloud SQL, Aurora, and self-managed PostgreSQL:
+Run `signalsctl print-grant` (#870) to print this exact SQL for your chosen
+role name, or copy it below. Create a dedicated read-only role for Elevarq
+Signals. The following works across RDS, Cloud SQL, Aurora, and self-managed
+PostgreSQL:
 
 ```sql
 CREATE ROLE signals WITH LOGIN PASSWORD 'your-secure-password';
