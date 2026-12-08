@@ -350,12 +350,16 @@ func (e *ScheduledExporter) exportOne(ctx context.Context, targetID int64) (stri
 	final := filepath.Join(e.dest, name)
 	tmp := filepath.Join(e.dest, "."+name+".tmp")
 
-	// #864 (SAR-R002): create the temp file at 0600 so the export artifact
-	// — which carries moderately-sensitive snapshot metadata — is never
-	// group/world readable at any point, not even transiently before the
-	// rename. O_EXCL guards against a stale/colliding temp from a crashed
-	// prior run.
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	// #871 (SAR-R002): the scheduled export is a HANDOFF artifact — the
+	// Analyzer, running as a DIFFERENT uid in a separate container, must
+	// read it out of a shared inbox. So it is created 0644 (owner-write,
+	// world-read), NOT 0600: the snapshot carries no secrets (no customer
+	// rows, no credentials — targets hold a secret_ref pointer), and its
+	// authenticity is guaranteed by the signed manifest (SAR-R003/R004),
+	// not by filesystem permissions. World-read lets any pickup uid ingest
+	// it with zero cross-uid ownership config. The private at-rest files
+	// (db + sidecars + signing key + manual CLI `-o` output) stay 0600.
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 	if err != nil {
 		return "", fmt.Errorf("create temp: %w", err)
 	}

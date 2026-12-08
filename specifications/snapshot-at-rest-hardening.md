@@ -51,7 +51,8 @@ land in `elevarq-docs`; the in-repo operator docs state it too).
 | Output | Description |
 |---|---|
 | db + sidecar files | mode `0600` after `Open`. |
-| export files (CLI output, scheduled temp + final ZIP) | mode `0600`. |
+| CLI `-o` export output | mode `0600` (private at-rest). |
+| scheduled export temp + final ZIP (handoff artifact) | mode `0644` — world-read so a different-uid Analyzer picks it up from a shared inbox with zero cross-uid config; safe because it holds no secrets and authenticity is the signed manifest, not filesystem perms. |
 | `manifest.json` (ZIP entry) | a JSON object: `manifest_version`, `signals_version`, `generated_at`, `public_key` (hex Ed25519 public key), and `files` — a map of every other ZIP entry name to its lowercase-hex SHA-256 digest. |
 | `manifest.json.sig` (ZIP entry) | the detached Ed25519 signature (lowercase hex) over the exact bytes of `manifest.json`. |
 
@@ -60,9 +61,10 @@ land in `elevarq-docs`; the in-repo operator docs state it too).
 - **B1 (Given** a Signals daemon opens its SQLite store **When** `Open`
   returns **Then** the database file and any `-wal` / `-shm` sidecar it
   created are mode `0600`.)
-- **B2 (Given** an export is written to a file by the CLI or the scheduled
-  exporter **When** the write completes **Then** the final file is mode
-  `0600`, and no temporary file is left behind at a looser mode.)
+- **B2 (Given** an export is written to a file **When** the write completes
+  **Then** a CLI `-o` output is mode `0600`, a scheduled handoff ZIP is mode
+  `0644` (world-read for cross-uid pickup), and no temporary file is left
+  behind.)
 - **B3 (Given** any export ZIP **When** it is built **Then** it contains a
   `manifest.json` digesting every other entry and a `manifest.json.sig`
   detached Ed25519 signature over `manifest.json`, and the `public_key` in
@@ -81,10 +83,14 @@ land in `elevarq-docs`; the in-repo operator docs state it too).
   sidecar it created to mode `0600`. Applying the mode is best-effort on the
   sidecars (they may not exist yet) but MUST succeed for the main db file or
   `Open` fails loud.
-- **SAR-R002** — Every export artifact Signals writes to a filesystem path —
-  the CLI `-o` output file and the scheduled exporter's temp and final ZIPs
-  — MUST be created mode `0600`. The atomic temp file MUST NOT exist at a
-  looser mode at any point.
+- **SAR-R002** — The CLI `-o` export output file MUST be created mode `0600`
+  (private at-rest). The scheduled exporter's temp and final ZIPs are a
+  cross-container HANDOFF artifact and MUST be created mode `0644`: the
+  Analyzer runs as a different uid and reads the ZIP from a shared inbox, so
+  world-read eliminates all cross-uid ownership config. This is safe because
+  the snapshot carries no secrets (no customer rows, no credentials — targets
+  hold a `secret_ref` pointer) and its authenticity is the signed manifest
+  (SAR-R003/R004), not filesystem permissions.
 - **SAR-R003** — Every export ZIP MUST include, as its final two entries, a
   `manifest.json` and a `manifest.json.sig`. `manifest.json.files` maps every
   other entry name to that entry's lowercase-hex SHA-256 digest. The manifest
