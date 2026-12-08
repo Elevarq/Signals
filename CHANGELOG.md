@@ -14,6 +14,15 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   concrete remedy (chown to uid 10001, a named docker volume, or K8s
   `fsGroup`) — instead of failing late at the first delivery with `create
   temp: ... permission denied`. The check is skipped for `s3://` destinations.
+- **`connect auto --sslmode` / `--password-env` (#881).** `signalsctl connect
+  auto` can now onboard a plain self-hosted non-TLS + password PostgreSQL
+  non-interactively: `--sslmode` (one of `disable|allow|prefer|require|
+  verify-ca|verify-full`, default `verify-full` — the secure default is
+  unchanged) sets the TLS mode for both the diagnostic and the emitted config
+  block, and `--password-env NAME` reads the password from an environment
+  variable instead of prompting. The cloud/IAM methods still require
+  `verify-full` (enforced by config validation), so the relaxation applies
+  only to the `password` method; no credential is ever printed.
 
 ## [2.0.0-beta.2] - 2026-12-08
 
