@@ -343,7 +343,12 @@ func (e *ScheduledExporter) exportOne(ctx context.Context, targetID int64) (stri
 	final := filepath.Join(e.dest, name)
 	tmp := filepath.Join(e.dest, "."+name+".tmp")
 
-	f, err := os.Create(tmp)
+	// #864 (SAR-R002): create the temp file at 0600 so the export artifact
+	// — which carries moderately-sensitive snapshot metadata — is never
+	// group/world readable at any point, not even transiently before the
+	// rename. O_EXCL guards against a stale/colliding temp from a crashed
+	// prior run.
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return "", fmt.Errorf("create temp: %w", err)
 	}

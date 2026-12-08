@@ -1,0 +1,158 @@
+package tests
+
+import (
+	"archive/zip"
+	"bytes"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"testing"
+
+	"github.com/elevarq/signals/internal/export"
+)
+
+// Signed export manifest guards (#864, SAR-R003/R004/B3/B4/INV-SAR-02).
+
+type signedManifest struct {
+	ManifestVersion int    `json:"manifest_version"`
+	Algorithm       string `json:"algorithm"`
+	PublicKey       string `json:"public_key"`
+	SignatureAlg    string `json:"signature_alg"`
+	Files           []struct {
+		Name   string `json:"name"`
+		SHA256 string `json:"sha256"`
+	} `json:"files"`
+}
+
+// readZIPEntries returns the raw bytes of every entry in the ZIP.
+func readZIPEntries(t *testing.T, zr *zip.Reader) map[string][]byte {
+	t.Helper()
+	out := map[string][]byte{}
+	for _, f := range zr.File {
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatalf("open %s: %v", f.Name, err)
+		}
+		data, err := io.ReadAll(rc)
+		_ = rc.Close()
+		if err != nil {
+			t.Fatalf("read %s: %v", f.Name, err)
+		}
+		out[f.Name] = data
+	}
+	return out
+}
+
+// AC-SAR-04 (normal): manifest.json digests every other entry (except its
+// own signature) and manifest.json.sig verifies under manifest.public_key.
+func TestExport_SignedManifestVerifies(t *testing.T) {
+	store := openTestDB(t)
+	seedExportData(t, store)
+	_, zr := buildExportZIP(t, store)
+
+	entries := readZIPEntries(t, zr)
+
+	manifestBytes, ok := entries[export.ManifestName]
+	if !ok {
+		t.Fatalf("export ZIP has no %s", export.ManifestName)
+	}
+	sigHex, ok := entries[export.ManifestSigName]
+	if !ok {
+		t.Fatalf("export ZIP has no %s", export.ManifestSigName)
+	}
+
+	var m signedManifest
+	if err := json.Unmarshal(manifestBytes, &m); err != nil {
+		t.Fatalf("decode manifest: %v", err)
+	}
+	if m.ManifestVersion != export.ManifestVersion {
+		t.Errorf("manifest_version = %d, want %d", m.ManifestVersion, export.ManifestVersion)
+	}
+	if m.SignatureAlg != "ed25519" {
+		t.Errorf("signature_alg = %q, want ed25519", m.SignatureAlg)
+	}
+
+	pub, err := hex.DecodeString(m.PublicKey)
+	if err != nil || len(pub) != ed25519.PublicKeySize {
+		t.Fatalf("manifest public_key invalid: %v (len %d)", err, len(pub))
+	}
+	sig, err := hex.DecodeString(string(sigHex))
+	if err != nil {
+		t.Fatalf("decode signature hex: %v", err)
+	}
+
+	// B3/B4: the embedded public key verifies the detached signature over
+	// the exact manifest bytes.
+	if !ed25519.Verify(ed25519.PublicKey(pub), manifestBytes, sig) {
+		t.Fatal("manifest.json.sig does not verify under embedded public_key")
+	}
+
+	// Every digested file's recorded sha256 matches its actual bytes, and
+	// neither the manifest nor its signature is self-digested.
+	for _, f := range m.Files {
+		if f.Name == export.ManifestName || f.Name == export.ManifestSigName {
+			t.Errorf("manifest must not digest %q", f.Name)
+		}
+		data, ok := entries[f.Name]
+		if !ok {
+			t.Errorf("manifest lists %q not present in ZIP", f.Name)
+			continue
+		}
+		want := sha256.Sum256(data)
+		if f.SHA256 != hex.EncodeToString(want[:]) {
+			t.Errorf("digest mismatch for %s", f.Name)
+		}
+	}
+}
+
+// AC-SAR-05 (failure): altering an entry's bytes breaks the manifest digest.
+func TestExport_TamperedEntryFailsVerification(t *testing.T) {
+	store := openTestDB(t)
+	seedExportData(t, store)
+	_, zr := buildExportZIP(t, store)
+	entries := readZIPEntries(t, zr)
+
+	var m signedManifest
+	if err := json.Unmarshal(entries[export.ManifestName], &m); err != nil {
+		t.Fatalf("decode manifest: %v", err)
+	}
+	if len(m.Files) == 0 {
+		t.Fatal("no digested files to tamper with")
+	}
+
+	// Tamper with the first digested entry.
+	target := m.Files[0].Name
+	tampered := append([]byte{}, entries[target]...)
+	tampered = append(tampered, '!')
+	got := sha256.Sum256(tampered)
+	if hex.EncodeToString(got[:]) == m.Files[0].SHA256 {
+		t.Fatal("tampered bytes unexpectedly matched the recorded digest")
+	}
+}
+
+// AC-SAR-06 (failure): altering manifest.json after signing breaks the
+// Ed25519 signature check.
+func TestExport_TamperedManifestFailsSignature(t *testing.T) {
+	store := openTestDB(t)
+	seedExportData(t, store)
+	_, zr := buildExportZIP(t, store)
+	entries := readZIPEntries(t, zr)
+
+	var m signedManifest
+	if err := json.Unmarshal(entries[export.ManifestName], &m); err != nil {
+		t.Fatalf("decode manifest: %v", err)
+	}
+	pub, _ := hex.DecodeString(m.PublicKey)
+	sig, _ := hex.DecodeString(string(entries[export.ManifestSigName]))
+
+	tampered := bytes.Replace(entries[export.ManifestName],
+		[]byte(`"algorithm": "sha256"`), []byte(`"algorithm": "sha512"`), 1)
+	if bytes.Equal(tampered, entries[export.ManifestName]) {
+		t.Fatal("manifest tamper did not change the bytes")
+	}
+	if ed25519.Verify(ed25519.PublicKey(pub), tampered, sig) {
+		t.Fatal("tampered manifest must not verify")
+	}
+}

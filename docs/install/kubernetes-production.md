@@ -132,6 +132,41 @@ See [runtime-safety-model.md → Data at Rest](../runtime-safety-model.md#data-a
 for the rationale (it keeps the airgapped, dependency-free binary intact while
 satisfying encryption-at-rest requirements at the infrastructure layer).
 
+### An encrypted volume is a production requirement (#864)
+
+The snapshot store holds moderately-sensitive metadata — schema DDL, catalog
+statistics, configuration, and (with high-sensitivity collectors enabled) some
+literal-bearing SQL definition text. It holds **no customer rows and no
+credential values**. Because the application layer does not encrypt the store,
+volume encryption is the control that protects this metadata at rest.
+
+- **Production: back the data directory with an encrypted volume** (an
+  encrypted `StorageClass` as above). This is a requirement, not a
+  recommendation.
+- **An unencrypted volume — including an `emptyDir` (`persistence.enabled=false`)
+  or an unencrypted host path — is NOT supported for production.** `emptyDir`
+  is node-local, unencrypted scratch; it is acceptable only for throwaway
+  evaluation, never for a production deployment handling real target metadata.
+
+### Defense in depth at the file layer (#864)
+
+Independent of volume encryption, Signals tightens the artifacts it writes so
+the metadata is not casually readable by other processes sharing the volume:
+
+- The SQLite database and its `-wal`/`-shm` sidecars, every export ZIP (the
+  CLI `-o` output and the scheduled exporter's temp and final files), and the
+  export-signing key are all created at mode **`0600`** (owner read/write only).
+- Each export ZIP carries a **signed manifest**: `manifest.json` lists the
+  SHA-256 of every other entry, and `manifest.json.sig` is a detached **Ed25519**
+  signature over that manifest, with the verifying `public_key` embedded in the
+  manifest. An export is therefore **tamper-evident** offline, and
+  **origin-authenticatable** once a consumer pins the expected public key.
+- The signing key is resolved from `SIGNALS_EXPORT_SIGNING_KEY` (a path to a
+  64-hex-character Ed25519 seed) if set, otherwise persisted beside the database
+  as `export-signing.key` (mode `0600`) so the `public_key` is stable across
+  restarts. It is a filesystem key only; it implies **no** database role or
+  privilege.
+
 ## Deployment topologies
 
 ### Single-replica (default)

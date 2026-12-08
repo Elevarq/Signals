@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -246,6 +247,10 @@ func run() error {
 
 	// Initialize exporter (no license gating).
 	exporter := export.NewBuilder(store, instanceID)
+	// #864 (SAR-R005): resolve/persist the export-signing key beside the
+	// database so the signed manifest's public_key is stable across
+	// restarts (a consumer can pin it). SIGNALS_EXPORT_SIGNING_KEY overrides.
+	exporter.SetSigningKeyDir(filepath.Dir(cfg.Database.Path))
 	exporter.SetHighSensitivityCollectorsEnabled(cfg.Signals.HighSensitivityCollectorsEnabled)
 	exporter.SetExportPerCollectorFiles(cfg.Signals.ExportPerCollectorFiles)
 	if cfg.AllowUnsafeRole {

@@ -659,3 +659,25 @@ Acceptance: `specifications/audit-event-retention.acceptance.md`.
 | AER-R003 | audit_retention_days<=0 keeps events forever; default 90 bounds growth | TestCleanup_AuditRetentionZeroKeepsEvents | COVERED | BEHAVIORAL | Config default 90; 0 = opt-out. |
 | INV-AER-01 | With default config the events table cannot grow unbounded | TestCleanup_PrunesAuditEventsByOwnBound | COVERED | BEHAVIORAL | Bounded by audit_retention_days. |
 | INV-AER-02 | Audit retention is a separate contract from diagnostic retention | TestCleanup_PrunesAuditEventsByOwnBound | COVERED | DOC | Distinct config field + prune path. |
+
+## Snapshot-at-rest Hardening (`specifications/snapshot-at-rest-hardening.md`, #864)
+
+The SQLite store and every export artifact are written at mode 0600, and each
+export ZIP carries a detached Ed25519 signature over a manifest that digests
+every other entry, so the moderately-sensitive snapshot metadata is neither
+group/world-readable at rest nor tamper-able undetected in transit. The
+encrypted-volume production requirement is documented. Acceptance:
+`specifications/snapshot-at-rest-hardening.acceptance.md`.
+
+| Rule ID | Rule Summary | Test ID(s) | Coverage Status | Evidence Type | Notes |
+|---------|-------------|------------|-----------------|---------------|-------|
+| SAR-R001 | db + WAL/SHM sidecars are mode 0600 after Open; main-file chmod failure is loud | TestOpen_DBAndSidecarsAre0600, TestOpen_NonWALDBIs0600, TestOpen_UnwritableDirFailsLoud | COVERED | BEHAVIORAL | Chmod after file creation; sidecar-missing tolerated. |
+| SAR-R002 | Every export file (CLI output, scheduled temp+final) is created 0600 | TestScheduledExport_FinalFileIs0600 | COVERED | BEHAVIORAL | OpenFile 0600; no looser temp; CLI output OpenFile 0600. |
+| SAR-R003 | Export ZIP carries manifest.json (digesting every other entry) + manifest.json.sig | TestExport_SignedManifestVerifies | COVERED | BEHAVIORAL | Manifest + signature are the final two entries; neither self-digested. |
+| SAR-R004 | manifest.json.sig is the Ed25519 signature over manifest.json; public_key embedded | TestExport_SignedManifestVerifies, TestExport_TamperedManifestFailsSignature | COVERED | BEHAVIORAL | Verify under embedded public_key; tamper fails. |
+| SAR-R005 | Signing key: env override, else persisted beside db, else generated+persisted | TestSignKey_StableAcrossRestarts, TestSignKey_ConfiguredKeyUsedVerbatim, TestSignKey_ConfiguredMissingFailsLoud | COVERED | BEHAVIORAL | Stable public_key across restarts; loud on bad configured key. |
+| SAR-R006 | Signing-key file is private: created + kept at mode 0600; no DB privilege implied | TestSignKey_PersistedFileIs0600 | COVERED | BEHAVIORAL | Filesystem key; unrelated to PG roles. |
+| INV-SAR-01 | Manifest contains only digests + a public key; never rows or credentials | TestExport_SignedManifestVerifies | COVERED | BEHAVIORAL | Manifest shape asserted. |
+| INV-SAR-02 | Verification is self-contained via the embedded public_key | TestExport_SignedManifestVerifies | COVERED | BEHAVIORAL | No external key distribution needed for tamper-evidence. |
+| INV-SAR-03 | Hardening changes only file modes + adds two ZIP entries; existing entries unchanged | TestExportManifestCoversEveryEntryWithMatchingDigest, TestExport_TamperedEntryFailsVerification | COVERED | BEHAVIORAL | #455 digest test still passes; no existing entry bytes change. |
+| SAR-DOC-01 | Encrypted-volume production requirement + emptyDir caveat documented | — | COVERED | DOC | docs/install/kubernetes-production.md + snapshot-format-policy.md. |

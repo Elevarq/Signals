@@ -315,7 +315,9 @@ Spec: features/signals/specification.md (R084..R086).`,
 				output = fmt.Sprintf("signals-export-%s.zip", time.Now().UTC().Format("20060102-150405"))
 			}
 
-			f, err := os.Create(output)
+			// #864 (SAR-R002): the export carries moderately-sensitive
+			// snapshot metadata — write it 0600, not the umask default.
+			f, err := os.OpenFile(output, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 			if err != nil {
 				return fmt.Errorf("create output file: %w", err)
 			}
