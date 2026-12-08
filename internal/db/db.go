@@ -127,9 +127,56 @@ func Open(path string, wal bool) (*DB, error) {
 			}
 			return nil, fmt.Errorf("enable WAL at %s: %w", path, err)
 		}
+	} else if !isMemoryDB(path) {
+		// SQLite defers file creation to the first statement; without WAL
+		// there is no PRAGMA above, so force the file into existence with a
+		// trivial write pragma. Then the chmod below can set 0600 on it.
+		// An in-memory DB has no file, so this is skipped for it.
+		if _, err := sqlDB.Exec("PRAGMA user_version"); err != nil {
+			sqlDB.Close()
+			if strings.Contains(err.Error(), "unable to open database file") {
+				return nil, fmt.Errorf("cannot open database at %s (uid %d) — the data "+
+					"directory %s is not writable; mount a writable volume (chart: "+
+					"persistence + fsGroup; docker: chown the bind mount to the container "+
+					"user): %w", path, os.Getuid(), filepath.Dir(path), err)
+			}
+			return nil, fmt.Errorf("initialize database at %s: %w", path, err)
+		}
+	}
+
+	// #864 (SAR-R001): the snapshot store holds moderately-sensitive
+	// metadata (schema DDL, catalog stats, SQL text). SQLite creates the
+	// db file and its WAL/SHM sidecars at the driver default (umask-derived,
+	// typically 0644/0664), leaving them group/world readable on a shared
+	// volume. Tighten to 0600. The main db file must be present now (the
+	// pragma above opened it), so a chmod failure there is loud; the
+	// sidecars may not exist yet (created on first WAL write), so a missing
+	// sidecar is not an error. An in-memory DB has no on-disk file, so file
+	// permissions do not apply and the whole block is skipped.
+	if !isMemoryDB(path) {
+		if err := os.Chmod(path, 0o600); err != nil {
+			sqlDB.Close()
+			return nil, fmt.Errorf("restrict permissions on database %s: %w", path, err)
+		}
+		for _, sidecar := range []string{path + "-wal", path + "-shm"} {
+			if cerr := os.Chmod(sidecar, 0o600); cerr != nil && !os.IsNotExist(cerr) {
+				sqlDB.Close()
+				return nil, fmt.Errorf("restrict permissions on database sidecar %s: %w", sidecar, cerr)
+			}
+		}
 	}
 
 	return &DB{sql: sqlDB}, nil
+}
+
+// isMemoryDB reports whether path addresses an in-memory SQLite database,
+// which has no on-disk file to force-create or chmod (SAR-R001 applies only
+// to file-backed stores). Covers the bare ":memory:" form and the URI forms
+// carrying mode=memory / ":memory:".
+func isMemoryDB(path string) bool {
+	return path == ":memory:" ||
+		strings.Contains(path, "mode=memory") ||
+		strings.Contains(path, ":memory:")
 }
 
 // Close closes the underlying database.

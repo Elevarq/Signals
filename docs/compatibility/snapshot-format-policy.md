@@ -27,11 +27,26 @@ collector binary:
 |---|---|---|---|
 | Snapshot format (the export as a whole; `metadata.json`) | `schema_version` | `signals-snapshot.v1` | `snapshot.SchemaVersion` |
 | Collector execution status (`collector_status.json`) | `collector_status_schema_version` | `1` | `export.CollectorStatusSchemaVersion` |
-| Integrity manifest (`manifest.json`) | `manifest_version` | `1` | `export.ManifestVersion` |
+| Integrity manifest (`manifest.json`) | `manifest_version` | `2` | `export.ManifestVersion` |
 
 `manifest.json` additionally lists **every other file in the ZIP with its
 SHA-256** (`"algorithm": "sha256"`), so an export's integrity is verifiable
 offline, independent of transport.
+
+As of `manifest_version` `2` (#864) the manifest also carries the hex-encoded
+Ed25519 `public_key` that signed it and a `signature_alg` label, and the ZIP
+carries a companion `manifest.json.sig` entry — the detached Ed25519 signature
+(hex) over the exact bytes of `manifest.json`. An export is therefore
+**tamper-evident and its origin authenticatable** offline: a consumer verifies
+`manifest.json.sig` against the embedded `public_key`, then verifies each
+file's SHA-256 against the manifest. This was additive — the `files` digest
+list and `"algorithm": "sha256"` are unchanged, and the two new manifest fields
+plus the new `manifest.json.sig` entry are exactly the "unknown fields and
+unknown files" a conformant consumer already ignores — so it did not advance
+the snapshot-format major. For origin authenticity (not merely
+tamper-evidence) the consumer pins the expected `public_key`; Signals keeps it
+stable across restarts by persisting the signing key beside its database (or
+via `SIGNALS_EXPORT_SIGNING_KEY`).
 
 The three identifiers version **independently**: the collector-status schema or
 the manifest schema can bump without bumping the overall snapshot format, so a
@@ -99,10 +114,14 @@ lifetime of a given major:
    working across every emission of that major, provided it **ignores unknown
    fields and files** (see above). New data never breaks an old consumer within
    the same major.
-3. **Integrity.** `manifest.json` lists every other ZIP entry with its SHA-256
-   under `"algorithm": "sha256"`; a consumer can verify each file offline before
-   trusting it. The manifest is always the complete list of the export's other
-   files.
+3. **Integrity + authenticity.** `manifest.json` lists every other ZIP entry
+   (except its own signature) with its SHA-256 under `"algorithm": "sha256"`; a
+   consumer can verify each file offline before trusting it. From
+   `manifest_version` `2` the manifest is itself signed: `manifest.json.sig` is a
+   detached Ed25519 signature over `manifest.json`, and the manifest embeds the
+   `public_key` that verifies it — so the export is tamper-evident, and
+   origin-authenticatable once the consumer pins the expected key. The manifest
+   is always the complete list of the export's other files bar `manifest.json.sig`.
 4. **No secrets, ever.** An export never contains credentials, connection
    secrets, or `secret_ref` *values* — only diagnostic data and non-sensitive
    target identity (host/port/dbname/username). This is an invariant of the

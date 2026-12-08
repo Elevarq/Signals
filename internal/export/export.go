@@ -2,6 +2,7 @@ package export
 
 import (
 	"archive/zip"
+	"bytes"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -154,6 +155,11 @@ type Builder struct {
 	collectorStatus                  *collector.CollectorStatusFile
 	highSensitivityCollectorsEnabled bool
 	perCollectorFiles                bool
+	// sg resolves the Ed25519 export-signing key once, lazily (#864,
+	// SAR-R005). Set by SetSigningKeyDir; nil until then. The daemon wires
+	// it to the database directory so the signed-manifest public key is
+	// stable across restarts.
+	sg *lazySigner
 }
 
 // exportScope is the request-specific scope of a single WriteTo call.
@@ -179,7 +185,32 @@ type exportScope struct {
 
 // NewBuilder creates a new export Builder.
 func NewBuilder(store *db.DB, instanceID string) *Builder {
-	return &Builder{store: store, instanceID: instanceID}
+	// Default to an ephemeral in-memory signing key so a Builder used in
+	// isolation (tests, one-shot tools) still produces a verifiable signed
+	// manifest. The daemon replaces this via SetSigningKeyDir before it
+	// starts serving. b.sg is set here (not lazily in signerFor) so the
+	// shared Builder's field is never mutated by a concurrent WriteTo
+	// (#864: the Builder is shared across concurrent GET /export requests).
+	return &Builder{store: store, instanceID: instanceID, sg: &lazySigner{ephemeral: true}}
+}
+
+// SetSigningKeyDir sets the directory from which the export-signing key is
+// resolved/persisted (#864, SAR-R005): SIGNALS_EXPORT_SIGNING_KEY if set,
+// else <dir>/export-signing.key (reused if present, generated+persisted at
+// 0600 otherwise). The daemon passes the database directory so the signed
+// manifest's public key shares the data volume and is stable across
+// restarts. Must be called before the first WriteTo.
+func (b *Builder) SetSigningKeyDir(dir string) {
+	b.sg = &lazySigner{dir: dir}
+}
+
+// signerFor returns the resolved export signer. b.sg is always non-nil
+// (NewBuilder initializes it to an ephemeral signer; SetSigningKeyDir
+// replaces it before serving), so this never mutates the shared Builder and
+// is safe under concurrent WriteTo. The lazySigner resolves the key once
+// via sync.Once (SAR-R005).
+func (b *Builder) signerFor() (*signer, error) {
+	return b.sg.get()
 }
 
 // SetCollectorStatus provides collector execution status data for
@@ -238,8 +269,16 @@ type zipCreator interface {
 // ManifestName is the ZIP entry carrying the per-file integrity manifest.
 const ManifestName = "manifest.json"
 
-// ManifestVersion is the schema version of manifest.json.
-const ManifestVersion = 1
+// ManifestSigName is the ZIP entry carrying the detached Ed25519
+// signature (lowercase hex) over the exact bytes of ManifestName
+// (#864, SAR-R003/R004). It is the final entry in the archive.
+const ManifestSigName = "manifest.json.sig"
+
+// ManifestVersion is the schema version of manifest.json. v2 (#864) adds
+// the signing fields — an embedded Ed25519 public_key and a companion
+// manifest.json.sig — on top of the v1 per-file sha256 digest list, which
+// is unchanged so a digests-only consumer still reads it.
+const ManifestVersion = 2
 
 // hashingZip wraps a *zip.Writer and tees every entry's bytes through a
 // SHA-256 hasher, so a manifest.json listing each file's digest can be
@@ -265,11 +304,15 @@ func (h *hashingZip) Create(name string) (io.Writer, error) {
 	return io.MultiWriter(w, sum), nil
 }
 
-// writeManifest emits manifest.json listing the SHA-256 of every prior
-// entry, in creation order. It is written directly to the underlying
-// zip.Writer (never through the hasher — a manifest cannot digest
-// itself) and must be the last entry created.
-func (h *hashingZip) writeManifest() error {
+// writeManifest emits manifest.json (listing the SHA-256 of every prior
+// entry, in creation order) followed by manifest.json.sig (#864,
+// SAR-R003/R004): a detached Ed25519 signature over the exact serialized
+// bytes of manifest.json, with the verifying public key embedded in the
+// manifest itself so the archive is self-contained for tamper-evidence
+// (INV-SAR-02). Both are written directly to the underlying zip.Writer
+// (never through the hasher — a manifest cannot digest itself or its
+// signature) and must be the last two entries created.
+func (h *hashingZip) writeManifest(sg *signer) error {
 	type entry struct {
 		Name   string `json:"name"`
 		SHA256 string `json:"sha256"`
@@ -278,17 +321,37 @@ func (h *hashingZip) writeManifest() error {
 	for _, name := range h.order {
 		files = append(files, entry{Name: name, SHA256: hex.EncodeToString(h.hashes[name].Sum(nil))})
 	}
-	f, err := h.zw.Create(ManifestName)
+
+	// Serialize to a buffer first so the bytes signed are EXACTLY the
+	// bytes written — a consumer verifies over the raw manifest entry.
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(map[string]any{
+		"manifest_version": ManifestVersion,
+		"algorithm":        "sha256",
+		"public_key":       sg.publicHex(),
+		"signature_alg":    "ed25519",
+		"files":            files,
+	}); err != nil {
+		return err
+	}
+	manifestBytes := buf.Bytes()
+
+	mf, err := h.zw.Create(ManifestName)
 	if err != nil {
 		return err
 	}
-	enc := json.NewEncoder(f)
-	enc.SetIndent("", "  ")
-	return enc.Encode(map[string]any{
-		"manifest_version": ManifestVersion,
-		"algorithm":        "sha256",
-		"files":            files,
-	})
+	if _, err := mf.Write(manifestBytes); err != nil {
+		return err
+	}
+
+	sf, err := h.zw.Create(ManifestSigName)
+	if err != nil {
+		return err
+	}
+	_, err = sf.Write([]byte(hex.EncodeToString(sg.sign(manifestBytes))))
+	return err
 }
 
 func (b *Builder) WriteTo(w io.Writer, opts Options) error {
@@ -312,6 +375,15 @@ func (b *Builder) WriteTo(w io.Writer, opts Options) error {
 	scope, err := b.resolveScope(opts)
 	if err != nil {
 		return err
+	}
+
+	// #864 (SAR-R004/R005): resolve the signing key up front so a
+	// misconfigured/unreadable key fails the export loud before any byte
+	// is written — never a silent ephemeral fallback that breaks the
+	// public_key a consumer pins.
+	sg, err := b.signerFor()
+	if err != nil {
+		return fmt.Errorf("resolve export signing key: %w", err)
 	}
 
 	zw := zip.NewWriter(w)
@@ -364,9 +436,10 @@ func (b *Builder) WriteTo(w io.Writer, opts Options) error {
 		}
 	}
 
-	// Manifest is the final entry: it digests every file written above
-	// and cannot digest itself.
-	if err := hz.writeManifest(); err != nil {
+	// Manifest + detached signature are the final entries: the manifest
+	// digests every file written above (it cannot digest itself or the
+	// signature), and manifest.json.sig signs the manifest (#864).
+	if err := hz.writeManifest(sg); err != nil {
 		return fmt.Errorf("write manifest.json: %w", err)
 	}
 
