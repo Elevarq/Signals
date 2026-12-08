@@ -6,6 +6,12 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.0.0-beta.3] - 2026-12-08
+
+Onboarding + delivery robustness for self-hosted PostgreSQL: a boot-time
+export-destination writability preflight, and non-interactive `connect auto`
+for a plain non-TLS + password target.
+
 ### Added
 
 - **Export-destination writability preflight (#882).** When scheduled export
