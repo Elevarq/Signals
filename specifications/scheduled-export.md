@@ -95,6 +95,32 @@ set; otherwise it is a no-op (existing behaviour unchanged).
   - **Observable.** Delivery outcome (written count / error) and coalesced
     triggers are logged so an operator can see a backlog/outage without it
     affecting collection.
+- **SE-R017 (single-snapshot-per-DB artifact — #865)** — The scheduled /
+  on-collect per-target export MUST emit a **single-snapshot** artifact: the
+  delivered ZIP for a target MUST carry runs from exactly **one** `snapshot_id`
+  in `query_runs.ndjson`, and `metadata.json.snapshot_count` MUST be `1`.
+
+  The constraint exists because the Analyzer inbox classifies an artifact with
+  **more than one distinct `snapshot_id` in `query_runs`** as a legacy
+  *multi-snapshot* export (the authoritative wire signal) and ingests it
+  `history_only` — registering the database but **skipping analysis stages
+  4..8**, so auto-delivered snapshots never refresh findings. The default
+  export scope (R084, "latest run of each collector per active target")
+  deliberately spans snapshots when a target's collectors run on different
+  cadences, so the bare default scope produces a multi-snapshot artifact and is
+  therefore WRONG for auto-delivery.
+
+  The resolution MUST preserve full collector coverage — it is NOT the
+  `--snapshot-id <newest>` scope, which would drop collectors not due in the
+  newest cycle. Instead it takes the R084 latest-per-collector run set (every
+  collector's most recent run, cadence-independent) and **collapses** it under
+  the single newest snapshot for the target: every run's `snapshot_id` is
+  re-stamped to that newest id and `snapshots.ndjson` / `snapshot_count` reflect
+  that one snapshot. The result is a single-snapshot artifact with no loss of
+  collector coverage — exactly the `canonical_replacement` ("Elevarq Signals
+  single-snapshot export") the Analyzer names. Manual `signalsctl export`
+  (operator/forensic) is unchanged: it keeps the multi-snapshot default and
+  `--all` scopes.
 
 ## Invariants
 
@@ -108,6 +134,11 @@ set; otherwise it is a no-op (existing behaviour unchanged).
   collection loop, or accumulate unbounded pending work. Collection continues at
   its cadence through a sink outage, and delivery resumes on its own once the
   sink recovers.
+- **SE-INV-04 (#865)** — Every auto-delivered per-target artifact carries
+  exactly one distinct `snapshot_id` in `query_runs.ndjson` and
+  `snapshot_count == 1`, with no collector coverage lost relative to the R084
+  latest-per-collector scope. The Analyzer therefore always analyzes an
+  auto-delivered snapshot (never `history_only`).
 
 ## Acceptance cases
 
@@ -122,6 +153,13 @@ set; otherwise it is a no-op (existing behaviour unchanged).
   completes normally (SE-R012/SE-R013).
 - **SE-AC-4 (disabled)** — With the feature off (default), no files are
   written and behaviour is byte-identical to before.
+- **SE-AC-9 (single-snapshot — #865)** — For an on-collect export of one target
+  whose collectors span cadences (runs exist across several snapshots), the
+  delivered ZIP carries exactly **one** distinct `snapshot_id` in
+  `query_runs.ndjson` and `metadata.json.snapshot_count == 1`, while still
+  carrying the latest run of every collector (no coverage dropped). Contrast:
+  the bare default scope over the same store yields `> 1` distinct
+  `snapshot_id`.
 
 ## S3 destination (#472)
 
