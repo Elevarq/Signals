@@ -129,6 +129,17 @@ type Options struct {
 	Until      string
 	SnapshotID string // R085: --snapshot-id
 	All        bool   // R085: --all
+	// CollapseToLatestSnapshot (SE-R017, #865) applies only to the R084
+	// default scope. When set, the latest-per-collector run set (full
+	// collector coverage, cadence-independent) is collapsed under the single
+	// newest snapshot for the target: every run's snapshot_id is re-stamped to
+	// that newest id and snapshots.ndjson / snapshot_count reflect that one
+	// snapshot. This produces a SINGLE-snapshot artifact (one distinct
+	// snapshot_id in query_runs.ndjson) that the Analyzer inbox analyzes
+	// rather than treating as a legacy multi-snapshot history_only export,
+	// without dropping any collector's latest run. The scheduled/on-collect
+	// exporter sets it; manual `signalsctl export` does not.
+	CollapseToLatestSnapshot bool
 }
 
 // CollectorStatusSchemaVersion is the schema version embedded in
@@ -536,6 +547,22 @@ func (b *Builder) resolveScope(opts Options) (*exportScope, error) {
 		if err != nil {
 			return nil, fmt.Errorf("snapshots for latest runs: %w", err)
 		}
+
+		// SE-R017 (#865): collapse the latest-per-collector run set under a
+		// single snapshot so the auto-delivered artifact is single-snapshot
+		// (one distinct snapshot_id in query_runs.ndjson) and the Analyzer
+		// analyzes it instead of classifying it history_only. Full collector
+		// coverage is preserved — only the snapshot_id the runs are grouped
+		// under changes, to the newest snapshot. No-op when the run set
+		// already spans at most one snapshot.
+		if opts.CollapseToLatestSnapshot && len(snaps) > 1 {
+			newest := newestSnapshot(snaps)
+			for i := range scope.runSet {
+				scope.runSet[i].SnapshotID = newest.ID
+			}
+			snaps = []db.Snapshot{newest}
+			scope.runScope = "latest-per-collector-collapsed"
+		}
 	}
 
 	scope.snapshots = snaps
@@ -919,6 +946,22 @@ func (b *Builder) writeQueryResults(zw zipCreator, scope *exportScope) error {
 // This guarantees a uniform "false" is reported ONLY when every included
 // snapshot was provably collected with that policy — so a consumer can never
 // mistake the exporter's current flag for a property of mixed/unknown history.
+// newestSnapshot returns the most recent snapshot in snaps, ordered by
+// collected_at then id (ULID ids are time-ordered, so id breaks ties
+// deterministically). Used by SE-R017 (#865) to pick the single snapshot the
+// collapsed auto-delivery artifact is grouped under. Callers guarantee
+// len(snaps) > 0.
+func newestSnapshot(snaps []db.Snapshot) db.Snapshot {
+	newest := snaps[0]
+	for _, s := range snaps[1:] {
+		if s.CollectedAt > newest.CollectedAt ||
+			(s.CollectedAt == newest.CollectedAt && s.ID > newest.ID) {
+			newest = s
+		}
+	}
+	return newest
+}
+
 func aggregateCollectionPolicy(snaps []db.Snapshot, get func(db.Snapshot) *bool) string {
 	if len(snaps) == 0 {
 		return "unknown"

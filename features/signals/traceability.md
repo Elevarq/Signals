@@ -681,3 +681,16 @@ encrypted-volume production requirement is documented. Acceptance:
 | INV-SAR-02 | Verification is self-contained via the embedded public_key | TestExport_SignedManifestVerifies | COVERED | BEHAVIORAL | No external key distribution needed for tamper-evidence. |
 | INV-SAR-03 | Hardening changes only file modes + adds two ZIP entries; existing entries unchanged | TestExportManifestCoversEveryEntryWithMatchingDigest, TestExport_TamperedEntryFailsVerification | COVERED | BEHAVIORAL | #455 digest test still passes; no existing entry bytes change. |
 | SAR-DOC-01 | Encrypted-volume production requirement + emptyDir caveat documented | — | COVERED | DOC | docs/install/kubernetes-production.md + snapshot-format-policy.md. |
+
+## Scheduled Export — single-snapshot artifact (`specifications/scheduled-export.md`, #865)
+
+The scheduled/on-collect per-target export collapses the R084
+latest-per-collector run set under the single newest snapshot, so the delivered
+artifact carries one distinct snapshot_id in query_runs.ndjson and
+snapshot_count==1 (the shape the Analyzer analyzes) with no collector coverage
+lost — fixing the multi-snapshot history_only skip (#865).
+
+| Rule ID | Rule Summary | Test ID(s) | Coverage Status | Evidence Type | Notes |
+|---------|-------------|------------|-----------------|---------------|-------|
+| SE-R017 | Auto-delivery emits a single-snapshot-per-DB artifact (1 snapshot_id, snapshot_count==1) with full collector coverage | TestExportCollapse_SingleSnapshotArtifact, TestExportCollapse_DefaultScopeIsMultiSnapshot, TestScheduledExport_RequestsCollapseToLatestSnapshot | COVERED | BEHAVIORAL | Collapse latest-per-collector runs under the newest snapshot; manual export unchanged. |
+| SE-INV-04 | Every auto-delivered artifact has one snapshot_id + snapshot_count==1, no coverage loss; never history_only | TestExportCollapse_SingleSnapshotArtifact | COVERED | BEHAVIORAL | Both collectors' latest runs retained; distinct snapshot_id count = 1. |

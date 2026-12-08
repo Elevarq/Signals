@@ -322,12 +322,19 @@ func (e *ScheduledExporter) exportOne(ctx context.Context, targetID int64) (stri
 	// come from the same moment (#494).
 	ts := e.now().UTC()
 	name := e.exportFilenameAt(targetID, ts)
+	// SE-R017 (#865): auto-delivery MUST emit a single-snapshot-per-DB
+	// artifact. CollapseToLatestSnapshot keeps the full latest-per-collector
+	// run set (no coverage lost) but groups it under the one newest snapshot,
+	// so query_runs.ndjson carries a single snapshot_id and the Analyzer
+	// analyzes it instead of classifying it as a legacy multi-snapshot
+	// history_only export (which registered the DB but skipped stages 4..8).
+	opts := Options{TargetID: targetID, CollapseToLatestSnapshot: true}
 	// S3 mode (#472): buffer the target's export and upload it with a single
 	// PutObject. A completed PutObject is atomic — a consumer never sees a
 	// partial object — so no temp-file + rename is needed.
 	if e.s3 != nil {
 		var buf bytes.Buffer
-		if err := e.builder.WriteTo(&buf, Options{TargetID: targetID}); err != nil {
+		if err := e.builder.WriteTo(&buf, opts); err != nil {
 			return "", fmt.Errorf("write: %w", err)
 		}
 		// #494: opt-in date-partitioned key `<prefix>/YYYY/MM/DD/<file>`.
@@ -352,7 +359,7 @@ func (e *ScheduledExporter) exportOne(ctx context.Context, targetID int64) (stri
 	if err != nil {
 		return "", fmt.Errorf("create temp: %w", err)
 	}
-	werr := e.builder.WriteTo(f, Options{TargetID: targetID})
+	werr := e.builder.WriteTo(f, opts)
 	cerr := f.Close()
 	if werr != nil {
 		_ = os.Remove(tmp)
