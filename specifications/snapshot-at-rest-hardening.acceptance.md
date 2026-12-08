@@ -21,12 +21,12 @@ Spec: `snapshot-at-rest-hardening.md`. Tests:
   then: Open returns an error naming the path (no silent success)
   test: TestOpen_ChmodFailureFailsLoud
 
-- id: AC-SAR-03            # normal — scheduled export final file is 0600
+- id: AC-SAR-03            # normal — scheduled handoff file is 0644 (cross-uid pickup)
   ref: [SAR-R002, B2]
   given: a scheduled filesystem export of one target
   when: the final ZIP is written and renamed
-  then: the final file is mode 0600 and no temp file remains
-  test: TestScheduledExport_FinalFileIs0600
+  then: the final file is mode 0644 (world-read for cross-uid pickup) and no temp file remains
+  test: TestScheduledExport_FinalFileIs0644
 
 - id: AC-SAR-04            # normal — signed manifest present and verifies
   ref: [SAR-R003, SAR-R004, B3, INV-SAR-02]

@@ -14,9 +14,12 @@ import (
 	"time"
 )
 
-// AC-SAR-03 (normal): the scheduled export's final file is mode 0600 and no
-// temp file remains (#864, SAR-R002).
-func TestScheduledExport_FinalFileIs0600(t *testing.T) {
+// AC-SAR-03 (normal): the scheduled export's final file is the cross-uid
+// HANDOFF artifact, created mode 0644 (world-read so a different-uid Analyzer
+// picks it up from a shared inbox with zero cross-uid config; safe because it
+// holds no secrets and authenticity is the signed manifest), and no temp file
+// remains (#871, SAR-R002).
+func TestScheduledExport_FinalFileIs0644(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("running as root defeats file permission checks")
 	}
@@ -37,8 +40,8 @@ func TestScheduledExport_FinalFileIs0600(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat final: %v", err)
 	}
-	if got := info.Mode().Perm(); got != 0o600 {
-		t.Errorf("final export file mode = %o, want 0600", got)
+	if got := info.Mode().Perm(); got != 0o644 {
+		t.Errorf("final handoff file mode = %o, want 0644 (world-read for cross-uid pickup)", got)
 	}
 
 	// No temp file (dotfile .*.tmp) left behind.
