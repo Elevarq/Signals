@@ -6,6 +6,44 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.0.0-beta.2] - 2026-12-08
+
+Beta of the 2.0.0 line. Hardens the snapshot store and makes the
+Signals→Analyzer snapshot handoff zero-config (no cross-uid chown), plus a
+guided onboarding flow.
+
+### Added
+
+- **Guided onboarding (#870).** `signalsctl add-target <dsn>` infers engine
+  and default port and validates connectivity; `signalsctl print-grant
+  --engine <...>` emits the exact least-privilege monitoring SQL (pg_monitor
+  for PostgreSQL; never a superuser); `--target-id` now accepts the target
+  name as well as the numeric id.
+- **Signed export manifest (#864).** Every export ZIP carries a
+  `manifest.json` + detached Ed25519 `manifest.json.sig`, so a snapshot is
+  tamper-evident and its origin is verifiable.
+
+### Changed
+
+- **Single-snapshot scheduled export (#865).** The scheduled / on-collect
+  export now emits a single-snapshot-per-database artifact (`snapshot_count`
+  == 1) so the Analyzer analyzes it instead of classifying a multi-snapshot
+  bundle as `history_only` and skipping analysis. Full collector coverage is
+  retained; manual `signalsctl export` scopes are unchanged.
+- **Zero-config cross-uid handoff (#871).** The scheduled handoff ZIP is
+  written `0644` (world-readable) so an Analyzer running as a different uid
+  reads it out of a shared inbox with no `chown` and no shared-group step;
+  trust is the signed manifest, not filesystem permissions. The private
+  at-rest files (SQLite db + `-wal`/`-shm` sidecars, the signing key, and the
+  manual CLI `-o` export) remain `0600`.
+
+### Security
+
+- **SQLite snapshot hardened at rest (#864).** The database and its sidecars
+  are created `0600`; the encrypted-volume production requirement is
+  documented (an unencrypted local path / `emptyDir` is unsupported for
+  production).
+
 ## [1.9.0] - 2026-11-20
 
 PostgreSQL 19 GA support. Signals now collects from, and is live-CI-qualified
