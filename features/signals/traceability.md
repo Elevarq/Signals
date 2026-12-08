@@ -694,3 +694,22 @@ lost — fixing the multi-snapshot history_only skip (#865).
 |---------|-------------|------------|-----------------|---------------|-------|
 | SE-R017 | Auto-delivery emits a single-snapshot-per-DB artifact (1 snapshot_id, snapshot_count==1) with full collector coverage | TestExportCollapse_SingleSnapshotArtifact, TestExportCollapse_DefaultScopeIsMultiSnapshot, TestScheduledExport_RequestsCollapseToLatestSnapshot | COVERED | BEHAVIORAL | Collapse latest-per-collector runs under the newest snapshot; manual export unchanged. |
 | SE-INV-04 | Every auto-delivered artifact has one snapshot_id + snapshot_count==1, no coverage loss; never history_only | TestExportCollapse_SingleSnapshotArtifact | COVERED | BEHAVIORAL | Both collectors' latest runs retained; distinct snapshot_id count = 1. |
+
+## Onboarding guided flow (`specifications/onboarding-guided-flow.md`, #870)
+
+Deletes onboarding friction steps: `add-target <dsn>` infers engine + default
+port and verifies via the guided-connect engine; `print-grant` emits the exact
+least-privilege PostgreSQL grant (no superuser); `export --target-id` accepts a
+target name as well as the numeric id. Reliable single-snapshot auto-delivery
+is #865 (SE-R017), a dependency.
+
+| Rule ID | Rule Summary | Test ID(s) | Coverage Status | Evidence Type | Notes |
+|---------|-------------|------------|-----------------|---------------|-------|
+| OGF-R001 | add-target infers engine + defaults missing port to 5432; non-PG scheme is a usage error | TestAddTarget_URLDSNInfersEngineAndDefaultPort, TestAddTarget_KeywordDSNParsed, TestAddTarget_NonPostgresSchemeIsUsageError | COVERED | BEHAVIORAL | pgx.ParseConfig; URL + keyword DSN. |
+| OGF-R002 | add-target verifies via the guided-connect engine (reuse), prints no secret | TestAddTarget_URLDSNInfersEngineAndDefaultPort | COVERED | STRUCTURAL | Calls guidedconnect.Run; inherits SIGNALS-CONNECT-INV001. |
+| OGF-R003 | print-grant emits least-priv PostgreSQL grant (GRANT pg_monitor), never superuser | TestPrintGrant_PostgresLeastPrivNoSuperuser, TestPrintGrant_CustomRoleName | COVERED | BEHAVIORAL | No WITH/GRANT SUPERUSER in output. |
+| OGF-R004 | print-grant --engine unsupported is a usage error naming the supported set | TestPrintGrant_UnsupportedEngineIsUsageError, TestPrintGrant_PostgresAliasAccepted | COVERED | BEHAVIORAL | postgresql default; postgres alias accepted. |
+| OGF-R005 | export --target-id accepts numeric id (verbatim) or name (resolved via /status); unknown name is a usage error | TestResolveTargetID_NameResolvesToID, TestResolveTargetID_NumericUsedVerbatim, TestResolveTargetID_UnknownNameIsUsageError | COVERED | BEHAVIORAL | Name resolved against /status targets. |
+| OGF-R006 | integer-looking value is always the id; non-positive id is a usage error | TestResolveTargetID_NumericUsedVerbatim, TestResolveTargetID_ZeroIsUsageError | COVERED | BEHAVIORAL | Exact, case-sensitive name match. |
+| INV-OGF-02 | No onboarding command advises/requires a superuser (only pg_monitor + optional GRANTs) | TestPrintGrant_PostgresLeastPrivNoSuperuser | COVERED | BEHAVIORAL | Safety-model aligned. |
+| OGF-DOC-01 | Onboarding fast path (add-target/print-grant/target-id by name) documented | — | COVERED | DOC | docs/adoption-guide.md. |
