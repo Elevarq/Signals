@@ -6,6 +6,15 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **Export-destination writability preflight (#882).** When scheduled export
+  targets a local directory, Signals now `mkdir -p`s it and verifies it is
+  writable by the runtime uid (10001) at startup, failing loud at boot with a
+  concrete remedy (chown to uid 10001, a named docker volume, or K8s
+  `fsGroup`) — instead of failing late at the first delivery with `create
+  temp: ... permission denied`. The check is skipped for `s3://` destinations.
+
 ## [2.0.0-beta.2] - 2026-12-08
 
 Beta of the 2.0.0 line. Hardens the snapshot store and makes the

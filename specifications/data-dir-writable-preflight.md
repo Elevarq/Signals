@@ -1,4 +1,4 @@
-# Data-Directory Writability Preflight
+# Data-Directory and Export-Directory Writability Preflight
 
 ## Status
 
@@ -45,6 +45,35 @@ This is a **behavioral** specification; tests are mandatory (STDD v2).
 Called from `cmd/signals` immediately after `config.ValidateStrict` succeeds
 and before `db.Open`.
 
+### `db.PreflightExportDirWritable(dest string) error`
+
+Mirrors the data-directory preflight for the **scheduled-export local
+destination** (Elevarq/Signals#882). The scheduled exporter writes each
+per-database ZIP by creating a temp file in `dest` and renaming it into place
+(SE-R012). Over a root-owned bind mount Signals (uid 10001) cannot create that
+temp file, so the export otherwise fails LATE — at the first delivery — with
+`create temp: ... permission denied` and no startup signal.
+
+| Input | Type | Constraints |
+|-------|------|-------------|
+| `dest` | `string` | the configured local `export_dest` directory (never an `s3://` URI) |
+
+| Output | Meaning |
+|--------|---------|
+| `nil` | `dest` exists (self-provisioned if absent) and is writable by the current uid |
+| non-nil error | `dest` could not be created or is not writable |
+
+Called from `cmd/signals` at the config-validate phase (alongside the
+data-directory preflight) **only when** scheduled export is enabled AND the
+destination is a **local directory** (`!ExportDestIsS3()`). It is **never**
+called for an `s3://` destination — there is no local directory to provision
+or probe, and the AWS credential/permission path is exercised at delivery.
+
+Unlike `PreflightWritable` (which only probes an existing data directory),
+`PreflightExportDirWritable` first `mkdir -p`s `dest`: the export destination
+is a plain output directory Signals owns, so self-provisioning a missing path
+is the expected convenience.
+
 ## Behaviors
 
 - **Given** a writable data directory, **when** preflight runs, **then** it
@@ -54,6 +83,19 @@ and before `db.Open`.
 - **Given** a data directory not writable by the current uid, **when**
   preflight runs, **then** it returns an error that says the directory is
   **not writable**, names the **uid**, and does **not** mention WAL.
+- **Given** scheduled export enabled with a writable local `export_dest`,
+  **when** the export preflight runs, **then** it returns `nil` and startup
+  proceeds.
+- **Given** scheduled export enabled with a MISSING local `export_dest`,
+  **when** the export preflight runs, **then** it creates the directory
+  (`mkdir -p`) and returns `nil`.
+- **Given** scheduled export enabled with a non-writable local `export_dest`,
+  **when** the export preflight runs, **then** it returns an error that says
+  the directory is **not writable**, names the **uid**, and names a concrete
+  remedy (chown to the runtime uid / named volume / K8s `fsGroup`).
+- **Given** scheduled export enabled with an `s3://` `export_dest`, **when**
+  startup runs, **then** the export-directory preflight is **skipped** (no
+  local directory is created or probed).
 
 ## Rules
 
@@ -65,11 +107,26 @@ and before `db.Open`.
 - **RULE-DDW-03** — When the SQLite open path itself still surfaces
   `unable to open database file`, the wrapped error names the path, the uid,
   and the directory as the cause — never "enable WAL" alone.
+- **RULE-EDW-01 (#882)** — When scheduled export is enabled and the
+  destination is a **local directory**, `cmd/signals` runs
+  `PreflightExportDirWritable(export_dest)` at the config-validate phase,
+  before the collector/exporter starts. The preflight first `mkdir -p`s the
+  destination, then probes writability by creating and removing a temp file in
+  it (not by inspecting mode bits).
+- **RULE-EDW-02 (#882)** — The export-directory preflight MUST NOT run for an
+  `s3://` destination (`ExportDestIsS3()`): there is no local directory to
+  provision or probe.
+- **RULE-EDW-03 (#882)** — A failing export-directory preflight aborts startup
+  with an error naming the uid and a concrete remedy (chown the directory to
+  the Signals runtime uid, a named docker volume, or K8s `fsGroup`).
 
 ## Invariants
 
-- The preflight never creates the database file or the data directory; it
-  only probes writability.
+- The data-directory preflight never creates the database file or the data
+  directory; it only probes writability.
+- The export-directory preflight self-provisions only the configured
+  `export_dest` directory (`mkdir -p`); it writes no export content and leaves
+  no probe file behind on success or failure.
 
 ## Failure conditions
 
@@ -77,6 +134,7 @@ and before `db.Open`.
 |---------|-----------------|
 | Data directory missing | actionable error naming the directory + mount/chown fix; startup aborts |
 | Data directory not writable by current uid | actionable error naming the uid + mount/chown fix; startup aborts |
+| Local `export_dest` not creatable / not writable by current uid | actionable error naming the uid + chown/volume/fsGroup fix; startup aborts |
 
 ## Constraints
 

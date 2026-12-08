@@ -107,6 +107,24 @@ func run() error {
 		return err
 	}
 
+	// Early preflight: when scheduled export targets a LOCAL directory, that
+	// directory must be self-provisioned (mkdir -p) and writable by the current
+	// user before the exporter runs (Elevarq/Signals#882). A root-owned export
+	// dest otherwise surfaces LATE at the first delivery as "create temp: ...
+	// permission denied" — fail-loud but with no startup signal. Failing here at
+	// the config-validate phase names the real cause and the fix. The check is
+	// skipped for an s3:// destination (no local directory to provision/probe;
+	// the AWS credential/permission path is validated at delivery).
+	if cfg.Signals.ScheduledExportEnabled() && !cfg.Signals.ExportDestIsS3() {
+		if err := db.PreflightExportDirWritable(cfg.Signals.ExportDest); err != nil {
+			safety.AuditLog("config_validated",
+				"status", "error",
+				"phase", "export_dir_writable",
+			)
+			return err
+		}
+	}
+
 	// Audit posture: high-sensitivity gate state and target enable/disable
 	// counts. Per R078 these record *what* ran, not *which credentials* —
 	// only counts and booleans, no host/user/password leakage.

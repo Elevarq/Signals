@@ -60,6 +60,53 @@ func PreflightWritable(path string) error {
 	return nil
 }
 
+// PreflightExportDirWritable ensures the scheduled-export destination directory
+// exists and is writable by the current process user, returning an actionable
+// error if not (Elevarq/Signals#882).
+//
+// The scheduled exporter writes each per-database ZIP by creating a temp file
+// in dest and renaming it into place (SE-R012). Over a root-owned bind mount
+// Signals (uid 10001) cannot create that temp file, so the export fails at
+// runtime with "create temp: ... permission denied" — fail-loud but LATE (the
+// first delivery), with no startup signal. This mirrors the data-directory
+// preflight (PreflightWritable) for the local export destination: it is called
+// at the config-validate phase BEFORE the collector/exporter starts, so a
+// non-writable export directory fails fast at boot with the real cause and the
+// fix, naming the current uid. It applies only to a LOCAL directory
+// destination — it is never called for an s3:// destination.
+//
+// Unlike PreflightWritable (which only probes an existing data directory), this
+// first `mkdir -p`s dest: the export destination is a plain output directory
+// Signals owns, and self-provisioning a missing path is the expected
+// convenience (#882). It still probes ACTUAL writability by creating and
+// removing a temp file (mode-bit inspection is unreliable under mounts/ACLs).
+func PreflightExportDirWritable(dest string) error {
+	if err := os.MkdirAll(dest, 0o700); err != nil {
+		return fmt.Errorf("export_dest directory %s could not be created by uid %d: %w — "+
+			"make it writable by the Signals runtime uid %d (docker: `chown %d %s` or a named "+
+			"volume; K8s: fsGroup %d)", dest, os.Getuid(), err, os.Getuid(), os.Getuid(), dest, os.Getuid())
+	}
+
+	info, err := os.Stat(dest)
+	if err != nil {
+		return fmt.Errorf("export_dest directory %s is not accessible: %w", dest, err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("export_dest %s is not a directory", dest)
+	}
+
+	probe, err := os.CreateTemp(dest, ".signals-export-writecheck-*")
+	if err != nil {
+		return fmt.Errorf("export_dest directory %s is not writable by uid %d — "+
+			"make it writable by the Signals runtime uid %d (docker: `chown %d %s` or a named "+
+			"volume; K8s: fsGroup %d)", dest, os.Getuid(), os.Getuid(), os.Getuid(), dest, os.Getuid())
+	}
+	name := probe.Name()
+	_ = probe.Close()
+	_ = os.Remove(name)
+	return nil
+}
+
 // DB wraps a sql.DB with Elevarq Signals-specific operations.
 type DB struct {
 	sql *sql.DB
