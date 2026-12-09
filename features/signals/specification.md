@@ -2,20 +2,51 @@
 
 ## Purpose
 
-Elevarq Signals is the open-source PostgreSQL diagnostic signal collector. It
-connects to PostgreSQL instances, executes approved read-only SQL collectors,
-produces structured snapshots of diagnostic data, and packages them for
+Elevarq Signals is the open-source, **multi-engine, multi-target** database
+diagnostic signal collector. A single Signals instance connects to **one or more
+database targets** — possibly a **heterogeneous mix at the same time** — executes
+approved read-only collectors appropriate to each target's engine, produces
+structured per-target snapshots of diagnostic data, and packages them for
 transfer or storage. It contains no analysis, scoring, recommendations, or
 LLM integration.
+
+## Fundamental capabilities (authoritative — protected by requirements + tests)
+
+These are not optional conveniences; each is a governing requirement with
+executable coverage. Classification: **implemented + source-tested** today;
+**artifact-qualified** only after the Beta4 candidate passes the G1–G6
+acceptance against its exact digest (see `docs/release/acceptance-contract.md`).
+
+| Capability | Requirement(s) | Engines |
+|---|---|---|
+| Multiple targets per instance | SIGNALS-R033 | all |
+| Heterogeneous engines simultaneously | engine-collection-dispatch (ECD-R001/2), engine-identity (EID) | PG + TimescaleDB, MySQL, MariaDB, SingleStore, ClickHouse |
+| Independent per-target connection/auth/TLS | SIGNALS-R029, Appendix B, CFG-R001 | all |
+| Adding a database needs no extra instance | SIGNALS-R033 | all |
+| Scheduled / unattended collection | SIGNALS-R031, scheduled-collection-anchor | all |
+| Registered targets + config survive restart/upgrade | SIGNALS-R036, config-apply-on-upgrade | all |
+| Export to existing customer-managed shared storage | SIGNALS-R127, scheduled-export, SAR-R002 | all |
+| Signals and Analyzer on separate hosts / different uids | SAR-R002 (cross-uid 0644 handoff) | all |
+| External authenticated administration | SIGNALS-R010/R011 | all |
+| No source/compiler/manual-edit/undocumented-env to install | SIGNALS-R027/28/30, CFG-R001 | all |
+
+**Supported-engine qualification tiers** (do not conflate): PostgreSQL 14–19 and
+TimescaleDB are the long-standing qualified line; MySQL, MariaDB, SingleStore,
+and ClickHouse are implemented with live CI qualification (`specifications/version-support-policy.md`
+governs per-engine/version tiers). `connect`/`connect test`/guided-connect are
+PostgreSQL-protocol diagnostics only (non-PG targets report `unsupported_engine`);
+the non-PG engines are qualified through their own live legs, not connect-test.
 
 ## Scope
 
 ### In Scope
-- PostgreSQL connectivity and credential management
-- Versioned SQL query catalog with safety linting
-- Cadence-based scheduled collection
-- Structured snapshot output (NDJSON + metadata)
-- ZIP export for snapshot transfer
+- Multi-engine connectivity (PostgreSQL + TimescaleDB, MySQL, MariaDB,
+  SingleStore, ClickHouse) and per-target credential management
+- Multiple and heterogeneous targets collected by one instance
+- Versioned per-engine query catalogs with safety linting
+- Cadence- and schedule-based scheduled collection
+- Structured per-target snapshot output (NDJSON + metadata)
+- ZIP export for snapshot transfer, incl. export to shared storage
 - CLI for collection operations
 - HTTP API for collection and export endpoints
 - Local persistent storage for collected signals

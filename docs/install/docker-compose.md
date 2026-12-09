@@ -29,8 +29,10 @@ chmod 600 secrets/pg_password secrets/api_token
 
 ## 2. Write the target config
 
-Create `signals.prod.yaml` with one block per database. Example for the JKL
-shape — two PostgreSQL databases and one MySQL database:
+Create `signals.prod.yaml` with one block per database — ONE Signals instance
+collects from all of them. Copy the validated JKL example
+([`examples/signals.jkl.yaml`](../../examples/signals.jkl.yaml) — two
+PostgreSQL databases + one MySQL database in a single instance):
 
 ```yaml
 targets:
@@ -39,29 +41,34 @@ targets:
     host: pg1.internal
     port: 5432
     dbname: appdb
-    username: signals_ro
-    sslmode: verify-full
-    sslrootcert_file: /etc/signals/ca.crt
-    password_file: /run/secrets/pg_password
+    user: signals_ro                    # schema field is `user`, not `username`
+    sslmode: verify-full                 # all engines use `sslmode`
+    sslrootcert_file: /etc/signals/ca.crt  # and `sslrootcert_file`
+    password_file: /run/secrets/pg_primary_password
   - name: pg-reporting
     engine: postgresql
     host: pg2.internal
     port: 5432
     dbname: reporting
-    username: signals_ro
+    user: signals_ro
     sslmode: verify-full
     sslrootcert_file: /etc/signals/ca.crt
-    password_file: /run/secrets/pg_password
+    password_file: /run/secrets/pg_reporting_password
   - name: mysql-orders
-    engine: mysql
+    engine: mysql                        # heterogeneous: MySQL alongside PostgreSQL
     host: mysql1.internal
     port: 3306
     dbname: orders
-    username: signals_ro
-    tls: verify-full
-    tls_root_ca_file: /etc/signals/ca.crt
-    password_file: /run/secrets/pg_password
+    user: signals_ro
+    sslmode: verify-full                 # MySQL uses sslmode/sslrootcert_file too,
+    sslrootcert_file: /etc/signals/ca.crt  # NOT tls / tls_root_ca_file
+    password_file: /run/secrets/mysql_orders_password
 ```
+
+> Field names are strict: Signals rejects an unknown/misspelled key (e.g.
+> `username`, `tls`, `tls_root_ca_file`) at startup with an error naming it —
+> it will not silently start with a misconfigured target. The authoritative
+> schema is [appendix-b-configuration-schema.md](../../features/signals/appendix-b-configuration-schema.md).
 
 Mount it (and any CA bundle) in the compose `volumes:` section — the template
 already references `./signals.prod.yaml` and an optional `./secrets/ca.crt`.

@@ -548,10 +548,12 @@ func (t TargetConfig) RequiresCredentialResolver() bool {
 	}
 }
 
-// Engine identity constants (engine-identity.md). PostgreSQL is the only
-// engine with a collection backend in this build; the others are reserved
-// identifiers so identity, config, and persistence are ready before their
-// backends land (SingleStore/MySQL/MariaDB share the MySQL wire protocol).
+// Engine identity constants (engine-identity.md). All of these engines have a
+// collection backend in this build and are live-qualified in CI
+// (integration-{pg,timescaledb,mysql,mariadb,clickhouse,singlestore}): PostgreSQL
+// (and TimescaleDB) on the pgx path; MySQL, MariaDB, and SingleStore over the
+// shared MySQL wire protocol; ClickHouse over its native protocol. A single
+// instance may collect from a heterogeneous mix simultaneously.
 const (
 	EnginePostgreSQL  = "postgresql"
 	EngineSingleStore = "singlestore"

@@ -1,6 +1,6 @@
 # Elevarq Signals
 
-Elevarq Signals is a read-only PostgreSQL diagnostic collector. It runs on
+Elevarq Signals is a read-only, multi-engine database diagnostic collector (PostgreSQL, MySQL, MariaDB, SingleStore, ClickHouse). It runs on
 your infrastructure, collects statistics from your databases, and
 packages them as portable snapshots. No data leaves your machine. No AI.
 No cloud. Just structured evidence from the views PostgreSQL already
