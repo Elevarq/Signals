@@ -3,6 +3,7 @@ package db
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -68,12 +69,10 @@ func TestOpen_NonWALDBIs0600(t *testing.T) {
 	mustMode(t, path, 0o600)
 }
 
-// AC-SAR-02 (boundary): a chmod failure on the main db file fails loud —
-// Open returns an error naming the path. We provoke it by pointing Open at
-// a path whose db file is replaced by a read-only directory the chmod
-// cannot alter to a regular-file mode without error is awkward; instead we
-// verify the error path by making the parent directory deny the implicit
-// create, which surfaces as the writability error (the same loud class).
+// SAR-R001 / FC (complementary to AC-SAR-02): an unwritable data directory
+// also fails loud at Open (the file cannot be created). This is the create-path
+// sibling of the chmod-path AC-SAR-02 test below — both prove Open never
+// silently succeeds when it cannot establish the required 0600 state.
 func TestOpen_UnwritableDirFailsLoud(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("running as root defeats directory permission checks")
@@ -86,5 +85,36 @@ func TestOpen_UnwritableDirFailsLoud(t *testing.T) {
 	_, err := Open(filepath.Join(ro, "signals.db"), true)
 	if err == nil {
 		t.Fatal("Open into an unwritable directory should fail loud")
+	}
+}
+
+// AC-SAR-02 (boundary, SAR-R001/FC): a main db file that cannot be chmod'd makes
+// Open fail loud, naming the path — never a silent success. We create the db
+// file, then strip all permissions from its parent so the file can no longer be
+// traversed-to or chmod'd to 0600; Open must return an error naming the path.
+func TestOpen_ChmodFailureFailsLoud(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("running as root bypasses filesystem permission checks")
+	}
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "d")
+	if err := os.Mkdir(sub, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	dbPath := filepath.Join(sub, "signals.db")
+	if err := os.WriteFile(dbPath, nil, 0o600); err != nil {
+		t.Fatalf("seed db file: %v", err)
+	}
+	if err := os.Chmod(sub, 0o000); err != nil {
+		t.Fatalf("chmod parent: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(sub, 0o700) })
+
+	_, err := Open(dbPath, false)
+	if err == nil {
+		t.Fatal("Open on a db file that cannot be chmod'd must fail loud, not succeed silently")
+	}
+	if !strings.Contains(err.Error(), "signals.db") {
+		t.Errorf("fail-loud error must name the path, got: %v", err)
 	}
 }

@@ -211,8 +211,16 @@ closed until wired. The interface the reviewer implements:
 
 | Gate | Env var pointing at the reviewer script | Inputs (env) | Contract |
 |---|---|---|---|
+| G3 | `G3_REVIEWER_ENTRYPOINT` (executable path) | `CANDIDATE_IMAGE_DIGEST` | exit 0 = full live engine/version matrix (incl. TimescaleDB) passed against the candidate image; non-zero = fail. |
 | G4 | `G4_REVIEWER_ENTRYPOINT` (executable path) | `CANDIDATE_IMAGE_DIGEST`, `CANDIDATE_CHART_DIGEST` | exit 0 = all install acceptance passed against the digest; non-zero = fail. Must cover clean Docker + Compose + Helm, JKL shape (2×PG + 1×MySQL + shared storage), external connectivity. |
 | G5 | `G5_REVIEWER_ENTRYPOINT` (executable path) | `CANDIDATE_IMAGE_DIGEST` | exit 0 = storage matrix passed; non-zero = fail. Must cover named-volume/bind/existing-dir/NFS/SMB × {UID/GID, shared group, ACL, umask} + consumer-read, no root/privileged/0777. |
+
+**No hollow gates (#898).** Every mandatory gate fails closed independently. No
+echo-only step, missing runner, placeholder, skipped test, unexecuted assertion,
+or missing/empty required env var (notably `CANDIDATE_IMAGE_DIGEST`) may produce
+a successful mandatory gate. G1 (provenance), G3 (live matrix), G4, G5, and the
+G6 PVC variant all exit non-zero unless they actually execute against the exact
+candidate digest — a no-digest dispatch is a dry run that can never be accepted.
 
 When unset, `g4-install.sh`/`g5-storage.sh` exit non-zero (a not-yet-wired
 mandatory gate is a failure, never a pass). The Signals-side artifact-pin check

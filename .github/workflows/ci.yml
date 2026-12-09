@@ -67,6 +67,9 @@ jobs:
       - name: STDD spec-lifecycle gate (#451)
         run: bash scripts/preflight.sh spec-status
 
+      - name: STDD acceptance-test reference gate (#896)
+        run: bash scripts/preflight.sh acceptance-tests
+
       - name: STDD fingerprint gate (#451)
         run: bash scripts/preflight.sh fingerprint
 

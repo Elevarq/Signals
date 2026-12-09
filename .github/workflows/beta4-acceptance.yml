@@ -40,20 +40,17 @@ jobs:
         run: gpg --version
       - name: G1 release-tag hygiene (GPG-dependent)
         run: go test ./tests/ -run 'TestCutRelease' -count=1
-      - name: G1 provenance (SBOM + signature) against the candidate image
-        if: inputs.image_digest != ''
+      - name: G1 provenance (SBOM + signature) against the candidate image (fails closed)
         env:
           IMAGE_DIGEST: ${{ inputs.image_digest }}
         run: |
-          echo "Candidate image: $IMAGE_DIGEST"
+          set -euo pipefail
+          : "${IMAGE_DIGEST:?G1 provenance requires a candidate image digest — a real release cannot be accepted without SBOM + signature (no echo-pass, #898)}"
           command -v syft >/dev/null 2>&1 || { echo "syft required for SBOM"; exit 1; }
           command -v cosign >/dev/null 2>&1 || { echo "cosign required for verify"; exit 1; }
           syft "$IMAGE_DIGEST" -o spdx-json > sbom.spdx.json
           cosign verify "$IMAGE_DIGEST" \
             --certificate-identity-regexp '.*' --certificate-oidc-issuer-regexp '.*'
-      - name: G1 provenance note (dry-run)
-        if: inputs.image_digest == ''
-        run: echo "No image_digest supplied — provenance NOT established; a real release requires it."
 
   g2-correctness:
     name: G2 correctness (STDD + offline suite)
@@ -67,6 +64,8 @@ jobs:
         run: bash scripts/check-traceability.sh
       - name: STDD spec-lifecycle gate
         run: bash scripts/check-spec-status.sh
+      - name: STDD acceptance-test reference gate (#896)
+        run: bash scripts/check-acceptance-tests.sh
       - name: STDD fingerprint gate
         run: bash scripts/fingerprint.sh --check
       - name: Offline test suite (race)
@@ -80,18 +79,10 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: go.mod
-      - name: G3 offline qualification matrix (engine/version policy)
-        run: |
-          go test ./tests/ -run 'VersionMatrix|Qualification|SupportPolicy' -count=1
-          go test ./internal/... -run 'VersionMatrix|Qualified|CatalogVersion' -count=1
-      - name: G3 live legs reference
-        run: |
-          echo "Live engine/version legs (incl. TimescaleDB) run in ci.yml against"
-          echo "the candidate image. docs/release/acceptance-contract.md G3 lists the"
-          echo "required engines/versions and the classification each must record."
-      - name: G3 live-against-candidate gate (requires digest)
-        if: inputs.image_digest == ''
-        run: echo "No image_digest — G3 live-against-candidate NOT satisfied for a real release."
+      - name: G3 compatibility matrix (offline policy + LIVE matrix; fails closed)
+        env:
+          CANDIDATE_IMAGE_DIGEST: ${{ inputs.image_digest }}
+        run: bash scripts/release-gates/g3-matrix.sh
 
   g4-install:
     name: G4 installation acceptance
@@ -124,9 +115,18 @@ jobs:
           go-version-file: go.mod
       - name: G6 populated upgrade acceptance (data-layer)
         run: bash scripts/release-gates/g6-upgrade.sh
-      - name: G6 container-volume (PVC) upgrade gate (requires digest)
-        if: inputs.image_digest == ''
-        run: echo "No image_digest — G6 container-volume variant NOT satisfied for a real release."
+      - name: G6 container-volume (PVC) upgrade against the candidate image (fails closed)
+        env:
+          CANDIDATE_IMAGE_DIGEST: ${{ inputs.image_digest }}
+          G6_PVC_ENTRYPOINT: ${{ vars.G6_PVC_ENTRYPOINT }}
+        run: |
+          set -euo pipefail
+          : "${CANDIDATE_IMAGE_DIGEST:?G6 PVC variant requires CANDIDATE_IMAGE_DIGEST — upgrade runs against the exact candidate image}"
+          if [ -n "${G6_PVC_ENTRYPOINT:-}" ] && [ -x "${G6_PVC_ENTRYPOINT}" ]; then
+            exec "${G6_PVC_ENTRYPOINT}"
+          fi
+          echo "G6 PVC: NOT WIRED — container-volume upgrade runner absent; failing closed (#898)." >&2
+          exit 1
 
   gate-summary:
     name: Acceptance summary (mandatory rejection)
