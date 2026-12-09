@@ -343,24 +343,58 @@ func mysqlCatalog() []Collector {
 		{
 			// #676 (MYC-R019): the replica-lag-seconds metric for Analyzer's
 			// replica-lag rule (Elevarq/Analyzer#4007, replication band #4004).
-			// Source = performance_schema.replication_applier_status_by_worker,
-			// populated for ANY replica (single- or multi-threaded) and EMPTY on a
-			// source / standalone. replica_lag_seconds is derived as the seconds
-			// between when the currently-applying (else last-applied) transaction
-			// was committed on the ORIGINAL source and now — the perf_schema
-			// analogue of SHOW REPLICA STATUS's Seconds_Behind_Source (8.0.22+) /
-			// Seconds_Behind_Master (pre-8.0.22). The perf_schema derivation is
-			// chosen over SHOW REPLICA STATUS / SHOW SLAVE STATUS deliberately:
-			// those are NOT SELECT statements (they would break INV-MYC-01 /
-			// MYC-R001) and require the REPLICATION CLIENT privilege (they would
-			// break the baseline SELECT, PROCESS role, MYG-R001), whereas the
-			// worker table is readable under the baseline role and this stays a
-			// read-only SELECT. On a non-replica the empty worker table yields a
-			// zero-row success with NO replica_lag_seconds value — absent, never a
-			// fabricated zero and never an error / failed cycle (MYC-R007).
+			//
+			// CORRECTED semantics (#676 follow-up): replica_lag_seconds reflects
+			// UNAPPLIED replication work, NOT the age of the last applied
+			// transaction. The earlier `COALESCE(APPLYING…, LAST_APPLIED…)` reported
+			// `NOW - last_applied_commit` on an idle, fully-synchronized replica —
+			// i.e. transaction AGE, which grows without bound while the replica is
+			// actually caught up (misleading lag). Corrected per the 7 scenarios in
+			// specifications/mysql-collectors.md (replica-lag):
+			//   - actively applying (any worker): lag = NOW - the OLDEST in-flight
+			//     applying transaction's ORIGINAL (source) commit timestamp — the
+			//     furthest-behind worker, so multi-threaded (parallel) appliers
+			//     aggregate correctly;
+			//   - queued-but-unapplied backlog (nothing applying, IO thread has
+			//     queued a transaction the appliers have not reached): lag = NOW -
+			//     the queued transaction's original commit timestamp;
+			//   - idle + fully caught up: 0 (NOT transaction age);
+			//   - zero/unavailable timestamps (`0000-00-00`): treated as absent via
+			//     the > 1971 guard — never a huge/negative value; GREATEST(0,…)
+			//     guards clock skew;
+			//   - stopped replication: io_thread_state is surfaced so the consumer
+			//     detects the stop; lag is the real backlog (if any), never a
+			//     growing age;
+			//   - source / standalone (no replication): connection_status is empty →
+			//     zero rows → the metric is ABSENT, never a fabricated 0.
+			// perf_schema only (readable under the baseline SELECT,PROCESS role);
+			// SHOW REPLICA STATUS is deliberately NOT used (not a SELECT, needs
+			// REPLICATION CLIENT — would break INV-MYC-01 / MYG-R001). The field
+			// name replica_lag_seconds is the cross-repo contract with Analyzer
+			// #4007 and is unchanged.
 			ID:       "mysql_replica_lag_v1",
 			Category: "topology",
-			SQL:      "SELECT CHANNEL_NAME, SERVICE_STATE, TIMESTAMPDIFF(SECOND, COALESCE(APPLYING_TRANSACTION_ORIGINAL_COMMIT_TIMESTAMP, LAST_APPLIED_TRANSACTION_ORIGINAL_COMMIT_TIMESTAMP), NOW(6)) AS replica_lag_seconds FROM performance_schema.replication_applier_status_by_worker",
+			SQL: `SELECT c.CHANNEL_NAME,
+       c.SERVICE_STATE AS io_thread_state,
+       CASE
+         WHEN wa.oldest_applying IS NOT NULL
+           THEN GREATEST(0, TIMESTAMPDIFF(SECOND, wa.oldest_applying, NOW(6)))
+         WHEN c.LAST_QUEUED_TRANSACTION <> ''
+              AND c.LAST_QUEUED_TRANSACTION <> COALESCE(wa.last_applied, '')
+              AND c.LAST_QUEUED_TRANSACTION_ORIGINAL_COMMIT_TIMESTAMP > TIMESTAMP'1971-01-01 00:00:00'
+           THEN GREATEST(0, TIMESTAMPDIFF(SECOND, c.LAST_QUEUED_TRANSACTION_ORIGINAL_COMMIT_TIMESTAMP, NOW(6)))
+         ELSE 0
+       END AS replica_lag_seconds
+FROM performance_schema.replication_connection_status c
+LEFT JOIN (
+  SELECT CHANNEL_NAME,
+         MIN(CASE WHEN APPLYING_TRANSACTION <> ''
+                   AND APPLYING_TRANSACTION_ORIGINAL_COMMIT_TIMESTAMP > TIMESTAMP'1971-01-01 00:00:00'
+                  THEN APPLYING_TRANSACTION_ORIGINAL_COMMIT_TIMESTAMP END) AS oldest_applying,
+         MAX(LAST_APPLIED_TRANSACTION) AS last_applied
+  FROM performance_schema.replication_applier_status_by_worker
+  GROUP BY CHANNEL_NAME
+) wa ON wa.CHANNEL_NAME = c.CHANNEL_NAME`,
 		},
 		{
 			// #693 (MYC-R016): the user-account inventory for the Analyzer

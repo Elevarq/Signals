@@ -64,7 +64,7 @@ wire session, identity resolution, and persistence/export.
 | `mysql_metadata_locks_v1` | activity | `performance_schema.metadata_locks` (PENDING-first, LIMIT 500) | #543; metadata-lock (MDL) inventory incl. PENDING waits. Object schema/name only, no SQL or row data. Rarely empty — the reading session's own MDL is visible; empty is still a legitimate success. |
 | `mysql_replica_applier_status_v1` | topology | `performance_schema.replication_applier_status` | #543; replica applier state (per channel). Legitimate zero-row on a standalone (non-replica) server — a distinct state, not a failure. Native state fields preserved. |
 | `mysql_group_replication_members_v1` | topology | `performance_schema.replication_group_members` | #543; Group Replication membership + role/state. Legitimate zero-row when Group Replication is not enabled — a distinct state, not a failure. Native topology fields (host/port/role/state) preserved. |
-| `mysql_replica_lag_v1` | topology | `performance_schema.replication_applier_status_by_worker` (lag derived from the applier transaction-commit timestamps) | #676; the replica-lag-seconds metric for Analyzer's replica-lag rule (Elevarq/Analyzer#4007 under #4004). Derives `replica_lag_seconds` as `TIMESTAMPDIFF(SECOND, COALESCE(APPLYING_TRANSACTION_ORIGINAL_COMMIT_TIMESTAMP, LAST_APPLIED_TRANSACTION_ORIGINAL_COMMIT_TIMESTAMP), NOW(6))` — the perf_schema analogue of `Seconds_Behind_Source`/`Seconds_Behind_Master`, without `SHOW REPLICA STATUS` (which is not a `SELECT` and needs `REPLICATION CLIENT`). On a source/standalone (non-replica) the worker table is **empty** → a legitimate zero-row result carrying **no** lag value, never an error. Read-only `SELECT`; baseline `SELECT, PROCESS` only; not `HighSensitivity`. |
+| `mysql_replica_lag_v1` | topology | `performance_schema.replication_connection_status` ⋈ `replication_applier_status_by_worker` | #676 (MYC-R019, corrected). Derives per-channel `replica_lag_seconds` from **unapplied** work — NOW minus the oldest in-flight applying transaction's source-commit timestamp (parallel-worker-safe), else the queued-but-unapplied backlog, else `0` when idle+caught-up (never `NOW - last_applied`, which reported transaction age). `>1971` zero-timestamp guard + `GREATEST(0,…)`. Carries `io_thread_state` (stopped detectable). perf_schema analogue of `Seconds_Behind_Source` without `SHOW REPLICA STATUS` (not a `SELECT`, needs `REPLICATION CLIENT`). Empty on source/standalone → zero-row success, no lag value, never an error. Read-only `SELECT`; baseline `SELECT, PROCESS`; not `HighSensitivity`. |
 | `mysql_user_accounts_v1` | security | `mysql.user` (`User`, `Host`, `plugin`, computed `has_empty_password`) | #693 / Analyzer #4004; the user-account inventory for the security/grants rule tranche (remote-root / anonymous / passwordless accounts, weak/legacy auth plugin). **Secret-free by construction**: the `SELECT` list carries `User`, `Host`, `plugin`, and a *computed BOOLEAN* `(authentication_string = '' OR authentication_string IS NULL) AS has_empty_password` — the `authentication_string` hash column is NEVER in the select list, the evidence, logs, or any error (INV-MYC-04). `plugin` is always non-empty for a usable MySQL 8 account (the server ignores empty-plugin rows), so it reliably carries the real plugin; pairing it with `has_empty_password` lets a consumer distinguish a true blank password from an external-auth account (e.g. `auth_socket`). Reads the `mysql` schema, covered by the baseline global `SELECT` grant (MYG-R005); a privilege denial is a legitimate skip, never a cycle failure (MYC-R017). Metadata only (no row data); not `HighSensitivity`. |
 | `mysql_user_privileges_v1` | security | `information_schema.USER_PRIVILEGES` (`GRANTEE`, `PRIVILEGE_TYPE`, `IS_GRANTABLE`) | #693 / Analyzer #4004; the global-privilege inventory so the rules see `*.*` sprawl and `WITH GRANT OPTION`. `USER_PRIVILEGES` has no password/hash column at all (INV-MYC-04). Under the baseline global `SELECT` grant the account sees every grantee's global privileges; a narrower grant shows only its own rows (a legitimate reduced result, not a failure). Metadata only; not `HighSensitivity`. |
 
@@ -272,24 +272,40 @@ wire session, identity resolution, and persistence/export.
   `HighSensitivity`.
 - **MYC-R019** | `mysql_replica_lag_v1` supplies the replica-lag-seconds metric
   for Analyzer's replica-lag rule (Elevarq/Analyzer#4007, under the replication
-  band #4004). It reads `performance_schema.replication_applier_status_by_worker`
-  — populated for any replica (single- or multi-threaded), and **empty on a
-  source / standalone** — and derives a single per-channel `replica_lag_seconds`
-  as `TIMESTAMPDIFF(SECOND, COALESCE(APPLYING_TRANSACTION_ORIGINAL_COMMIT_TIMESTAMP,
-  LAST_APPLIED_TRANSACTION_ORIGINAL_COMMIT_TIMESTAMP), NOW(6))` — the seconds
-  between when the currently-applying (else last-applied) transaction was
-  committed on the original source and now. This is the perf_schema analogue of
-  `SHOW REPLICA STATUS`'s `Seconds_Behind_Source` (8.0.22+) / `Seconds_Behind_Master`
-  (pre-8.0.22). The perf_schema derivation is chosen over `SHOW REPLICA STATUS` /
-  `SHOW SLAVE STATUS` deliberately: those are **not** `SELECT` statements (they
-  would break INV-MYC-01 / MYC-R001) and require the `REPLICATION CLIENT`
-  privilege (they would break the baseline `SELECT, PROCESS` role, MYG-R001),
-  whereas the worker table is readable under the baseline role and the collector
-  stays a read-only `SELECT`. The `CHANNEL_NAME` and `SERVICE_STATE` native
-  fields are carried alongside. On a non-replica the empty worker table yields a
-  zero-row success with **no** `replica_lag_seconds` value — absent, never a
+  band #4004). It joins `performance_schema.replication_connection_status` (the
+  IO thread: queued transactions) with `replication_applier_status_by_worker` (the
+  appliers: in-flight + last-applied), both readable under the baseline role, and
+  derives a single per-channel `replica_lag_seconds` reflecting **unapplied
+  replication work**, NOT the age of the last applied transaction:
+  - **actively applying** (any worker): `NOW - ` the OLDEST in-flight applying
+    transaction's ORIGINAL (source) commit timestamp — the furthest-behind worker,
+    so multi-threaded (parallel) appliers aggregate correctly;
+  - **queued-but-unapplied backlog** (nothing applying, but the IO thread has
+    queued a transaction the appliers have not reached, i.e.
+    `LAST_QUEUED_TRANSACTION != last applied`): `NOW - ` the queued transaction's
+    original commit timestamp;
+  - **idle + fully caught up**: `0` — **never** `NOW - last_applied` (that reported
+    transaction age, which grows unbounded on a synchronized idle replica — the
+    corrected defect);
+  - **zero/unavailable timestamps** (`0000-00-00`): treated as absent via a
+    `> 1971` guard; `GREATEST(0, …)` guards clock skew — never a huge/negative value;
+  - **stopped replication**: `io_thread_state` is carried so the consumer detects
+    the stop; the value is the real backlog (if any), never a growing age.
+  This is a more faithful perf_schema analogue of `Seconds_Behind_Source` than a
+  bare commit-age. `SHOW REPLICA STATUS` / `SHOW SLAVE STATUS` are deliberately
+  **not** used: they are not `SELECT` statements (would break INV-MYC-01 /
+  MYC-R001) and need `REPLICATION CLIENT` (would break the baseline `SELECT,
+  PROCESS` role, MYG-R001). `CHANNEL_NAME` + `io_thread_state` are carried
+  alongside. On a **source / standalone** `replication_connection_status` is empty
+  → a zero-row success with **no** `replica_lag_seconds` value — absent, never a
   fabricated zero and never an error (MYC-R007). Read-only; baseline `SELECT,
-  PROCESS` only; not `HighSensitivity`.
+  PROCESS` only; not `HighSensitivity`. MariaDB coverage remains deferred (#697).
+  The field name `replica_lag_seconds` is the cross-repo contract with Analyzer
+  #4007 (unchanged). The corrected semantics are validated against a live MySQL
+  source/replica fixture exercising seven scenarios — idle-synced, applying-
+  delayed, queued-unapplied, parallel-workers, stopped, zero-timestamps,
+  primary-no-replication — in the #676 live replica-lag qualification (executed in
+  CI); TC-MYC-23/24 cover the offline collector-definition + source-absent cases.
 - **MYC-R020** | `server_identity_v1` (the neutral, engine-agnostic identity
   collector) supplies the connected `database_name` via `SELECT DATABASE() AS
   database_name, VERSION()`. `DATABASE()` resolves to the target DSN's dbname
