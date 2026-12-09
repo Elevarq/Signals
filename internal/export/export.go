@@ -342,13 +342,14 @@ func (h *hashingZip) Create(name string) (io.Writer, error) {
 // (never through the hasher — a manifest cannot digest itself or its
 // signature) and must be the last two entries created.
 func (h *hashingZip) writeManifest(sg *signer) error {
-	type entry struct {
-		Name   string `json:"name"`
-		SHA256 string `json:"sha256"`
-	}
-	files := make([]entry, 0, len(h.order))
+	// #864: SAR-R003 defines manifest.files as a MAP of entry name to its
+	// lowercase-hex SHA-256 digest, not an array of {name,sha256} objects. Emit
+	// the map so the artifact conforms to the active specification. encoding/json
+	// sorts map keys, so the serialized (and therefore signed) bytes stay
+	// deterministic.
+	files := make(map[string]string, len(h.order))
 	for _, name := range h.order {
-		files = append(files, entry{Name: name, SHA256: hex.EncodeToString(h.hashes[name].Sum(nil))})
+		files[name] = hex.EncodeToString(h.hashes[name].Sum(nil))
 	}
 
 	// Serialize to a buffer first so the bytes signed are EXACTLY the

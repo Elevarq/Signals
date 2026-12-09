@@ -592,16 +592,13 @@ func ReadQualExport(zipPath string) (QualExport, error) {
 		return z, err
 	} else if ok {
 		var man struct {
-			Files []struct {
-				Name   string `json:"name"`
-				SHA256 string `json:"sha256"`
-			} `json:"files"`
+			Files map[string]string `json:"files"`
 		}
 		if err := json.Unmarshal(b, &man); err != nil {
 			return z, fmt.Errorf("manifest.json: %w", err)
 		}
-		for _, f := range man.Files {
-			z.ManifestNames[f.Name] = f.SHA256
+		for name, digest := range man.Files {
+			z.ManifestNames[name] = digest
 		}
 	}
 

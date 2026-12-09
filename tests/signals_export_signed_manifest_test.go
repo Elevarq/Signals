@@ -16,16 +16,13 @@ import (
 // Signed export manifest guards (#864, SAR-R003/R004/B3/B4/INV-SAR-02).
 
 type signedManifest struct {
-	ManifestVersion int    `json:"manifest_version"`
-	SignalsVersion  string `json:"signals_version"`
-	GeneratedAt     string `json:"generated_at"`
-	Algorithm       string `json:"algorithm"`
-	PublicKey       string `json:"public_key"`
-	SignatureAlg    string `json:"signature_alg"`
-	Files           []struct {
-		Name   string `json:"name"`
-		SHA256 string `json:"sha256"`
-	} `json:"files"`
+	ManifestVersion int               `json:"manifest_version"`
+	SignalsVersion  string            `json:"signals_version"`
+	GeneratedAt     string            `json:"generated_at"`
+	Algorithm       string            `json:"algorithm"`
+	PublicKey       string            `json:"public_key"`
+	SignatureAlg    string            `json:"signature_alg"`
+	Files           map[string]string `json:"files"`
 }
 
 // readZIPEntries returns the raw bytes of every entry in the ZIP.
@@ -93,18 +90,18 @@ func TestExport_SignedManifestVerifies(t *testing.T) {
 
 	// Every digested file's recorded sha256 matches its actual bytes, and
 	// neither the manifest nor its signature is self-digested.
-	for _, f := range m.Files {
-		if f.Name == export.ManifestName || f.Name == export.ManifestSigName {
-			t.Errorf("manifest must not digest %q", f.Name)
+	for name, digest := range m.Files {
+		if name == export.ManifestName || name == export.ManifestSigName {
+			t.Errorf("manifest must not digest %q", name)
 		}
-		data, ok := entries[f.Name]
+		data, ok := entries[name]
 		if !ok {
-			t.Errorf("manifest lists %q not present in ZIP", f.Name)
+			t.Errorf("manifest lists %q not present in ZIP", name)
 			continue
 		}
 		want := sha256.Sum256(data)
-		if f.SHA256 != hex.EncodeToString(want[:]) {
-			t.Errorf("digest mismatch for %s", f.Name)
+		if digest != hex.EncodeToString(want[:]) {
+			t.Errorf("digest mismatch for %s", name)
 		}
 	}
 }
@@ -160,12 +157,16 @@ func TestExport_TamperedEntryFailsVerification(t *testing.T) {
 		t.Fatal("no digested files to tamper with")
 	}
 
-	// Tamper with the first digested entry.
-	target := m.Files[0].Name
+	// Tamper with an arbitrary digested entry.
+	var target, targetDigest string
+	for name, digest := range m.Files {
+		target, targetDigest = name, digest
+		break
+	}
 	tampered := append([]byte{}, entries[target]...)
 	tampered = append(tampered, '!')
 	got := sha256.Sum256(tampered)
-	if hex.EncodeToString(got[:]) == m.Files[0].SHA256 {
+	if hex.EncodeToString(got[:]) == targetDigest {
 		t.Fatal("tampered bytes unexpectedly matched the recorded digest")
 	}
 }

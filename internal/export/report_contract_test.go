@@ -219,11 +219,8 @@ func TestMultiEngineReportContract(t *testing.T) {
 
 			// MERC-R006: manifest covers every member with a non-empty sha256.
 			var man struct {
-				Algorithm string `json:"algorithm"`
-				Files     []struct {
-					Name   string `json:"name"`
-					SHA256 string `json:"sha256"`
-				} `json:"files"`
+				Algorithm string            `json:"algorithm"`
+				Files     map[string]string `json:"files"`
 			}
 			if err := json.Unmarshal(zipMembers["manifest.json"], &man); err != nil {
 				t.Fatalf("decode manifest.json: %v", err)
@@ -232,13 +229,13 @@ func TestMultiEngineReportContract(t *testing.T) {
 				t.Errorf("MERC-R006: manifest algorithm=%q, want sha256", man.Algorithm)
 			}
 			manifested := map[string]string{}
-			for _, f := range man.Files {
-				manifested[f.Name] = f.SHA256
-				if f.SHA256 == "" {
-					t.Errorf("MERC-R006: manifest entry %q has empty sha256", f.Name)
+			for name, digest := range man.Files {
+				manifested[name] = digest
+				if digest == "" {
+					t.Errorf("MERC-R006: manifest entry %q has empty sha256", name)
 				}
-				if _, ok := zipMembers[f.Name]; !ok {
-					t.Errorf("MERC-R006: manifest lists %q which is absent from the ZIP", f.Name)
+				if _, ok := zipMembers[name]; !ok {
+					t.Errorf("MERC-R006: manifest lists %q which is absent from the ZIP", name)
 				}
 			}
 			// Every data member (all but manifest.json itself) must be manifested.
