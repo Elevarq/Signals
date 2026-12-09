@@ -1961,6 +1961,12 @@ func (c *Collector) collectTarget(ctx context.Context, tgt config.TargetConfig, 
 		Engine:    tgt.EffectiveEngine(),
 		Payload:   json.RawMessage(payload),
 		SizeBytes: len(payload),
+		// #915 / MKR-R010: capture the collection-time observed extension
+		// inventory (name → version) from the discovery probe, so the signed
+		// export can attest the server's extensions (e.g. timescaledb) from the
+		// snapshot itself. PostgreSQL path only; the MySQL-wire and ClickHouse
+		// paths have no extension concept and leave this nil (→ empty object).
+		Extensions: disc.ExtensionVersions,
 		// #716 / R094.1: capture the source identity at collection time so this
 		// snapshot keeps its collection-time identity even if the target name is
 		// later retargeted. From the target config, not a mutable targets lookup.

@@ -745,12 +745,20 @@ type Snapshot struct {
 	// stamping the current exporter's policy onto older evidence.
 	CollectUnsafeMode      *bool
 	CollectHighSensitivity *bool
+	// Extensions is the immutable collection-time observed extension inventory
+	// (name → version) of the server this snapshot was collected from — the
+	// `SELECT extname, extversion FROM pg_extension` discovery probe (#915,
+	// MKR-R010). Nil/empty on an engine with no extension concept, none
+	// installed, or a legacy snapshot predating the column (persisted as the
+	// empty string, read back as nil — never invented). The exporter surfaces it
+	// as metadata.json's `extensions` object.
+	Extensions map[string]string
 }
 
 // snapshotColumns is the canonical SELECT column order consumed by
 // scanSnapshot. Any snapshot query that feeds scanSnapshot MUST select exactly
 // these columns in this order.
-const snapshotColumns = "id, target_id, collected_at, pg_version, engine, payload, size_bytes, source_host, source_port, source_db, source_user, collect_unsafe_mode, collect_high_sensitivity"
+const snapshotColumns = "id, target_id, collected_at, pg_version, engine, payload, size_bytes, source_host, source_port, source_db, source_user, collect_unsafe_mode, collect_high_sensitivity, extensions"
 
 // rowScanner abstracts *sql.Row and *sql.Rows for snapshot scanning.
 type rowScanner interface {
@@ -773,14 +781,45 @@ func scanSnapshot(sc rowScanner) (Snapshot, error) {
 	var s Snapshot
 	var payload []byte
 	var cu, ch sql.NullBool
+	var extensions string
 	if err := sc.Scan(&s.ID, &s.TargetID, &s.CollectedAt, &s.PGVersion, &s.Engine, &payload, &s.SizeBytes,
-		&s.SourceHost, &s.SourcePort, &s.SourceDB, &s.SourceUser, &cu, &ch); err != nil {
+		&s.SourceHost, &s.SourcePort, &s.SourceDB, &s.SourceUser, &cu, &ch, &extensions); err != nil {
 		return Snapshot{}, err
 	}
 	s.Payload = json.RawMessage(payload)
 	s.CollectUnsafeMode = nbPtr(cu)
 	s.CollectHighSensitivity = nbPtr(ch)
+	s.Extensions = decodeExtensions(extensions)
 	return s, nil
+}
+
+// encodeExtensions serializes the observed extension inventory to the column's
+// TEXT form: the empty string for an absent/empty observation (so legacy rows
+// and extension-less engines store nothing), else a canonical JSON object
+// (#915, MKR-R010).
+func encodeExtensions(m map[string]string) string {
+	if len(m) == 0 {
+		return ""
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+// decodeExtensions reverses encodeExtensions: the empty string (legacy/absent)
+// reads back as nil — never an invented empty-but-present map — so callers can
+// distinguish "no observation recorded" honestly.
+func decodeExtensions(s string) map[string]string {
+	if s == "" {
+		return nil
+	}
+	var m map[string]string
+	if err := json.Unmarshal([]byte(s), &m); err != nil {
+		return nil
+	}
+	return m
 }
 
 // boolToNull maps a tri-state *bool to a nullable SQL bool for insertion.
@@ -802,8 +841,8 @@ func snapshotEngine(e string) string {
 
 func (d *DB) InsertSnapshot(s Snapshot) error {
 	_, err := d.sql.Exec(
-		"INSERT INTO snapshots (id, target_id, collected_at, pg_version, engine, payload, size_bytes, source_host, source_port, source_db, source_user, collect_unsafe_mode, collect_high_sensitivity) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-		s.ID, s.TargetID, s.CollectedAt, s.PGVersion, snapshotEngine(s.Engine), string(s.Payload), s.SizeBytes, s.SourceHost, s.SourcePort, s.SourceDB, s.SourceUser, boolToNull(s.CollectUnsafeMode), boolToNull(s.CollectHighSensitivity),
+		"INSERT INTO snapshots (id, target_id, collected_at, pg_version, engine, payload, size_bytes, source_host, source_port, source_db, source_user, collect_unsafe_mode, collect_high_sensitivity, extensions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		s.ID, s.TargetID, s.CollectedAt, s.PGVersion, snapshotEngine(s.Engine), string(s.Payload), s.SizeBytes, s.SourceHost, s.SourcePort, s.SourceDB, s.SourceUser, boolToNull(s.CollectUnsafeMode), boolToNull(s.CollectHighSensitivity), encodeExtensions(s.Extensions),
 	)
 	return err
 }
@@ -978,7 +1017,7 @@ func (d *DB) GetSnapshotByID(id string) (*Snapshot, error) {
 // accessible via the `--all` selector for forensic exports.
 func (d *DB) GetLatestSnapshotsPerTarget() ([]Snapshot, error) {
 	const q = `
-		SELECT s.id, s.target_id, s.collected_at, s.pg_version, s.engine, s.payload, s.size_bytes, s.source_host, s.source_port, s.source_db, s.source_user, s.collect_unsafe_mode, s.collect_high_sensitivity
+		SELECT s.id, s.target_id, s.collected_at, s.pg_version, s.engine, s.payload, s.size_bytes, s.source_host, s.source_port, s.source_db, s.source_user, s.collect_unsafe_mode, s.collect_high_sensitivity, s.extensions
 		FROM snapshots s
 		JOIN targets t ON t.id = s.target_id AND t.enabled = 1
 		JOIN (
@@ -1026,7 +1065,7 @@ func (d *DB) GetLatestSnapshotsPerTarget() ([]Snapshot, error) {
 // forensic visibility into corrupt history.
 func (d *DB) GetLatestSnapshotForTarget(targetID int64) (*Snapshot, error) {
 	s, err := scanSnapshot(d.sql.QueryRow(
-		`SELECT s.id, s.target_id, s.collected_at, s.pg_version, s.engine, s.payload, s.size_bytes, s.source_host, s.source_port, s.source_db, s.source_user, s.collect_unsafe_mode, s.collect_high_sensitivity
+		`SELECT s.id, s.target_id, s.collected_at, s.pg_version, s.engine, s.payload, s.size_bytes, s.source_host, s.source_port, s.source_db, s.source_user, s.collect_unsafe_mode, s.collect_high_sensitivity, s.extensions
 		 FROM snapshots s
 		 JOIN targets t ON t.id = s.target_id AND t.enabled = 1
 		 WHERE s.target_id = ?
@@ -1327,10 +1366,10 @@ func (d *DB) InsertCollectionAtomic(snapshot Snapshot, runs []QueryRun, results 
 	defer tx.Rollback()
 
 	if _, err := tx.Exec(
-		"INSERT INTO snapshots (id, target_id, collected_at, pg_version, engine, payload, size_bytes, source_host, source_port, source_db, source_user, collect_unsafe_mode, collect_high_sensitivity) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		"INSERT INTO snapshots (id, target_id, collected_at, pg_version, engine, payload, size_bytes, source_host, source_port, source_db, source_user, collect_unsafe_mode, collect_high_sensitivity, extensions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		snapshot.ID, snapshot.TargetID, snapshot.CollectedAt, snapshot.PGVersion, snapshotEngine(snapshot.Engine), string(snapshot.Payload), snapshot.SizeBytes,
 		snapshot.SourceHost, snapshot.SourcePort, snapshot.SourceDB, snapshot.SourceUser,
-		boolToNull(snapshot.CollectUnsafeMode), boolToNull(snapshot.CollectHighSensitivity),
+		boolToNull(snapshot.CollectUnsafeMode), boolToNull(snapshot.CollectHighSensitivity), encodeExtensions(snapshot.Extensions),
 	); err != nil {
 		return fmt.Errorf("insert snapshot: %w", err)
 	}

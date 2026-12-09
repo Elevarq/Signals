@@ -47,7 +47,11 @@ of #531.
 - The SingleStore session's "snapshot collected" log + per-collector failure
   logging.
 - The shared cycle-outcome classifier `cycleStatus`.
-- `metadata.json`'s engine-neutral version field for non-PostgreSQL engines.
+- `metadata.json`'s engine-neutral version field for non-PostgreSQL engines
+  (`engine_version`, MKR-R008), and the all-engine observed engine-identity
+  block (`server_version`, `extensions`, `metadata_contract_version`,
+  MKR-R009/R010/R011, #915) — the latter sourced from the snapshot's immutable
+  collection-time observation (server version + `pg_extension` inventory).
 
 Out of scope (deferred, would rewrite valid PostgreSQL archives): renaming the
 `pg_version` storage column / the `pg_version` field in `query_runs.ndjson` and
@@ -117,14 +121,49 @@ without changing PostgreSQL output — see MKR-R008.
   `engine_version` field sourced from the scoped snapshot's collected server
   version. A PostgreSQL export does **not** gain `engine_version` and its
   `pg_version` carrier is unchanged (byte-identical). (#531, testable slice)
+- **MKR-R009** — Every export's `metadata.json` carries a top-level
+  `server_version` string: the **actual observed** server version of the engine
+  that produced the scoped snapshot, sourced from the snapshot's collection-time
+  `pg_version` (populated from the live `version()` / server-version probe at
+  collection, never a configured value or a fixture label). It is engine-neutral
+  and present for **all** engines, including PostgreSQL (unlike the non-PG-only
+  `engine_version` of MKR-R008, which is retained as a legacy alias). When the
+  scoped snapshot has no recorded version (legacy/empty), the field is the empty
+  string. The `pg_version` row carrier in `snapshots.ndjson` / `query_runs.ndjson`
+  is unchanged. (#915)
+- **MKR-R010** — Every export's `metadata.json` carries a top-level `extensions`
+  object mapping each **detected installed extension** name to its observed
+  version string, sourced from the snapshot's collection-time extension
+  observation (`SELECT extname, extversion FROM pg_extension` for PostgreSQL;
+  persisted immutably per snapshot). Semantics are consistent across engines: the
+  map lists the extensions the live database reported installed; it is an empty
+  object `{}` for an engine with no extension concept, or when none are installed,
+  or on a legacy snapshot that predates the observation (never invented). This is
+  an observation of the database, not of configuration or the collector catalog.
+  (#915)
+- **MKR-R011** — Every export's `metadata.json` carries a top-level integer
+  `metadata_contract_version` identifying the engine-identity metadata contract
+  (currently `1`: the version at which `server_version` + `extensions` were
+  added). It lets a consumer gate on the presence of the MKR-R009/R010 fields; a
+  historical snapshot/export that predates them is read as contract version 0
+  (fields absent). Adding further identity fields bumps it. (#915)
 
 ## Invariants
 
 - **INV-MKR-01** — No export's `collector_status.json` or `query_catalog.json`
   ever contains a collector that does not belong to the export's engine.
-- **INV-MKR-02** — PostgreSQL export output is byte-identical to the pre-change
-  output for the same store state (guarded by the M0 PostgreSQL CI matrix plus
-  the collector_status / query_catalog golden here).
+- **INV-MKR-02** — PostgreSQL **collector output** is byte-identical to the
+  pre-change output for the same store state: the data files
+  (`snapshots.ndjson`, `query_runs.ndjson`), `collector_status.json`, and
+  `query_catalog.json`, and the `pg_version` row carrier, are unchanged (guarded
+  by the M0 PostgreSQL CI matrix plus the collector_status / query_catalog golden
+  here). The engine-identity block of `metadata.json` is **exempt**: the
+  additive, versioned fields `server_version`, `extensions`, and
+  `metadata_contract_version` (MKR-R009/R010/R011, #915) are added to every
+  engine's `metadata.json` including PostgreSQL. They are additive keys gated by
+  `metadata_contract_version`, so a consumer that ignores unknown keys is
+  unaffected and a historical export simply lacks them. This exemption is scoped
+  strictly to that identity block; no collector output or row carrier changes.
 - **INV-MKR-03** — `catalogFor` is total: an unrecognised engine yields an empty
   catalog (no panic, no PostgreSQL fallback), so a future engine can never
   silently inherit PostgreSQL's catalog.

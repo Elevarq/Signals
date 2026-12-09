@@ -43,3 +43,30 @@ Analyzer review, not a Signals change.
    coordinated-release blocker — Analyzer must be updated to the map shape in
    lockstep, or an explicitly-versioned compatibility path provided. Do not ship
    a silent breaking snapshot-format change.
+
+## #915 — observed `server_version` + `extensions` in signed `metadata.json` (2026-12-09)
+
+**Change:** the exporter adds three additive keys to `metadata.json` for all
+engines (including PostgreSQL): `server_version` (observed, normalized),
+`extensions` (observed `pg_extension` inventory), and
+`metadata_contract_version` (currently `1`). `schema_version` is unchanged;
+collector output (`snapshots.ndjson`, `query_runs.ndjson`,
+`collector_status.json`, `query_catalog.json`) and the `pg_version` row carrier
+are unchanged (INV-MKR-02 as amended).
+
+**Read-only review of the currently distributed Analyzer** (`~/Projects/Analyzer`,
+branch `main`): ingest decodes `metadata.json` via `readMetadata` →
+`json.Unmarshal(data, &snapshotMetadata{})`
+(`internal/analyzer/ingestion/ingestion.go`), a **plain, tolerant** Unmarshal —
+**no `DisallowUnknownFields`** on this path (all `DisallowUnknownFields` usages in
+the Analyzer tree are in unrelated subsystems: `ai/*`, `license-mint`,
+`decisionconformance`, `decisionresource`, `outcomeevaluator`). Unknown keys are
+ignored. `isSupportedSchemaVersion(meta.SchemaVersion)` still passes because
+`schema_version` is unchanged.
+
+**Verdict: backward-compatible — no Analyzer change required.** The new
+identity block is additive, ignored by the current Analyzer ingest, and does not
+alter any field Analyzer reads (`schema_version`, `collected_at`, `ingest_mode`,
+`snapshot_count`, `run_scope`). Re-confirm against the exact RELEASED Analyzer
+image at the publication gate (same method: grep the ingest path for
+`DisallowUnknownFields`; confirm plain Unmarshal).

@@ -202,3 +202,90 @@ snapshot's version; the PostgreSQL `metadata.json` has no `engine_version` key.
 
 **Expected Result:** Pass when the engine-neutral version appears only for
 non-PostgreSQL and PostgreSQL stays byte-identical.
+
+---
+
+### TC-MKR-13: every export carries observed server_version (normal)
+
+**Rule:** MKR-R009, MKR-R011
+
+**Given:** a snapshot for any engine whose collection-time `pg_version` records
+an observed server version (e.g. PostgreSQL `16.4`, MySQL `8.4.0`).
+
+**When:** the export's `metadata.json` is read back.
+
+**Then:** `metadata.json` has a top-level `server_version` equal to the
+snapshot's observed version, for PostgreSQL as well as every other engine, and a
+`metadata_contract_version` of `1`.
+
+**Expected Result:** Pass when `server_version` is the observed version for all
+engines and the contract version is present.
+
+---
+
+### TC-MKR-14: extensions object reflects the observed pg_extension inventory (normal)
+
+**Rule:** MKR-R010
+
+**Given:** a PostgreSQL (or TimescaleDB) snapshot whose collection-time
+extension observation recorded `{"timescaledb":"2.27.2","plpgsql":"1.0"}`.
+
+**When:** the export's `metadata.json` is read back.
+
+**Then:** `metadata.json.extensions` equals that observed map
+(name → observed version).
+
+**Expected Result:** Pass when `extensions` mirrors the observed inventory.
+
+---
+
+### TC-MKR-15: empty/legacy observation yields an empty extensions object, never invented (boundary)
+
+**Rule:** MKR-R010, MKR-R009
+
+**Given:** a snapshot with no recorded extension observation (an engine with no
+extension concept, or a legacy snapshot predating the observation).
+
+**When:** the export's `metadata.json` is read back.
+
+**Then:** `metadata.json.extensions` is an empty object `{}` and
+`server_version` is the empty string when no version was recorded — neither is
+fabricated.
+
+**Expected Result:** Pass when absence is represented honestly (empty), never
+invented.
+
+---
+
+### TC-MKR-16: new identity fields are inside the signed manifest (integrity)
+
+**Rule:** MKR-R009, MKR-R010, MKR-R011
+
+**Given:** an export whose `metadata.json` carries the new identity block.
+
+**When:** the manifest signature is verified and `metadata.json`'s recorded
+SHA-256 in `manifest.json.files` is recomputed.
+
+**Then:** `metadata.json` (including `server_version` / `extensions` /
+`metadata_contract_version`) is covered by the manifest hash+signature; tampering
+with any of the new fields invalidates verification.
+
+**Expected Result:** Pass when the new fields are within the cryptographic
+integrity envelope, not an unsigned sidecar.
+
+---
+
+### TC-MKR-17: PostgreSQL collector output stays byte-identical (backward compatibility)
+
+**Rule:** INV-MKR-02
+
+**Given:** a PostgreSQL store state exported before and after #915.
+
+**When:** the data files (`snapshots.ndjson`, `query_runs.ndjson`),
+`collector_status.json`, and `query_catalog.json` are compared.
+
+**Then:** they are byte-identical; only `metadata.json` gained the additive
+identity block.
+
+**Expected Result:** Pass when collector output and row carriers are unchanged
+and only the versioned identity block differs.

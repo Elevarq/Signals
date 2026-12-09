@@ -1,0 +1,18 @@
+-- 011_snapshot_extensions.sql — immutable per-snapshot observed extension
+-- inventory (#915).
+--
+-- The signed export metadata (metadata.json) must carry the engine's actually
+-- observed installed extensions (name -> version) so an independent verifier can
+-- confirm, from the SIGNED snapshot, that e.g. a TimescaleDB leg really ran
+-- against a server with the timescaledb extension at the expected version — not
+-- a plain PostgreSQL presented as TimescaleDB. The observation is the
+-- collection-time `SELECT extname, extversion FROM pg_extension` probe
+-- (internal/pgqueries discovery), captured on EACH snapshot at insert so an
+-- export describes the extensions of the server it actually collected from.
+--
+-- Stored as a JSON object text ({"timescaledb":"2.27.2",...}); the empty string
+-- default means UNOBSERVED (a legacy snapshot predating this column, or an
+-- engine with no extension concept / none installed) and is rendered as an empty
+-- object by the exporter — never invented. Immutable per snapshot, like the
+-- source-identity and collection-policy columns before it (MKR-R010, #915).
+ALTER TABLE snapshots ADD COLUMN extensions TEXT NOT NULL DEFAULT '';

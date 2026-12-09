@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"regexp"
 	"sort"
 	"strconv"
 	"time"
@@ -42,6 +43,30 @@ var ErrConflictingSelectors = errors.New("conflicting export selectors: --all an
 // the export to one target (`--target-id`) or one snapshot (`--snapshot-id`).
 // Translated to HTTP 400 by the API layer.
 var ErrHeterogeneousScope = errors.New("heterogeneous export scope: snapshots span multiple engines; scope the export to one target (--target-id) or one snapshot (--snapshot-id)")
+
+// metadataContractVersion identifies the engine-identity metadata contract in
+// metadata.json (#915, MKR-R011). Version 1 is the version at which
+// server_version + extensions were added. A historical export that predates them
+// reads as contract version 0 (fields absent).
+const metadataContractVersion = 1
+
+// pgVersionBanner extracts the numeric server version from a PostgreSQL
+// version() banner, e.g. "PostgreSQL 16.4 on x86_64-pc-linux-gnu, …" → "16.4".
+var pgVersionBanner = regexp.MustCompile(`PostgreSQL\s+(\d+(?:\.\d+)?)`)
+
+// normalizeServerVersion returns the observed server version in the engine's
+// conventional numeric form (MKR-R009). PostgreSQL's pg_version carrier is the
+// full version() banner, so the numeric "major.minor" is extracted from it; all
+// other engines already record a numeric-prefixed version string, which is
+// returned unchanged. An unparseable/empty input yields the raw value (or "").
+func normalizeServerVersion(engine, raw string) string {
+	if engine == "postgresql" {
+		if m := pgVersionBanner.FindStringSubmatch(raw); m != nil {
+			return m[1]
+		}
+	}
+	return raw
+}
 
 // Collection-status markers embedded in metadata.json (SIGNALS-R125 /
 // INV-SIGNALS-25). They let a consumer machine-detect emptiness or
@@ -707,8 +732,25 @@ func (b *Builder) writeMetadata(zw zipCreator, opts Options, scope *exportScope)
 	if engine != "postgresql" && len(scope.snapshots) > 0 {
 		engineVersion = scope.snapshots[0].PGVersion
 	}
+	// #915 / MKR-R009/R010/R011: the observed engine-identity block, sourced from
+	// the scoped snapshot's immutable collection-time observation. server_version
+	// is engine-neutral and present for all engines (normalized to the numeric
+	// form for PostgreSQL, whose pg_version carrier is the full version() banner);
+	// extensions is the observed installed-extension inventory (empty object when
+	// unobserved / none / engine has no extension concept — never invented).
+	serverVersion := ""
+	extensions := map[string]string{}
+	if len(scope.snapshots) > 0 {
+		serverVersion = normalizeServerVersion(engine, scope.snapshots[0].PGVersion)
+		for name, ver := range scope.snapshots[0].Extensions {
+			extensions[name] = ver
+		}
+	}
 	data := map[string]any{
 		"engine":                          engine,
+		"server_version":                  serverVersion,
+		"extensions":                      extensions,
+		"metadata_contract_version":       metadataContractVersion,
 		"schema_version":                  snapshot.SchemaVersion,
 		"collector_status_schema_version": CollectorStatusSchemaVersion,
 		"instance_id":                     b.instanceID,
