@@ -164,11 +164,25 @@ func TestRelease_NoPublishOutsideTagTrigger(t *testing.T) {
 		}
 		body := string(data)
 
-		// Only release.yml may push an image.
-		if strings.Contains(body, "push: true") && e.Name() != "release.yml" {
-			t.Errorf("%s: has `push: true` — only release.yml may publish images (#497)", e.Name())
+		// Only the two SANCTIONED release workflows may push an image:
+		// release.yml (tag-driven) and release-staged.yml (the dispatch-driven
+		// staged build->qualify->promote path, #1/#899). A PR/branch/dev build
+		// must never publish.
+		publisher := e.Name() == "release.yml" || e.Name() == "release-staged.yml"
+		if strings.Contains(body, "push: true") && !publisher {
+			t.Errorf("%s: has `push: true` — only release.yml / release-staged.yml may publish images (#497)", e.Name())
 		}
-		// Only release.yml may authenticate to Docker Hub.
+		// The staged release workflow must be dispatch-triggered only, so it can
+		// never auto-publish on a branch push or PR (preserves the #497 intent).
+		if e.Name() == "release-staged.yml" {
+			if !strings.Contains(body, "workflow_dispatch:") {
+				t.Errorf("release-staged.yml must be workflow_dispatch-triggered (#497 intent)")
+			}
+			if strings.Contains(body, "pull_request:") {
+				t.Error("release-staged.yml must NOT trigger on pull_request (no auto-publish)")
+			}
+		}
+		// Only release.yml may authenticate to Docker Hub (the token stays there).
 		if strings.Contains(body, "registry: docker.io") && e.Name() != "release.yml" {
 			t.Errorf("%s: logs in to docker.io — only release.yml may touch the Docker Hub token (#497)", e.Name())
 		}
