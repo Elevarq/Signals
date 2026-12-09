@@ -277,9 +277,27 @@ place_leg_evidence() {
   G3_FIXTURE_IMAGE="${fixture_image}" G3_FIXTURE_ID="${fixture_id}" \
   G3_TSDB_VERSION="${tsdb_version}" G3_REPLICA_COUNT="${replica_count}" \
   python3 - "${legdir}/binding.json" <<'PY' || return 1
-import os, json, sys, datetime
+import os, json, sys, datetime, hashlib
 meta = json.load(open(os.environ["G3_META"]))
 cs = json.load(open(os.environ["G3_CS"]))
+legdir = os.path.dirname(os.environ["G3_META"])
+# Securely bind binding.json to THIS signed snapshot: record the SHA-256 of the
+# Ed25519-signed manifest.json + its detached signature. The verifier recomputes
+# these against the leg's files, so an unsigned binding.json cannot be swapped
+# onto a different snapshot (it would have to match that snapshot's signed
+# manifest+sig hashes) and cannot independently establish artifact identity —
+# the signed manifest remains the root of trust; binding.json only carries the
+# qualification-time facts, each cross-checked (image_digest vs the out-of-band
+# candidate --digest; engine/version/fixture vs the authoritative expectation).
+def _sha256(p):
+    try:
+        return hashlib.sha256(open(p, "rb").read()).hexdigest()
+    except OSError:
+        return ""
+manifest_sha256 = _sha256(os.path.join(legdir, "manifest.json"))
+sig_sha256 = _sha256(os.path.join(legdir, "manifest.json.sig"))
+if not manifest_sha256 or not sig_sha256:
+    print("cannot bind binding.json: signed manifest.json/.sig missing from leg dir", file=sys.stderr); sys.exit(1)
 rows = cs if isinstance(cs, list) else cs.get("collectors", [])
 cfg_engine = os.environ["G3_CFG_ENGINE"]
 leg_engine = os.environ["G3_LEG_ENGINE"]
@@ -305,6 +323,10 @@ binding = {
     "execution_timestamp": exec_ts,
     "snapshot_count": sc,
     "fixture_image": os.environ["G3_FIXTURE_IMAGE"],
+    # Cryptographic tie to the signed snapshot (verifier recomputes these over
+    # the leg's files) — binding.json cannot be swapped onto another snapshot.
+    "snapshot_manifest_sha256": manifest_sha256,
+    "snapshot_signature_sha256": sig_sha256,
 }
 tv = os.environ.get("G3_TSDB_VERSION", "").strip()
 if tv:
