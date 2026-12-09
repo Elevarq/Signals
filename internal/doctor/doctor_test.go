@@ -310,7 +310,7 @@ func TestCheckRoleSafe_WarnWhenUpstreamFailed(t *testing.T) {
 // --- SupportedCheckIDs ------------------------------------------------------
 
 func TestSupportedCheckIDs_StableSet(t *testing.T) {
-	want := map[string]bool{"C1": true, "C2": true, "C3": true, "C4": true, "C5": true, "C6": true}
+	want := map[string]bool{"C1": true, "C2": true, "C3": true, "C4": true, "C5": true, "C6": true, "C7": true}
 	if len(SupportedCheckIDs) != len(want) {
 		t.Fatalf("SupportedCheckIDs length: got %d, want %d", len(SupportedCheckIDs), len(want))
 	}

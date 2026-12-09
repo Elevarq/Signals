@@ -98,7 +98,7 @@ const SchemaVersion = "1"
 
 // SupportedCheckIDs lists every check ID the doctor knows about. The
 // CLI uses this for `--check` validation (FC-DOC-05 / FC-13).
-var SupportedCheckIDs = []string{"C1", "C2", "C3", "C4", "C5", "C6"}
+var SupportedCheckIDs = []string{"C1", "C2", "C3", "C4", "C5", "C6", "C7"}
 
 const targetReachableTimeout = 3 * time.Second
 
@@ -551,6 +551,21 @@ func Run(ctx context.Context, configPath string, selectedIDs []string) (Report, 
 			}
 		}
 		report.Checks = append(report.Checks, CheckStoreWritable(cfg.Database.Path))
+	}
+
+	// C7: export_dest_writable (daemon-level, like C2). Diagnoses the
+	// scheduled-export destination under the runtime identity — the JKL
+	// shared-storage write failure. Independent of the per-target connection.
+	if selected["C7"] {
+		if !cfgLoaded {
+			if loaded, loadErr := config.Load(configPath); loadErr == nil {
+				cfg = loaded
+				cfgLoaded = true
+			} else {
+				cfg = config.DefaultConfig()
+			}
+		}
+		report.Checks = append(report.Checks, CheckExportDestWritable(cfg.Signals.ExportDest, cfg.Signals.ExportDestIsS3()))
 	}
 
 	// Per-target checks need a config. If C1 failed we still produce
