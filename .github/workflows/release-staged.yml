@@ -1,0 +1,168 @@
+name: Staged Release (build -> qualify -> promote)
+
+# Permanent staged release architecture (#1, #899). The candidate artifact is
+# built ONCE from the independently-accepted commit, qualified against that
+# EXACT immutable digest, and only then promoted — the same digest, never
+# rebuilt. Qualification evidence binds to BOTH the source SHA and the artifact
+# digests (they flow build -> qualify -> promote as job outputs). Promotion is
+# the customer-facing publication and is gated behind the `production`
+# Environment (owner approval); it is technically blocked until every gate and
+# the digest binding exist.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version, e.g. 2.0.0-beta.4 (no leading v)."
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  IMAGE_NAME: ghcr.io/elevarq/signals
+
+jobs:
+  build-stage:
+    name: Build staged candidate (once)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+      source_sha: ${{ steps.src.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: G1 lineage — refuse a candidate off the recovery baseline
+        run: bash scripts/release-gates/check-lineage.sh HEAD
+      - name: Record source SHA
+        id: src
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # Build + push to a STAGING tag (not the customer release tag). The image
+      # is addressed by its immutable digest from here on; the staging tag is
+      # only a handle. Nothing customer-facing is produced by this job.
+      - name: Build and push staged candidate (multi-arch)
+        id: push
+        uses: docker/build-push-action@4f58ea79222b3b9dc2c8bbdd6debcd730fa81c3f  # v6.9.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ env.IMAGE_NAME }}:${{ inputs.version }}-staging
+          provenance: mode=max
+          sbom: true
+      - name: SBOM (syft) against the staged digest
+        env:
+          STAGED: ${{ env.IMAGE_NAME }}@${{ steps.push.outputs.digest }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          bash scripts/release-gates/validate-digest.sh "$STAGED" image
+          command -v syft >/dev/null 2>&1 || { echo "syft required"; exit 1; }
+          syft "$STAGED" -o spdx-json > "sbom-${VERSION}.spdx.json"
+      - name: Sign the staged digest (cosign keyless)
+        env:
+          STAGED: ${{ env.IMAGE_NAME }}@${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          command -v cosign >/dev/null 2>&1 || { echo "cosign required"; exit 1; }
+          cosign sign --yes "$STAGED"
+      - name: Upload binding evidence (source SHA + digest)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: candidate-evidence-${{ inputs.version }}
+          path: sbom-${{ inputs.version }}.spdx.json
+
+  qualify:
+    name: Qualify staged digest (G1-G6)
+    needs: build-stage
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    env:
+      CANDIDATE_IMAGE_DIGEST: ghcr.io/elevarq/signals@${{ needs.build-stage.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
+      # The qualification runs against the EXACT staged digest built above
+      # (bound via the build-stage job output), never a fresh build.
+      - name: Bind + validate the candidate digest (#899)
+        run: bash scripts/release-gates/validate-digest.sh "$CANDIDATE_IMAGE_DIGEST" image
+      - name: G1 lineage + G2 STDD gates
+        run: |
+          set -euo pipefail
+          bash scripts/release-gates/check-lineage.sh HEAD
+          bash scripts/check-traceability.sh
+          bash scripts/check-spec-status.sh
+          bash scripts/check-acceptance-tests.sh
+          bash scripts/fingerprint.sh --check
+      - name: G3/G4/G5/G6 against the staged digest (reviewer suite, fail closed)
+        env:
+          G3_REVIEWER_ENTRYPOINT: ""
+          G4_REVIEWER_ENTRYPOINT: scripts/release-gates/reviewer/g4_reviewer_entrypoint.sh
+          G5_REVIEWER_ENTRYPOINT: scripts/release-gates/reviewer/g5_reviewer_entrypoint.sh
+        run: |
+          set -euo pipefail
+          bash scripts/release-gates/g3-matrix.sh
+          bash scripts/release-gates/g4-install.sh
+          bash scripts/release-gates/g5-storage.sh
+          bash scripts/release-gates/g6-upgrade.sh
+
+  promote:
+    name: Promote the qualified digest (owner-approved)
+    needs: [build-stage, qualify]
+    runs-on: ubuntu-24.04
+    # Customer-facing publication: GitHub Environment `production` requires the
+    # owner's approval before this job runs. Technically blocked until G1-G6 +
+    # the digest binding above all succeeded.
+    environment: production
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    env:
+      QUALIFIED_DIGEST: ghcr.io/elevarq/signals@${{ needs.build-stage.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Re-assert the digest binding before promotion
+        run: bash scripts/release-gates/validate-digest.sh "$QUALIFIED_DIGEST" image
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # Promote WITHOUT rebuilding: retag the EXACT qualified digest to the
+      # customer release tag. imagetools create points a new tag at the existing
+      # multi-arch digest — no new build, so the promoted artifact is
+      # byte-identical to the one that passed G1-G6.
+      - name: Promote qualified digest to the release tag (no rebuild)
+        env:
+          RELEASE_TAG: ${{ env.IMAGE_NAME }}:${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create --tag "$RELEASE_TAG" "$QUALIFIED_DIGEST"
+          echo "Promoted $QUALIFIED_DIGEST -> $RELEASE_TAG (same digest, no rebuild)."

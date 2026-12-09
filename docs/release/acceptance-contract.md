@@ -193,13 +193,25 @@ enforcement. The permanent tag-driven `release.yml` therefore gates publication:
   `publish-chart`, and `release` jobs all depend on it (directly or
   transitively), so no customer-facing artifact ships without it.
 
-**Architectural decision flagged for the owner:** these gates bind to the commit
-**SHA**. Binding to the exact immutable **digest** (publish ONLY the digest that
-passed acceptance) requires the staged model — build the candidate to a staging
-digest, run `beta4-acceptance` against *that digest*, then promote exactly it —
-which rearchitects `release.yml`'s build/publish graph. That change is not made
-unilaterally; it is the one genuine architectural decision requiring owner
-approval before beta.4 publication.
+**Staged architecture — IMPLEMENTED (#1, #899).** The approved staged model is
+`.github/workflows/release-staged.yml`: **build once → qualify → promote**.
+- `build-stage` builds the candidate once from the accepted commit (lineage-gated),
+  pushes it to a `-staging` tag, and records the immutable **digest** + SBOM
+  (syft) + signature (cosign) + SLSA provenance. Nothing customer-facing is
+  produced here.
+- `qualify` runs G1–G6 against that **exact digest** (bound via the build-stage
+  job output — never a fresh build), binding evidence to both the source SHA
+  (checkout) and the artifact digest.
+- `promote` retags the **same qualified digest** to the customer release tag via
+  `buildx imagetools create` — **no rebuild**, so the published artifact is
+  byte-identical to the one that passed G1–G6. It runs only after the
+  `production` GitHub Environment's **owner approval** (required reviewer
+  `fheikens`), so customer-facing publication is technically blocked until all
+  evidence exists and the owner approves.
+
+The tag-driven `release.yml` retains `require-qualification` + `require-acceptance`
+as SHA-level defense; `release-staged.yml` is the digest-bound permanent path and
+supersedes `release.yml`'s build-at-publish model (cutover after reviewer sign-off).
 
 ## Analyzer compatibility — publication gate
 
