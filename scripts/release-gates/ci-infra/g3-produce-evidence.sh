@@ -138,13 +138,26 @@ run_candidate_collect() {
   # Use the documented runtime identity: the mounted dirs are owned by the
   # candidate's uid (10001), NOT world-writable. This honours the storage
   # contract instead of bypassing it with chmod 0777.
-  sudo chown -R "${SIGNALS_UID}:${SIGNALS_UID}" "${exportdir}" "${work}/data" || return 1
+  # Pin the candidate's snapshot-signing identity to a KNOWN key so the
+  # independent verifier can pin --pubkey (SIGNALS_EXPECTED_SIGNING_PUBKEY). The
+  # 32-byte Ed25519 seed (hex) comes from the SIGNALS_SNAPSHOT_SIGNING_SEED secret;
+  # without it the candidate would mint an ephemeral key per run and the manifest
+  # public_key could not be pre-pinned, so fail-closed. The seed is written to a
+  # 0600 file owned by the candidate uid and mounted read-only; SIGNALS_EXPORT_
+  # SIGNING_KEY points the candidate at it (SAR-R005). The seed value is never
+  # echoed.
+  : "${SIGNALS_SNAPSHOT_SIGNING_SEED:?G3 producer requires SIGNALS_SNAPSHOT_SIGNING_SEED (hex 32-byte Ed25519 seed) — the candidate must sign with the pinned key so --pubkey is verifiable}"
+  umask 077
+  printf '%s' "${SIGNALS_SNAPSHOT_SIGNING_SEED}" > "${work}/export-signing.key"
+  sudo chown -R "${SIGNALS_UID}:${SIGNALS_UID}" "${exportdir}" "${work}/data" "${work}/export-signing.key" || return 1
   docker rm -f "${sig}" >/dev/null 2>&1 || true
   docker run -d --name "${sig}" --network "${net}" --user "${SIGNALS_UID}:${SIGNALS_UID}" \
     -e SIGNALS_API_TOKEN="${TOKEN}" -e SIGNALS_ENV=dev \
     -e SIGNALS_ALLOW_INSECURE_PG_TLS=true -e SIGNALS_LISTEN_ADDR=0.0.0.0:8081 \
     -e SIGNALS_TARGET_PW="${pw}" \
+    -e SIGNALS_EXPORT_SIGNING_KEY=/etc/signals/export-signing.key \
     -v "${work}/signals.yaml:/etc/signals/signals.yaml:ro" \
+    -v "${work}/export-signing.key:/etc/signals/export-signing.key:ro" \
     -v "${exportdir}:/exports" \
     -v "${work}/data:/data" \
     "${CANDIDATE_IMAGE_DIGEST}" >/dev/null || return 1

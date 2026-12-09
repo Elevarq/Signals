@@ -23,13 +23,36 @@ execution (`qualification_run_id` + `execution_timestamp`).
 
 | Key | Form | Where | Secret? |
 |-----|------|-------|---------|
-| Qualification **private** | Ed25519 32-byte seed, hex | GitHub Actions **secret** `G3_QUAL_SIGNING_KEY` | YES — never committed, never logged |
-| Qualification **public** | Ed25519 public, hex | GitHub Actions **variable** `G3_QUAL_PUBKEY` (pinned) | No (public) |
-| SIGNALS signing **public** | Ed25519 public, hex | GitHub Actions **variable** `SIGNALS_EXPECTED_SIGNING_PUBKEY` (pinned) | No (public) |
+| Qualification **private** (binding sidecar) | Ed25519 32-byte seed, hex | `qualification` environment **secret** `G3_QUAL_SIGNING_KEY` | YES — never committed, never logged |
+| Qualification **public** | Ed25519 public, hex | repo **variable** `G3_QUAL_PUBKEY` (pinned) | No (public) |
+| SIGNALS snapshot-signing **private** (seed) | Ed25519 32-byte seed, hex | `qualification` environment **secret** `SIGNALS_SNAPSHOT_SIGNING_SEED` | YES — never committed, never logged |
+| SIGNALS snapshot-signing **public** | Ed25519 public, hex | repo **variable** `SIGNALS_EXPECTED_SIGNING_PUBKEY` (pinned) | No (public) |
 
-The public keys are repository/environment **variables** (not secrets): they are
-the pinned trust roots the verifier compares against, and must be visible/auditable.
-The private qualification key is the only secret.
+Two signing identities, deliberately separate: the **qualification** key signs
+the `binding.json` sidecar (`--qual-pubkey`); the **snapshot-signing** seed is
+injected into the candidate (`SIGNALS_EXPORT_SIGNING_KEY`, SAR-R005) so it signs
+`manifest.json` with a KNOWN key whose public half is the pinned
+`--pubkey` — without a known injected seed the candidate would mint an ephemeral
+key per run and the manifest `public_key` could not be pre-pinned (the producer
+fails closed if `SIGNALS_SNAPSHOT_SIGNING_SEED` is absent). Both differ from the
+release-artifact (cosign) signing identity.
+
+The public keys are repository **variables** (not secrets): they are the pinned
+trust roots the verifier compares against, and must be visible/auditable. The two
+private seeds are the only secrets, and are **environment** secrets on the
+protected `qualification` environment (not repo secrets), so they are exposed only
+to the `qualify` job after its environment reviewer approves — closing
+unauthorized-dispatch access.
+
+### Provenance of the two pinned public keys
+Each pinned public **must** be the Ed25519 public half of the corresponding
+private seed held in the environment secret — never an arbitrary or
+candidate-self-reported value. Derive and verify it from the seed at provisioning
+time: `G3_QUAL_PUBKEY` from `G3_QUAL_SIGNING_KEY`, and
+`SIGNALS_EXPECTED_SIGNING_PUBKEY` from `SIGNALS_SNAPSHOT_SIGNING_SEED`. The
+verifier independently re-checks provenance at run time: it rejects a snapshot
+whose embedded `public_key` ≠ the pinned `--pubkey`, and a binding not signed by
+the pinned `--qual-pubkey`.
 
 ## Provisioning (one-time)
 

@@ -166,6 +166,14 @@ jobs:
     name: Qualify the EXACT built artifacts (G1-G6)
     needs: build-stage
     runs-on: ubuntu-24.04
+    # The qualification signing credentials (SIGNALS_SNAPSHOT_SIGNING_SEED +
+    # G3_QUAL_SIGNING_KEY) are ENVIRONMENT secrets on `qualification`, a protected
+    # environment with required reviewers. Scoping them to this environment means
+    # even an authorized workflow_dispatch pauses for an environment reviewer
+    # before the signing secrets are exposed — so neither an untrusted PR (this
+    # workflow has no pull_request trigger) nor an unauthorized dispatch can
+    # obtain them. See docs/release/g3-qualification-signing-key.md.
+    environment: qualification
     permissions:
       contents: read
       actions: read
@@ -220,6 +228,9 @@ jobs:
           # only, so an untrusted fork PR cannot run it or read this secret.
           G3_QUAL_SIGNING_KEY: ${{ secrets.G3_QUAL_SIGNING_KEY }}
           G3_QUALIFICATION_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+          # The candidate is pinned to the known snapshot-signing seed so its
+          # manifest public_key equals the pinned SIGNALS_EXPECTED_SIGNING_PUBKEY.
+          SIGNALS_SNAPSHOT_SIGNING_SEED: ${{ secrets.SIGNALS_SNAPSHOT_SIGNING_SEED }}
           SIGNALS_EXPECTED_SIGNING_PUBKEY: ${{ vars.SIGNALS_EXPECTED_SIGNING_PUBKEY }}
         run: |
           set -euo pipefail
