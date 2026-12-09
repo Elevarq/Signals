@@ -253,7 +253,11 @@ func ResolvePassword(tgt config.TargetConfig) (string, error) {
 func readPasswordFile(path string) (string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return "", fmt.Errorf("read password_file: %w", err)
+		// #887: fail loud AND actionable — name the path and the container uid so
+		// an operator whose 0600 credential file is owned by another uid knows
+		// exactly what to fix (chmod/chown for this uid; Docker secrets mount 0400
+		// owned by the container user), instead of a bare "permission denied".
+		return "", fmt.Errorf("read password_file %q (must be readable by the Signals container uid %d): %w", path, os.Getuid(), err)
 	}
 	// Trim trailing newline (common in Docker secrets).
 	return strings.TrimRight(string(data), "\n\r"), nil
@@ -273,7 +277,8 @@ func readPasswordEnv(envVar string) (string, error) {
 func readPgpass(path string, host string, port int, dbname string, user string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return "", fmt.Errorf("open pgpass_file: %w", err)
+		// #887: name the path + container uid (see readPasswordFile).
+		return "", fmt.Errorf("open pgpass_file %q (must be readable by the Signals container uid %d): %w", path, os.Getuid(), err)
 	}
 	defer f.Close()
 
