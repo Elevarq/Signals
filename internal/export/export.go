@@ -305,9 +305,21 @@ const ManifestSigName = "manifest.json.sig"
 
 // ManifestVersion is the schema version of manifest.json. v2 (#864) adds
 // the signing fields — an embedded Ed25519 public_key and a companion
-// manifest.json.sig — on top of the v1 per-file sha256 digest list, which
-// is unchanged so a digests-only consumer still reads it.
-const ManifestVersion = 2
+// manifest.json.sig.
+//
+// Version history (manifest_version is independent of the snapshot format):
+//   - v1: per-file sha256 digest list (`files` as an ARRAY of {name,sha256}),
+//     no signature.
+//   - v2: v1 + Ed25519 signature (public_key, signature_alg, manifest.json.sig).
+//     Shipped in v2.0.0-beta.2 / beta.3 (now withdrawn as defective). `files`
+//     was still an ARRAY — non-conformant with SAR-R003.
+//   - v3: #864 conformance — `files` is a MAP of entry name to hex sha256
+//     (SAR-R003), plus the required signals_version and generated_at fields.
+//     An explicit version bump (not a silent redefinition of v2) because beta.2/
+//     beta.3 released v2 with the array shape. The Analyzer ingest contract does
+//     NOT consume manifest.json (it keys off metadata.json + the NDJSON control
+//     set), so this shape change is not part of the cross-product ingest surface.
+const ManifestVersion = 3
 
 // hashingZip wraps a *zip.Writer and tees every entry's bytes through a
 // SHA-256 hasher, so a manifest.json listing each file's digest can be

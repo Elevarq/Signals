@@ -27,23 +27,33 @@ collector binary:
 |---|---|---|---|
 | Snapshot format (the export as a whole; `metadata.json`) | `schema_version` | `signals-snapshot.v1` | `snapshot.SchemaVersion` |
 | Collector execution status (`collector_status.json`) | `collector_status_schema_version` | `1` | `export.CollectorStatusSchemaVersion` |
-| Integrity manifest (`manifest.json`) | `manifest_version` | `2` | `export.ManifestVersion` |
+| Integrity manifest (`manifest.json`) | `manifest_version` | `3` | `export.ManifestVersion` |
 
 `manifest.json` additionally lists **every other file in the ZIP with its
 SHA-256** (`"algorithm": "sha256"`), so an export's integrity is verifiable
 offline, independent of transport.
 
-As of `manifest_version` `2` (#864) the manifest also carries the hex-encoded
-Ed25519 `public_key` that signed it and a `signature_alg` label, and the ZIP
-carries a companion `manifest.json.sig` entry — the detached Ed25519 signature
-(hex) over the exact bytes of `manifest.json`. An export is therefore
-**tamper-evident and its origin authenticatable** offline: a consumer verifies
-`manifest.json.sig` against the embedded `public_key`, then verifies each
-file's SHA-256 against the manifest. This was additive — the `files` digest
-list and `"algorithm": "sha256"` are unchanged, and the two new manifest fields
-plus the new `manifest.json.sig` entry are exactly the "unknown fields and
-unknown files" a conformant consumer already ignores — so it did not advance
-the snapshot-format major. For origin authenticity (not merely
+As of `manifest_version` `2` the manifest also carries the hex-encoded Ed25519
+`public_key` that signed it and a `signature_alg` label, and the ZIP carries a
+companion `manifest.json.sig` entry — the detached Ed25519 signature (hex) over
+the exact bytes of `manifest.json`. An export is therefore **tamper-evident and
+its origin authenticatable** offline: a consumer verifies `manifest.json.sig`
+against the embedded `public_key`, then verifies each file's SHA-256 against the
+manifest.
+
+**`manifest_version` `3` (#864)** corrects the manifest to its specified shape
+(`specifications/snapshot-at-rest-hardening.md`, SAR-R003): `files` is a **map**
+of entry name → lowercase-hex SHA-256 (v1/v2 emitted an array of
+`{name,sha256}` objects, which was non-conformant), and the manifest now
+carries the required `signals_version` and `generated_at` fields. This is an
+**explicit version bump**, not a silent redefinition of v2 — v2.0.0-beta.2 and
+beta.3 released `manifest_version: 2` with the array shape before being
+withdrawn as defective, so v3 cleanly delineates the conformant form. The
+Analyzer snapshot-ingest contract does **not** consume `manifest.json` (it keys
+off `metadata.json` plus the NDJSON control set), so this manifest-shape change
+is **not** part of the cross-product ingest surface and is not an
+Analyzer-coordinated change; confirm against the exact released Analyzer
+artifact before publication. For origin authenticity (not merely
 tamper-evidence) the consumer pins the expected `public_key`; Signals keeps it
 stable across restarts by persisting the signing key beside its database (or
 via `SIGNALS_EXPORT_SIGNING_KEY`).
