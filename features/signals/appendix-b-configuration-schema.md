@@ -95,6 +95,48 @@ signals:
                               # flat <prefix>/<file>, so a consumer can bound
                               # its LIST to recent dates. Object keys stay
                               # unique + immutable. Default false (flat).
+  export_s3_region: ""        # S3 only (#472). Region for the s3:// export
+                              # destination; empty uses the pod's ambient region.
+  export_s3_kms_key_id: ""    # S3 only (#472). KMS key for SSE-KMS; empty uses
+                              # SSE-S3 (AES256).
+  export_retention_days: 0    # (#385) Prune scheduled-export files older than N
+                              # days per target after each cycle; 0 = unbounded.
+  export_max_files: 0         # (#385) Keep at most N scheduled-export files per
+                              # target (newest); 0 = unbounded.
+  min_snapshot_interval: 60s  # (R091) Minimum interval between completed
+                              # snapshots for the same logical target; 0/negative
+                              # is rejected (FC-10).
+  collect_array_range_histograms: true  # (#128) Per-collector opt-in for
+                              # pg_stats_array_range_v1; layered ON TOP of
+                              # high_sensitivity_collectors_enabled (both must be
+                              # true). Set false to keep standard MCV/histogram
+                              # data but not the per-element array/range set.
+  collect_normalized_query_text: false  # (#647) INDEPENDENT opt-in for bounded
+                              # server-normalized DIGEST_TEXT structural query
+                              # text (MySQL-wire). NOT layered on
+                              # high_sensitivity_collectors_enabled. Secure
+                              # default false (DIGEST_TEXT stays null).
+  mode: standalone            # (R083) "standalone" (default) or "managed".
+                              # "managed" activates the control-plane token check.
+  control_plane_token_file: "" # (R083) Managed mode: path to the control-plane
+                              # token file. Mutually usable with the env form.
+  control_plane_token_env: ""  # (R083) Managed mode: name of the env var holding
+                              # the control-plane token.
+
+  # (R099) Structured per-class retention; mutually exclusive with the flat
+  # retention_days above (FC-21). When set, retention_days is ignored.
+  retention:
+    short_days: 7             # Retention for short-lived (high-churn) classes.
+    medium_days: 30           # Retention for medium-lived classes.
+    long_days: 365            # Retention for long-lived (identity/config) classes.
+
+  # (R097) Per-target circuit breaker: a target that fails repeatedly is paused
+  # and re-probed on a capped-exponential cooldown so one bad target neither
+  # stalls the cycle nor hammers a down server.
+  circuit:
+    fail_threshold: 3         # Consecutive failures before the target opens (is paused).
+    open_cooldown: 5m         # Initial cooldown before re-probing an open target.
+    max_open_cooldown: 1h     # Cap on the capped-exponential cooldown backoff; 0 = package default (1h).
 
 # PostgreSQL targets (one or more)
 targets:
@@ -161,6 +203,13 @@ targets:
     password_file: <path>    # Read password from file (newline-trimmed)
     password_env: <string>   # Read password from this env var's value
     pgpass_file: <path>      # Read password from pgpass-format file
+
+    # Per-target collector selection (optional). Chooses which collectors run
+    # for this target; the engine/version gating still applies on top.
+    collectors:
+      profile: <string>      # Named collector profile for this target; empty = default set.
+      include: [<id>, ...]   # Explicit allow-list of collector ids (overrides the profile).
+      exclude: [<id>, ...]   # Collector ids to drop from the selected set.
 
 # Local storage
 database:

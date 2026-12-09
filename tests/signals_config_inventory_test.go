@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 
@@ -44,12 +45,45 @@ func TestConfig_HeterogeneousMultiTargetSingleYAML(t *testing.T) {
 	}
 }
 
-// #908 — automated verification of the configuration parameter inventory: every
-// per-target parameter the production loader accepts MUST be documented in the
-// authoritative schema (features/signals/appendix-b-configuration-schema.md),
-// and the inventory must not drift from the code. Reflects the TargetConfig yaml
-// tags (the load-bearing per-target surface) and asserts each is present in the
-// schema doc. A new field added to the loader without documenting it fails here.
+// collectYAMLKeys walks a config struct type recursively, descending into nested
+// structs and slices/pointers of structs, and returns every distinct YAML-surfaced
+// parameter key (the part before any comma in the `yaml:"..."` tag). Fields tagged
+// `yaml:"-"` (env-only) and untagged fields are not YAML-surfaced and are skipped.
+func collectYAMLKeys(rt reflect.Type, out *[]string, have map[string]bool, seen map[reflect.Type]bool) {
+	for rt.Kind() == reflect.Pointer || rt.Kind() == reflect.Slice || rt.Kind() == reflect.Array {
+		rt = rt.Elem()
+	}
+	if rt.Kind() != reflect.Struct || seen[rt] {
+		return
+	}
+	seen[rt] = true
+	for i := 0; i < rt.NumField(); i++ {
+		f := rt.Field(i)
+		tag := f.Tag.Get("yaml")
+		if tag != "" {
+			if key := strings.SplitN(tag, ",", 2)[0]; key != "" && key != "-" && !have[key] {
+				have[key] = true
+				*out = append(*out, key)
+			}
+		}
+		// Recurse into the field's (possibly pointer/slice-wrapped) type so the
+		// whole config tree is covered, not just the top level.
+		ft := f.Type
+		for ft.Kind() == reflect.Pointer || ft.Kind() == reflect.Slice || ft.Kind() == reflect.Array {
+			ft = ft.Elem()
+		}
+		if ft.Kind() == reflect.Struct {
+			collectYAMLKeys(ft, out, have, seen)
+		}
+	}
+}
+
+// TestConfig_ParameterInventoryDocumented is the #908 automated-verification gate:
+// EVERY YAML-surfaced configuration parameter across the ENTIRE config tree (root
+// Config and all nested structs — signals, targets, api, database, circuit,
+// retention, per-target collector settings, TLS and auth) must appear in the
+// single authoritative reference, appendix-b-configuration-schema.md. A new config
+// field added without documenting it fails here, so the inventory cannot drift.
 func TestConfig_ParameterInventoryDocumented(t *testing.T) {
 	schemaPath := filepath.Join(repoRoot(t), "features", "signals", "appendix-b-configuration-schema.md")
 	data, err := os.ReadFile(schemaPath)
@@ -58,22 +92,20 @@ func TestConfig_ParameterInventoryDocumented(t *testing.T) {
 	}
 	doc := string(data)
 
-	rt := reflect.TypeOf(config.TargetConfig{})
+	var keys []string
+	collectYAMLKeys(reflect.TypeOf(config.Config{}), &keys, map[string]bool{}, map[reflect.Type]bool{})
+	sort.Strings(keys)
+	if len(keys) == 0 {
+		t.Fatal("no YAML-surfaced config parameters discovered — reflection walk is broken")
+	}
+
 	var undocumented []string
-	for i := 0; i < rt.NumField(); i++ {
-		tag := rt.Field(i).Tag.Get("yaml")
-		if tag == "" {
-			continue
-		}
-		key := strings.SplitN(tag, ",", 2)[0]
-		if key == "" || key == "-" {
-			continue // not a YAML-surfaced parameter
-		}
+	for _, key := range keys {
 		if !strings.Contains(doc, key) {
 			undocumented = append(undocumented, key)
 		}
 	}
 	if len(undocumented) > 0 {
-		t.Errorf("TargetConfig parameters missing from appendix-b-configuration-schema.md (inventory drift, #908): %v", undocumented)
+		t.Errorf("config parameters missing from appendix-b-configuration-schema.md (inventory drift, #908): %v", undocumented)
 	}
 }
