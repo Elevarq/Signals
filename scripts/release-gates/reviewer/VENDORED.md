@@ -42,12 +42,17 @@ g3_negative_test.sh        sha256:aeb1b7d8f5134b54ece618d6bb16ce7355ce309a6ee921
 EVIDENCE-CONTRACT.md       sha256:945add9189c8569a7e5f3d7730759c317a1e27ade3e1cb66db9a3ab441b98caf
 ```
 
-COORDINATION (#912): `g3-expected.json` currently has timescaledb `2.x-pg15/16/17`.
-The TimescaleDB investigation added **pg18** (upstream 2.23+) and a **pg14** leg
-(TimescaleDB ≤2.19). The reviewer must regenerate `g3-expected.json` to add
-`timescaledb:2.x-pg18` (+ a pg14 entry on the compatible TimescaleDB version) so
-the expected inventory matches the producer matrix; I will not edit their
-assertions — coordinated on #912.
+Provenance: re-vendored byte-identically via `git checkout
+origin/delivery/independent-acceptance-suite -- scripts/release-gates/reviewer/`
+(delivery branch @ **bbc16c8**; the `g6` checksum matches the reviewer-posted
+value). `g3-expected.json` carries the full **24-config** matrix, including
+`timescaledb:2.19.x-pg14` and `timescaledb:2.x-pg18` — so no coordination edit is
+needed; the producer MATRIX + ci.yml legs match these keys (pg14 on
+TimescaleDB 2.19.3, pg15–18 on 2.27.2). The delivery branch is a transfer
+artifact — to be retired in the #888 branch cleanup (provenance preserved here).
+
+`g3-verify.py` is the authoritative G3 verdict engine (raw-evidence,
+trusts-no-boolean); the legacy inline-python `g3_db_matrix.sh` is superseded by it.
 
 Re-vendor only from the reviewer's released suite, preserving the assertions
 exactly.
