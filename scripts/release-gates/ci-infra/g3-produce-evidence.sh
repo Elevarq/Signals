@@ -257,6 +257,7 @@ write_evidence_record() {
   G3_CFG_ENGINE="${cfg_engine}" G3_LEG_ENGINE="${leg_engine}" \
   G3_SERVER_VERSION="${server_version}" G3_DIGEST="${CANDIDATE_IMAGE_DIGEST}" \
   G3_FIXTURE="${fixture}" G3_TSDB_VERSION="${tsdb_version}" \
+  G3_REPLICA_COUNT="${G3_REPLICA_COUNT:-}" \
   python3 - "${rec}" <<'PY' || return 1
 import os, json, sys
 meta = json.load(open(os.environ["G3_META"]))
@@ -289,6 +290,8 @@ if leg_engine == "timescaledb":
     fam = [c for c in succ if (c["id"] or "").startswith("timescaledb_")]
     if not fam:
         print("TimescaleDB leg ran NO timescaledb_* collector — ordinary PostgreSQL cannot qualify as TimescaleDB", file=sys.stderr); sys.exit(1)
+import datetime
+exec_ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 rec = {
     "image_digest": os.environ["G3_DIGEST"],
     "engine": cfg_engine,
@@ -296,6 +299,9 @@ rec = {
     "server_version": os.environ["G3_SERVER_VERSION"].strip(),
     "fixture_image": os.environ["G3_FIXTURE"],
     "tsdb_extension_version": os.environ["G3_TSDB_VERSION"],
+    # #912 verifier contract: a freshness timestamp so stale/missing execution
+    # evidence is detectable, and the replica count for the replicated leg.
+    "execution_timestamp": exec_ts,
     "collectors": inv,
     "collectors_success": len(succ),
     "collectors_failed": len(failed),
@@ -308,6 +314,11 @@ rec = {
         "no_foreign_engine": no_foreign,
     },
 }
+_rc = os.environ.get("G3_REPLICA_COUNT", "").strip()
+if _rc:
+    rec["replica_count"] = int(_rc)
+    # replicated ClickHouse must surface the cluster/replica collectors.
+    rec["replication_collectors"] = [c["id"] for c in succ if (c["id"] or "").startswith("clickhouse_clusters_v1") or (c["id"] or "").startswith("clickhouse_replicas_v1")]
 json.dump(rec, open(sys.argv[1], "w"), indent=2)
 print("wrote", sys.argv[1], "server=" + rec["server_version"], "fixture=" + rec["fixture_image"])
 PY
@@ -451,7 +462,9 @@ database:
 YAML
   run_candidate_collect "${work}" "${net}" "${SS_RO_PASSWORD:-signals_ro_pw}" "clickhouse-replicated-${label}" || return 1
   verify_manifest "${work}/export" || return 1
-  write_evidence_record "${work}" "clickhouse" "clickhouse-replicated" "${server_version}" "${fixture}" "" "${rec}" || return 1
+  # The fixture asserted 2 replicas (system.clusters); record it so the verifier
+  # can require replica_count>=2 + the cluster/replica collectors (#912).
+  G3_REPLICA_COUNT=2 write_evidence_record "${work}" "clickhouse" "clickhouse-replicated" "${server_version}" "${fixture}" "" "${rec}" || return 1
 }
 
 fail=0
