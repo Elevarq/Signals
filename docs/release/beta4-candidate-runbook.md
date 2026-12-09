@@ -60,19 +60,30 @@ success; a failure exits non-zero and the flag stays unset (fail closed):
 - `provision-storage.sh` — **real NFS + SMB/CIFS servers**, shared group + POSIX
   **ACLs**, write/rename/remove as the Signals uid + **different-uid consumer
   read**, mode-0644 assertion → `G5_NFS_SMB_WIRED`.
-- `g3-produce-evidence.sh` — runs the **candidate image** against every required
-  engine/version and writes per-leg evidence JSON (actual `server_version`,
-  collector counts, snapshot validity) to `G3_EVIDENCE_DIR`; the reviewer's
-  vendored `g3_db_matrix.sh` (`G3_REVIEWER_ENTRYPOINT`) then renders the verdict
-  from that evidence. Required legs match the reviewer's list: PostgreSQL 14–19;
-  **TimescaleDB 2.x on PG 15/16/17**; MySQL 8.0/8.4/9.7/26.10; MariaDB
-  10.6/10.11/11.4/11.8/12.3/13.1; ClickHouse 24.8; SingleStore 9.1.
-  - **Replicated ClickHouse (#2):** the reviewer's required list carries
-    single-node `clickhouse:24.8`. The producer ALSO emits
-    `clickhouse-replicated-24.8.json`, and `ci.yml`'s `integration-clickhouse-replicated`
-    leg is preserved in `ci-gate` — so replicated is never lost. The reviewer ACCEPTED this: `clickhouse-replicated:24.8` is now a MANDATORY leg
-    in their `g3_db_matrix.sh` REQUIRED list (re-vendored verbatim); the producer
-    emits the matching evidence and ci.yml keeps the replicated leg in ci-gate.
+- `g3-produce-evidence.sh` (#904) — for every required leg it **stands up a real
+  server of that exact version, creates a least-privilege monitoring role, runs
+  the EXACT candidate image (`CANDIDATE_IMAGE_DIGEST`) as the collector against
+  it, performs one collect + one export**, queries the live `server_version`
+  directly, and writes per-leg evidence JSON (actual `server_version`, collector
+  counts parsed from the export's `collector_status.json`, `manifest.json`
+  validity, engine-identity) to `G3_EVIDENCE_DIR`. There is no scaffold and no
+  commented-out execution: a leg that cannot bring its server up, authenticate
+  the candidate, or produce a valid export writes **no** record and fails the run
+  (the reviewer's vendored `g3_db_matrix.sh`, `G3_REVIEWER_ENTRYPOINT`, then marks
+  it MISSING and rejects). Every mandatory leg is **fatal** (no `|| true`).
+  Required legs match the reviewer's list: PostgreSQL 14–19; **TimescaleDB 2.x on
+  PG 15/16/17** (collected over the PostgreSQL protocol, engine `postgresql`);
+  MySQL 8.0/8.4/9.7/26.10; MariaDB 10.6/10.11/11.4/11.8/12.3/13.1; ClickHouse
+  24.8; SingleStore 9.1.
+  - **Replicated ClickHouse (#904/#2):** `clickhouse-replicated:24.8` is a
+    MANDATORY, FATAL leg in the reviewer's `g3_db_matrix.sh` REQUIRED list. The
+    producer stands up the **real** replicated cluster (keeper + ch1 + ch2 with a
+    `ReplicatedMergeTree`, via `scripts/clickhouse-cluster-fixture.sh`), asserts
+    `system.clusters`=2 replicas + `system.replicas` carries the table, runs the
+    candidate against ch1, and emits `clickhouse-replicated-24.8.json`. A
+    single-node substitute is never accepted. `ci.yml`'s
+    `integration-clickhouse-replicated` leg remains in `ci-gate` for the
+    source-build side.
 
 **Known limitation (demonstrated):** kernel `nfsd` may not load on a
 GitHub-hosted runner. `provision-storage.sh` detects this and **fails closed

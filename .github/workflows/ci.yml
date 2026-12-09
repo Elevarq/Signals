@@ -211,10 +211,17 @@ jobs:
   # ci-gate.needs so it routes through the PostgreSQL-mandatory terminal gate.
   integration-timescaledb:
     runs-on: ubuntu-24.04
+    # #903: qualify TimescaleDB on PostgreSQL 15, 16 AND 17 (the acceptance-contract
+    # G3 matrix), not pg17 alone. fail-fast off so one leg's failure still reports
+    # the others; ci-gate requires the aggregated job result.
+    strategy:
+      fail-fast: false
+      matrix:
+        tsdb: ["2.27.2-pg15", "2.27.2-pg16", "2.27.2-pg17"]
     services:
       timescaledb:
-        # Repo-standard TimescaleDB Community tag (see examples/timescaledb-demo).
-        image: timescale/timescaledb:2.27.2-pg17
+        # Repo-standard TimescaleDB Community tags (see examples/timescaledb-demo).
+        image: timescale/timescaledb:${{ matrix.tsdb }}
         env:
           POSTGRES_PASSWORD: postgres
         ports:
