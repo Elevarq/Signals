@@ -215,13 +215,25 @@ jobs:
       - name: G3 evidence — run the candidate image across the full matrix
         env:
           G3_EVIDENCE_DIR: ${{ runner.temp }}/g3-evidence
+          # The producer signs each leg's binding.json with the trusted
+          # QUALIFICATION key (contract v2). This workflow is workflow_dispatch
+          # only, so an untrusted fork PR cannot run it or read this secret.
+          G3_QUAL_SIGNING_KEY: ${{ secrets.G3_QUAL_SIGNING_KEY }}
+          G3_QUALIFICATION_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+          SIGNALS_EXPECTED_SIGNING_PUBKEY: ${{ vars.SIGNALS_EXPECTED_SIGNING_PUBKEY }}
         run: |
           set -euo pipefail
           bash scripts/release-gates/ci-infra/g3-produce-evidence.sh
           echo "G3_EVIDENCE_DIR=${G3_EVIDENCE_DIR}" >> "$GITHUB_ENV"
       - name: G3/G4/G5/G6 gates against the staged digest (fail closed)
         env:
-          G3_REVIEWER_ENTRYPOINT: scripts/release-gates/reviewer/g3_db_matrix.sh
+          # G3 now renders the authoritative INDEPENDENT per-leg verdict
+          # (reviewer/g3-verify.py) inside g3-matrix.sh using the pinned public
+          # keys below — no reviewer live-matrix entrypoint. The qualification +
+          # signals public keys are repo variables (public, not secret); the
+          # private qualification key is a secret used only by the producer step.
+          SIGNALS_EXPECTED_SIGNING_PUBKEY: ${{ vars.SIGNALS_EXPECTED_SIGNING_PUBKEY }}
+          G3_QUAL_PUBKEY: ${{ vars.G3_QUAL_PUBKEY }}
           G4_REVIEWER_ENTRYPOINT: scripts/release-gates/reviewer/g4_reviewer_entrypoint.sh
           G5_REVIEWER_ENTRYPOINT: scripts/release-gates/reviewer/g5_reviewer_entrypoint.sh
           CANDIDATE_CHART_DIGEST: ${{ needs.build-stage.outputs.chart_version }}

@@ -758,6 +758,17 @@ jobs:
       - name: Run the independent verifier negative suite (15/15)
         run: bash scripts/release-gates/reviewer/g3_negative_test.sh
 
+  # #916: prove ACTUAL producer<->verifier compatibility — our g3-sign-binding.py
+  # v2 signed binding is accepted by the reviewer's g3-verify.py end to end (real
+  # Ed25519 keys, no live DBs), and a tampered / unsigned binding is rejected.
+  g3-producer-verifier-compat:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Prove the producer binding is accepted by the independent verifier
+        run: bash scripts/release-gates/ci-infra/g3-producer-verifier-compat.sh
+
   # #676: live MySQL source/replica replica-lag qualification — the seven approved
   # scenarios against the shipped mysql_replica_lag_v1 SQL (corrected semantics:
   # idle-synced reports ~0, not transaction age). Uses docker (source + replica).
@@ -774,7 +785,7 @@ jobs:
         run: bash scripts/release-gates/ci-infra/mysql-replica-lag-qual.sh
 
   ci-gate:
-    needs: [test, integration-pg, integration-timescaledb, integration-mysql, integration-mariadb, integration-clickhouse, integration-clickhouse-replicated, integration-singlestore, built-image-smoke, security-scan, g3-verifier-negatives, integration-mysql-replica-lag]
+    needs: [test, integration-pg, integration-timescaledb, integration-mysql, integration-mariadb, integration-clickhouse, integration-clickhouse-replicated, integration-singlestore, built-image-smoke, security-scan, g3-verifier-negatives, g3-producer-verifier-compat, integration-mysql-replica-lag]
     if: always()
     runs-on: ubuntu-24.04
     steps:
@@ -791,6 +802,7 @@ jobs:
           RESULT_SMOKE: ${{ needs.built-image-smoke.result }}
           RESULT_SECURITY: ${{ needs.security-scan.result }}
           RESULT_G3NEG: ${{ needs.g3-verifier-negatives.result }}
+          RESULT_G3COMPAT: ${{ needs.g3-producer-verifier-compat.result }}
           RESULT_MYSQLREPL: ${{ needs.integration-mysql-replica-lag.result }}
         run: |
           set -euo pipefail
@@ -808,6 +820,7 @@ jobs:
             "built-image-smoke:$RESULT_SMOKE" \
             "security-scan:$RESULT_SECURITY" \
             "g3-verifier-negatives:$RESULT_G3NEG" \
+            "g3-producer-verifier-compat:$RESULT_G3COMPAT" \
             "integration-mysql-replica-lag:$RESULT_MYSQLREPL"; do
             name="${pair%%:*}"
             res="${pair#*:}"

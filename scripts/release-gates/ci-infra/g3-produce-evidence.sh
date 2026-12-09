@@ -10,10 +10,13 @@
 #   G3_EVIDENCE_DIR/<engine>-<label>/  = the UNTOUCHED extracted export (manifest
 #     .json + manifest.json.sig + metadata.json + collector_status.json + every
 #     data file — signed files are never modified, so g3-verify.py recomputes the
-#     hashes + verifies the Ed25519 signature itself) PLUS binding.json, a sidecar
-#     carrying the qualification-injected fields that cannot live in the signed
-#     metadata.json (image_digest, live server_version, execution_timestamp,
-#     fixture_id, extensions{timescaledb}, replica_count). The .zip + daemon/
+#     hashes + verifies the Ed25519 signature itself) PLUS a SIGNED binding
+#     sidecar (evidence-contract v2): binding.json + binding.json.sig, written by
+#     g3-sign-binding.py and signed with the trusted QUALIFICATION key
+#     (G3_QUAL_SIGNING_KEY; fail-closed if absent). binding.json carries the
+#     execution facts that cannot live in the signed metadata.json (image_digest,
+#     execution_timestamp, qualification_run_id, fixture_id, replica_count) plus
+#     the snapshot-manifest hash tying it to THIS snapshot. The .zip + daemon/
 #     collect logs are preserved under G3_EVIDENCE_DIR/raw/<leg>/.
 #
 # MANDATORY operations are FATAL — role/grant/extension creation, candidate
@@ -271,75 +274,39 @@ place_leg_evidence() {
   for f in manifest.json manifest.json.sig metadata.json collector_status.json; do
     [ -f "${legdir}/${f}" ] || { echo "G3 producer: leg evidence missing ${f}" >&2; return 1; }
   done
+  # Producer-side fail-closed pre-checks (the authoritative verdict is
+  # g3-verify.py): no failed collector, at least one success, a snapshot_count
+  # present, and — for a TimescaleDB leg — at least one timescaledb_* collector
+  # actually succeeded (ordinary PostgreSQL cannot qualify as TimescaleDB).
   G3_META="${legdir}/metadata.json" G3_CS="${legdir}/collector_status.json" \
-  G3_CFG_ENGINE="${cfg_engine}" G3_LEG_ENGINE="${leg_engine}" \
-  G3_SERVER_VERSION="${server_version}" G3_DIGEST="${CANDIDATE_IMAGE_DIGEST}" \
-  G3_FIXTURE_IMAGE="${fixture_image}" G3_FIXTURE_ID="${fixture_id}" \
-  G3_TSDB_VERSION="${tsdb_version}" G3_REPLICA_COUNT="${replica_count}" \
-  python3 - "${legdir}/binding.json" <<'PY' || return 1
-import os, json, sys, datetime, hashlib
+  G3_LEG_ENGINE="${leg_engine}" python3 - <<'PY' || return 1
+import os, json, sys
 meta = json.load(open(os.environ["G3_META"]))
 cs = json.load(open(os.environ["G3_CS"]))
-legdir = os.path.dirname(os.environ["G3_META"])
-# Securely bind binding.json to THIS signed snapshot: record the SHA-256 of the
-# Ed25519-signed manifest.json + its detached signature. The verifier recomputes
-# these against the leg's files, so an unsigned binding.json cannot be swapped
-# onto a different snapshot (it would have to match that snapshot's signed
-# manifest+sig hashes) and cannot independently establish artifact identity —
-# the signed manifest remains the root of trust; binding.json only carries the
-# qualification-time facts, each cross-checked (image_digest vs the out-of-band
-# candidate --digest; engine/version/fixture vs the authoritative expectation).
-def _sha256(p):
-    try:
-        return hashlib.sha256(open(p, "rb").read()).hexdigest()
-    except OSError:
-        return ""
-manifest_sha256 = _sha256(os.path.join(legdir, "manifest.json"))
-sig_sha256 = _sha256(os.path.join(legdir, "manifest.json.sig"))
-if not manifest_sha256 or not sig_sha256:
-    print("cannot bind binding.json: signed manifest.json/.sig missing from leg dir", file=sys.stderr); sys.exit(1)
 rows = cs if isinstance(cs, list) else cs.get("collectors", [])
-cfg_engine = os.environ["G3_CFG_ENGINE"]
-leg_engine = os.environ["G3_LEG_ENGINE"]
-status = [(r.get("collector") or r.get("id") or r.get("query_id"), r.get("status"), r.get("reason", "")) for r in rows]
-failed = [i for i, s, _ in status if s == "failed"]
-succ = [i for i, s, _ in status if s == "success"]
-# Producer-side fail-closed pre-checks (the authoritative verdict is g3-verify.py).
+status = [(r.get("collector") or r.get("id") or r.get("query_id"), r.get("status")) for r in rows]
+failed = [i for i, s in status if s == "failed"]
+succ = [i for i, s in status if s == "success"]
 if failed:
     print("collectors failed: %s" % failed, file=sys.stderr); sys.exit(1)
 if not succ:
     print("no successful collector — empty collection refused", file=sys.stderr); sys.exit(1)
-sc = meta.get("snapshot_count")
-if sc is None:
+if meta.get("snapshot_count") is None:
     print("metadata.json carries no snapshot_count — refusing to default", file=sys.stderr); sys.exit(1)
-if leg_engine == "timescaledb" and not [i for i in succ if (i or "").startswith("timescaledb_")]:
+if os.environ["G3_LEG_ENGINE"] == "timescaledb" and not [i for i in succ if (i or "").startswith("timescaledb_")]:
     print("TimescaleDB leg ran NO timescaledb_* collector — ordinary PostgreSQL cannot qualify as TimescaleDB", file=sys.stderr); sys.exit(1)
-exec_ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-binding = {
-    "contract_version": 1,
-    "image_digest": os.environ["G3_DIGEST"],
-    "engine": cfg_engine,
-    "server_version": os.environ["G3_SERVER_VERSION"].strip(),
-    "execution_timestamp": exec_ts,
-    "snapshot_count": sc,
-    "fixture_image": os.environ["G3_FIXTURE_IMAGE"],
-    # Cryptographic tie to the signed snapshot (verifier recomputes these over
-    # the leg's files) — binding.json cannot be swapped onto another snapshot.
-    "snapshot_manifest_sha256": manifest_sha256,
-    "snapshot_signature_sha256": sig_sha256,
-}
-tv = os.environ.get("G3_TSDB_VERSION", "").strip()
-if tv:
-    binding["extensions"] = {"timescaledb": tv}
-fid = os.environ.get("G3_FIXTURE_ID", "").strip()
-if fid:
-    binding["fixture_id"] = fid
-rc = os.environ.get("G3_REPLICA_COUNT", "").strip()
-if rc:
-    binding["replica_count"] = int(rc)
-json.dump(binding, open(sys.argv[1], "w"), indent=2)
-print("placed leg evidence:", os.path.dirname(sys.argv[1]), "server=" + binding["server_version"])
 PY
+
+  # Emit the evidence-contract v2 SIGNED binding sidecar. The signed snapshot is
+  # left untouched; the binding carries the execution facts and is signed with
+  # the trusted QUALIFICATION key (fail-closed if the key / run id is absent).
+  G3_DIGEST="${CANDIDATE_IMAGE_DIGEST}" \
+  G3_QUALIFICATION_RUN_ID="${G3_QUALIFICATION_RUN_ID:-}" \
+  G3_CFG_ENGINE="${cfg_engine}" G3_SERVER_VERSION="${server_version}" \
+  G3_FIXTURE_IMAGE="${fixture_image}" G3_FIXTURE_ID="${fixture_id}" \
+  G3_TSDB_VERSION="${tsdb_version}" G3_REPLICA_COUNT="${replica_count}" \
+  python3 "${here}/g3-sign-binding.py" "${legdir}" || return 1
+  echo "placed leg evidence: ${legdir} server=${server_version}"
 }
 
 produce_leg() {
