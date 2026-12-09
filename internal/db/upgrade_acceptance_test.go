@@ -208,7 +208,7 @@ func assertPreservedAndMigrated(t *testing.T, name string, store *DB, st seededS
 	if err != nil {
 		t.Fatalf("[%s] reopen after restart: %v", name, err)
 	}
-	defer reopened.Close()
+	defer func() { _ = reopened.Close() }()
 	if err := reopened.Migrate(); err != nil {
 		t.Fatalf("[%s] Migrate after restart must be clean: %v", name, err)
 	}
@@ -243,7 +243,7 @@ func TestUpgradeAcceptance_CleanBeta4(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 	if err := store.Migrate(); err != nil {
 		t.Fatalf("clean beta.4 Migrate failed: %v", err)
 	}

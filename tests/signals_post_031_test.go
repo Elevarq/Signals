@@ -328,6 +328,35 @@ func TestValidateProdTLSRejectsWeakSSLMode(t *testing.T) {
 	}
 }
 
+// TestValidateProdTLSRejectsRequireAcrossEngines pins the residual-risk bound
+// for security exception SEC-EX-001 (docs/release/security-exceptions.md): the
+// ClickHouse `require` TLS mode is encrypt-without-identity-verification by
+// design (CCH-R002/R003), but the prod TLS floor is ENGINE-AGNOSTIC — a
+// ClickHouse (or any non-PostgreSQL) target with sslmode=require is rejected in
+// prod exactly like a PostgreSQL target, so `require` is never reachable in a
+// production deployment regardless of engine. This proves the exception is
+// bounded to dev/lab behind the explicit SIGNALS_ALLOW_INSECURE_PG_TLS override.
+func TestValidateProdTLSRejectsRequireAcrossEngines(t *testing.T) {
+	for _, engine := range []string{
+		config.EngineClickHouse, config.EngineMySQL, config.EngineMariaDB,
+		config.EngineSingleStore, config.EnginePostgreSQL,
+	} {
+		t.Run(engine, func(t *testing.T) {
+			cfg := config.DefaultConfig()
+			cfg.Env = "prod"
+			cfg.Targets = []config.TargetConfig{{
+				Name: "t", Host: "db", Port: 9440, DBName: "app", User: "u",
+				Engine: engine, SSLMode: "require", Enabled: true,
+			}}
+			// Even with the non-prod insecure override requested, prod must refuse.
+			cfg.AllowInsecurePgTLS = true
+			if err := config.ValidateProdTLS(cfg); err == nil {
+				t.Errorf("prod accepted sslmode=require for engine=%s — require must be rejected for every engine in prod", engine)
+			}
+		})
+	}
+}
+
 // TestRetentionDaysZeroMatchesDocumentedBehavior verifies the
 // retention_days <= 0 warning text matches the actual cleanup
 // behaviour: cleanup() returns immediately, snapshots are kept

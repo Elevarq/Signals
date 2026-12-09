@@ -104,8 +104,17 @@ targets:
     dbname: <string>         # Required. Database name.
     user: <string>           # Required. PostgreSQL username.
     enabled: <boolean>       # Optional. Default: true.
-    sslmode: <string>        # Optional. PostgreSQL sslmode value.
-    sslrootcert_file: <path> # Optional. Path to CA certificate.
+    sslmode: <string>        # Optional. PostgreSQL-style sslmode, applied to
+                             #   every engine (PostgreSQL, MySQL/MariaDB/
+                             #   SingleStore, ClickHouse). SECURITY: `require`
+                             #   ENCRYPTS but does NOT verify server identity
+                             #   (MITM-susceptible) — for production use
+                             #   `verify-full` (or `verify-ca`) with
+                             #   sslrootcert_file. `prod` rejects require/weak
+                             #   modes for all engines (see §TLS semantics in
+                             #   docs/release/auth-secret-integration-inventory.md).
+    sslrootcert_file: <path> # Optional. Path to CA certificate. Required for
+                             #   verify-ca / verify-full.
 
     # Credential provider (credential-providers.md #93). Optional.
     # Default (empty) = password. Token methods (aws_rds_iam,

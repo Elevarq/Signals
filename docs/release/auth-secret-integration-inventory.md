@@ -79,6 +79,44 @@ unavailability + recovery, per-target failure isolation, secret redaction,
 restart/upgrade behaviour, and air-gap compatibility — reusing the existing
 credential-provider acceptance suite where it already covers the behaviour.
 
+## 4a. TLS transport (`sslmode`) semantics across engines
+
+TLS **transport** is configured per target with `sslmode` + `sslrootcert_file`
+(PostgreSQL-style), independent of the `auth_method` (identity) axis above. The
+sslmode vocabulary and effective verification differ by engine driver:
+
+| sslmode | PostgreSQL (pgx / libpq) | MySQL / MariaDB / SingleStore (mysql-wire) | ClickHouse (native) |
+|---|---|---|---|
+| `disable` / empty | plaintext (libpq default is `prefer`) | plaintext | plaintext (nil `*tls.Config`) |
+| `allow` / `prefer` | opportunistic, no verification | n/a (mapped to skip-verify) | n/a (unknown → hard error) |
+| `require` | encrypt, **no** server-identity verification | encrypt, **no** verification (driver `skip-verify`) | encrypt, **no** verification (`InsecureSkipVerify`; see **SEC-EX-001**) |
+| `verify-ca` | chain verified, hostname not checked | chain verified via `dbtls` `VerifyPeerCertificate`, hostname skipped | chain verified via `dbtls`, hostname skipped (CCH-R002) |
+| `verify-full` | chain + hostname verified | chain + hostname verified (`dbtls`) | chain + hostname verified (CCH-R001) |
+| unknown value | libpq error | hard error | hard error (CCH-R003) |
+
+Cross-engine invariants:
+
+- **`require` encrypts but does not authenticate the server** — it is
+  MITM-susceptible on every engine, by design (PostgreSQL parity). For
+  production use **`verify-full`** (or `verify-ca`) with a CA bundle in
+  `sslrootcert_file`.
+- **Production TLS floor is engine-agnostic.** `config.ValidateProdTLS` rejects
+  `disable`/`allow`/`prefer`/`require` for **every** enabled target in `prod`
+  and does not permit `SIGNALS_ALLOW_INSECURE_PG_TLS`; only `verify-ca` /
+  `verify-full` (with a CA) are accepted. Weaker modes are reachable only in
+  `dev`/`lab` behind the explicit `SIGNALS_ALLOW_INSECURE_PG_TLS=true` override.
+- **No silent downgrade** (INV-CCH-01 / SCH / PG path): a TLS-required mode
+  never falls back to plaintext or to an unverified connection; a verify mode
+  with unusable CA material fails closed.
+- The ClickHouse `require` branch is recorded as the narrowly-scoped,
+  owner-accepted security exception **SEC-EX-001** in
+  `docs/release/security-exceptions.md` (CodeQL `go/disabled-certificate-check`,
+  dismissed by-design, rule still enabled repo-wide).
+
+Mutual-TLS *client* identity (`auth_method: mtls`, with `sslcert`/`sslkey`) is a
+separate, identity-axis integration (§1) and composes with the `verify-*`
+transport modes above.
+
 ## 5. Deploy-path artifact audit (#4) — advertised vs historical
 
 - **Canonical, beta.4-correct:** `examples/docker-compose*.yml` + `deploy/helm/signals` (`2.0.0-beta.4`).
