@@ -15,20 +15,29 @@ assigns `docs/release/acceptance-contract.md`, `scripts/release-gates/**`, and
 `.github/workflows/beta4-acceptance.yml` to the release-engineering owner — but
 **CODEOWNERS alone is NOT enforcement**.
 
-**VERIFIED GAP (owner action required).** As of this writing the `main` branch
-protection on `Elevarq/Signals` has `require_code_owner_reviews: false` and
-`required_approving_review_count: 0` — so a change to this contract or its gates
-can currently merge with **no** code-owner approval, and the required status
-checks list only `integration-pg (14..18)` (not the multi-engine legs, not the
-`beta4-acceptance` gates). Until the owner closes this, the independent
-protection is aspirational. Required remediation (owner/admin):
+**APPLIED (#900).** `main` branch protection on `Elevarq/Signals` now enforces
+`require_code_owner_reviews: true`, `required_approving_review_count: 1`,
+`dismiss_stale_reviews: true`, and `require_last_push_approval: true`. The
+last-push-approval requirement is load-bearing for the shared-identity caveat:
+both Claude sessions commit/push as `frank@scantr.com` (the owner), so neither
+can be the approver — the approval MUST come from the independent reviewer's
+distinct GitHub identity. Two Claude sessions can NEVER constitute two
+independent approvals. `enforce_admins` remains `true` (the owner is bound in
+normal operation).
 
-```
-gh api -X PUT repos/Elevarq/Signals/branches/main/protection/required_pull_request_reviews \
-  -F require_code_owner_reviews=true -F required_approving_review_count=1
-# and add to required_status_checks.contexts: the multi-engine integration legs
-# and the Beta4-acceptance gate jobs (G1..G6, gate-summary).
-```
+- **Owner access + emergency recovery (break-glass):** the owner retains admin
+  (repository settings). Emergency recovery is an *explicit, auditable* admin
+  action — temporarily relax `enforce_admins`/the review requirement, make the
+  fix, restore protection — never a silent standing bypass. This is the only
+  sanctioned bypass; Claude must not disable protection to complete recovery.
+- **Still pending (tied to advancing `main`):** the required status-check
+  contexts list only `integration-pg (14..18)` + `test`/`security-scan`/
+  `built-image-smoke`/`CodeQL`. Once `main` carries the multi-engine line, its
+  `ci.yml` must run the multi-engine integration legs (PG+MySQL+MariaDB+
+  ClickHouse+SingleStore+TimescaleDB+upgrade) and those contexts must be added
+  to `required_status_checks` so a source-level regression cannot merge. This is
+  applied together with the main-advance (the checks must exist on `main`
+  before they can be required).
 
 The acceptance workflow also checks out the contract + gate scripts from the
 repository ref, not a candidate fork's working tree, so a PR cannot both change

@@ -89,10 +89,11 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - name: G4 clean-room install (fails closed until reviewer-wired)
+      - name: G4 clean-room install (reviewer suite, vendored in-repo)
         env:
           CANDIDATE_IMAGE_DIGEST: ${{ inputs.image_digest }}
           CANDIDATE_CHART_DIGEST: ${{ inputs.chart_digest }}
+          G4_REVIEWER_ENTRYPOINT: scripts/release-gates/reviewer/g4_reviewer_entrypoint.sh
         run: bash scripts/release-gates/g4-install.sh
 
   g5-storage:
@@ -100,9 +101,10 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - name: G5 storage/permission matrix (fails closed until reviewer-wired)
+      - name: G5 storage/permission matrix (reviewer suite, vendored in-repo)
         env:
           CANDIDATE_IMAGE_DIGEST: ${{ inputs.image_digest }}
+          G5_REVIEWER_ENTRYPOINT: scripts/release-gates/reviewer/g5_reviewer_entrypoint.sh
         run: bash scripts/release-gates/g5-storage.sh
 
   g6-upgrade:
@@ -141,17 +143,24 @@ jobs:
       G5: ${{ needs.g5-storage.result }}
       G6: ${{ needs.g6-upgrade.result }}
       IMAGE_DIGEST: ${{ inputs.image_digest }}
+      CHART_DIGEST: ${{ inputs.chart_digest }}
     steps:
-      - name: Enforce all gates passed
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Enforce digest binding (#899) AND all gates passed
         run: |
+          set -euo pipefail
+          # #899: acceptance is NOT a success merely because job conclusions are
+          # green — it must bind to a pinned, well-formed artifact digest. An
+          # empty/malformed/tag digest is an immediate rejection here, even if
+          # every gate job reported success (defence in depth over the per-gate
+          # fail-closed checks).
+          bash scripts/release-gates/validate-digest.sh "$IMAGE_DIGEST" image
+          bash scripts/release-gates/validate-digest.sh "$CHART_DIGEST" chart
           echo "G1=$G1 G2=$G2 G3=$G3 G4=$G4 G5=$G5 G6=$G6"
-          if [ -z "$IMAGE_DIGEST" ]; then
-            echo "DRY-RUN (no candidate digest): this run CANNOT accept a release."
-          fi
           for r in "$G1" "$G2" "$G3" "$G4" "$G5" "$G6"; do
             if [ "$r" != "success" ]; then
               echo "REJECT — a mandatory acceptance gate did not pass." >&2
               exit 1
             fi
           done
-          echo "All gates passed."
+          echo "ACCEPTED — all gates passed AND bound to image=${IMAGE_DIGEST} chart=${CHART_DIGEST}."

@@ -18,7 +18,7 @@ services:
       SIGNALS_METRICS_PATH: "/metrics"
 
   signals2:
-    image: examples-signals:latest      # reuse the image the base signals builds
+    image: ghcr.io/elevarq/signals:2.0.0-beta.4   # pinned release image (never :latest, #901)
     environment:
       PG_PASSWORD: monitor_pass
       PG_PASSWORD_ANALYTICS: monitor_pass

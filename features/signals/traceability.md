@@ -1222,3 +1222,8 @@ is #865 (SE-R017), a dependency.
 | OGF-R006 | integer-looking value is always the id; non-positive id is a usage error | TestResolveTargetID_NumericUsedVerbatim, TestResolveTargetID_ZeroIsUsageError | COVERED | BEHAVIORAL | Exact, case-sensitive name match. |
 | INV-OGF-02 | No onboarding command advises/requires a superuser (only pg_monitor + optional GRANTs) | TestPrintGrant_PostgresLeastPrivNoSuperuser | COVERED | BEHAVIORAL | Safety-model aligned. |
 | OGF-DOC-01 | Onboarding fast path (add-target/print-grant/target-id by name) documented | — | COVERED | DOC | docs/adoption-guide.md. |
+| RAG-R001 | Release candidate must descend from recovery baseline db45491; off-lineage rejected (#899/#900) | TestReleaseGate_LineageAcceptsDescendant, TestReleaseGate_LineageRejectsPreBaseline | COVERED | BEHAVIORAL | scripts/release-gates/check-lineage.sh. |
+| RAG-R002 | Qualification binds to a pinned <ref>@sha256:<64hex> digest; empty/tag/malformed rejected (#899) | TestReleaseGate_DigestAcceptsPinned, TestReleaseGate_DigestRejectsInvalid | COVERED | BEHAVIORAL | scripts/release-gates/validate-digest.sh. |
+| RAG-R003 | Every mandatory gate fails closed independently — absent runner/digest/env never a pass (#898) | TestReleaseGate_InstallStorageFailClosed | COVERED | BEHAVIORAL | g3-matrix/g4-install/g5-storage + G1 provenance + G6 PVC. |
+| RAG-R004 | Acceptance summary rechecks digest binding, not merely green job conclusions (#899) | TestReleaseGate_DigestRejectsInvalid | COVERED | BEHAVIORAL | beta4-acceptance.yml gate-summary calls validate-digest.sh. |
+| INV-RAG-01 | No gate exits 0 without executing assertions against the exact candidate artifact | TestReleaseGate_InstallStorageFailClosed | COVERED | BEHAVIORAL | Hollow-gate prohibition (#898). |
