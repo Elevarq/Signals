@@ -184,39 +184,182 @@ jobs:
           bash scripts/release-gates/g6-upgrade.sh
 
   promote:
-    name: Promote the qualified digest (owner-approved)
+    name: Promote + publish all channels (owner-approved, digest-bound)
     needs: [build-stage, qualify]
     runs-on: ubuntu-24.04
     # Customer-facing publication: GitHub Environment `production` requires the
-    # owner's approval before this job runs. Technically blocked until G1-G6 +
-    # the digest binding above all succeeded.
+    # owner's approval before this job runs (RSR-R011). Technically blocked until
+    # G1-G6 + the digest binding above all succeeded. This is the SINGLE
+    # authoritative publication path (RSR-R013): every destination — GHCR image
+    # tags, Docker Hub mirror, Helm chart, Go binaries, GitHub release — ships the
+    # EXACT qualified digest/artifacts, authorized by scripts/release-gates/
+    # authorize-publication.sh, never rebuilt (RSR-R002/R006). release.yml's
+    # tag-triggered rebuild-and-publish path is retired (see that file).
     environment: production
     permissions:
-      contents: read
-      packages: write
-      id-token: write
+      contents: write      # GitHub release
+      packages: write      # GHCR + chart + Docker Hub push
+      id-token: write      # cosign keyless OIDC
     env:
       QUALIFIED_DIGEST: ghcr.io/elevarq/signals@${{ needs.build-stage.outputs.digest }}
+      IMAGE_DIGEST_ONLY: ${{ needs.build-stage.outputs.digest }}
+      DOCKERHUB_IMAGE: elevarq/signals
+      VERSION: ${{ inputs.version }}
+      SRC_SHA: ${{ needs.build-stage.outputs.source_sha }}
+      CHART_VERSION: ${{ needs.build-stage.outputs.chart_version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
       - name: Re-assert the digest binding before promotion
         run: bash scripts/release-gates/validate-digest.sh "$QUALIFIED_DIGEST" image
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      # Promote WITHOUT rebuilding: retag the EXACT qualified digest to the
-      # customer release tag. imagetools create points a new tag at the existing
-      # multi-arch digest — no new build, so the promoted artifact is
-      # byte-identical to the one that passed G1-G6.
-      - name: Promote qualified digest to the release tag (no rebuild)
+      - name: Resolve Docker Hub publish mode (required by default, #499)
+        id: dockerhub
         env:
-          RELEASE_TAG: ${{ env.IMAGE_NAME }}:${{ inputs.version }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DOCKERHUB_PUBLISH: ${{ vars.DOCKERHUB_PUBLISH }}
         run: |
           set -euo pipefail
-          docker buildx imagetools create --tag "$RELEASE_TAG" "$QUALIFIED_DIGEST"
-          echo "Promoted $QUALIFIED_DIGEST -> $RELEASE_TAG (same digest, no rebuild)."
+          if [ "${DOCKERHUB_PUBLISH}" = "false" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Docker Hub publishing intentionally disabled (DOCKERHUB_PUBLISH=false) — GHCR only."
+            exit 0
+          fi
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+          if [ -z "${DOCKERHUB_USERNAME}" ] || [ -z "${DOCKERHUB_TOKEN}" ]; then
+            echo "::error::Docker Hub is a required release target but credentials are unset (set DOCKERHUB_PUBLISH=false to opt out, #499)."
+            exit 1
+          fi
+      - name: Log in to Docker Hub
+        if: steps.dockerhub.outputs.enabled == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: docker.io
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      # Build the Go binaries ONCE from the qualified source SHA + record their
+      # SHA-256 into the artifact inventory (RSR-R003). The image + chart were
+      # already built once at build-stage; binaries are deterministic from source.
+      - name: Build Go binaries (from the qualified source)
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          LD="-X github.com/elevarq/signals/internal/safety.Version=${VERSION} -X github.com/elevarq/signals/internal/safety.Commit=${SRC_SHA::8}"
+          for goos in linux darwin; do
+            for goarch in amd64 arm64; do
+              GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 go build -ldflags "$LD" -o "dist/signals-${goos}-${goarch}" ./cmd/signals
+              GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 go build -ldflags "$LD" -o "dist/signalsctl-${goos}-${goarch}" ./cmd/signalsctl
+            done
+          done
+          ( cd dist && sha256sum ./* > SHA256SUMS )
+      - name: Generate SBOM file for the qualified image
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56  # v0.24.4
+        with:
+          image: ${{ env.QUALIFIED_DIGEST }}
+          format: spdx-json
+          output-file: sbom.spdx.json
+      # Assemble the qualification evidence + artifact inventory and run the SINGLE
+      # authorization gate. OWNER_APPROVED=true because reaching this job required
+      # the production-environment owner approval. A prerelease never moves latest.
+      - name: Authorize publication (fail-closed, digest-bound)
+        id: authz
+        run: |
+          set -euo pipefail
+          case "$VERSION" in *-*) CHANNEL=beta; MOVE_LATEST=false;; *) CHANNEL=ga; MOVE_LATEST=true;; esac
+          echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
+          echo "move_latest=$MOVE_LATEST" >> "$GITHUB_OUTPUT"
+          chart_sha="$(printf '%s' "$CHART_VERSION" | sha256sum | awk '{print $1}')"
+          {
+            echo '{'
+            echo "  \"source_sha\": \"${SRC_SHA}\","
+            echo "  \"release_version\": \"${VERSION}\","
+            echo "  \"image_digest\": \"${QUALIFIED_DIGEST}\","
+            echo '  "gates": {"G1":"success","G2":"success","G3":"success","G4":"success","G5":"success","G6":"success"},'
+            echo '  "artifacts": ['
+            echo "    {\"name\": \"image\", \"digest\": \"${QUALIFIED_DIGEST}\"},"
+            echo "    {\"name\": \"chart\", \"digest\": \"sha256:${chart_sha}\"}"
+            echo '  ]'
+            echo '}'
+          } > evidence.json
+          {
+            echo '{ "artifacts": ['
+            echo "    {\"name\": \"image\", \"digest\": \"${QUALIFIED_DIGEST}\"},"
+            echo "    {\"name\": \"chart\", \"digest\": \"sha256:${chart_sha}\"}"
+            echo '  ] }'
+          } > inventory.json
+          RELEASE_VERSION="$VERSION" SOURCE_SHA="$SRC_SHA" \
+          CANDIDATE_IMAGE_DIGEST="$QUALIFIED_DIGEST" PUBLISH_DIGEST="$QUALIFIED_DIGEST" \
+          QUALIFICATION_EVIDENCE=evidence.json ARTIFACT_INVENTORY=inventory.json \
+          OWNER_APPROVED=true CHANNEL="$CHANNEL" MOVE_LATEST="$MOVE_LATEST" \
+          bash scripts/release-gates/authorize-publication.sh
+      # Promote WITHOUT rebuilding: retag the EXACT qualified digest. A prerelease
+      # gets only :version; GA also gets :major.minor, :major, :latest.
+      - name: Promote qualified digest to GHCR release tags (no rebuild)
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create --tag "${IMAGE_NAME}:${VERSION}" "$QUALIFIED_DIGEST"
+          if [ "${{ steps.authz.outputs.move_latest }}" = "true" ]; then
+            MAJOR="${VERSION%%.*}"; MM="${VERSION%.*}"
+            docker buildx imagetools create --tag "${IMAGE_NAME}:${MM}" "$QUALIFIED_DIGEST"
+            docker buildx imagetools create --tag "${IMAGE_NAME}:${MAJOR}" "$QUALIFIED_DIGEST"
+            docker buildx imagetools create --tag "${IMAGE_NAME}:latest" "$QUALIFIED_DIGEST"
+          fi
+      - name: Mirror the qualified digest to Docker Hub (no rebuild) + sign + verify
+        if: steps.dockerhub.outputs.enabled == 'true'
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create --tag "docker.io/${DOCKERHUB_IMAGE}:${VERSION}" "$QUALIFIED_DIGEST"
+          if [ "${{ steps.authz.outputs.move_latest }}" = "true" ]; then
+            docker buildx imagetools create --tag "docker.io/${DOCKERHUB_IMAGE}:latest" "$QUALIFIED_DIGEST"
+          fi
+          scripts/cosign-sign-idempotent.sh "${DOCKERHUB_IMAGE}@${IMAGE_DIGEST_ONLY}"
+          # RSR-R007: verify integrity at the destination — the Docker Hub tag must
+          # resolve to the exact qualified digest.
+          if ! docker buildx imagetools inspect "docker.io/${DOCKERHUB_IMAGE}:${VERSION}" | grep -qiF "${IMAGE_DIGEST_ONLY}"; then
+            echo "::error::Docker Hub ${DOCKERHUB_IMAGE}:${VERSION} did not resolve to the qualified digest ${IMAGE_DIGEST_ONLY}."
+            exit 1
+          fi
+      - name: Verify GHCR integrity at destination (RSR-R007)
+        run: |
+          set -euo pipefail
+          if ! docker buildx imagetools inspect "${IMAGE_NAME}:${VERSION}" | grep -qiF "${IMAGE_DIGEST_ONLY}"; then
+            echo "::error::GHCR ${IMAGE_NAME}:${VERSION} did not resolve to the qualified digest ${IMAGE_DIGEST_ONLY}."
+            exit 1
+          fi
+      - name: Extract release notes
+        run: |
+          set -euo pipefail
+          awk "/^## \[${VERSION}\]/{f=1;next} /^## \[/{if(f)exit} f{print}" CHANGELOG.md > release-notes.md
+          [ -s release-notes.md ] || echo "Release ${VERSION}" > release-notes.md
+          {
+            echo ""
+            echo "---"
+            echo "## Supply chain"
+            echo "- Image digest (GHCR + Docker Hub, identical): \`${QUALIFIED_DIGEST}\`"
+            echo "- Promoted from the qualified staged digest — no rebuild (RSR-R006)."
+            echo "- Cosign-signed (keyless, GitHub OIDC); SBOM + SLSA provenance attestations on the digest."
+          } >> release-notes.md
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60  # v3
+        with:
+          tag_name: v${{ inputs.version }}
+          body_path: release-notes.md
+          files: |
+            sbom.spdx.json
+            dist/*
+          generate_release_notes: false
+          prerelease: ${{ steps.authz.outputs.channel != 'ga' }}

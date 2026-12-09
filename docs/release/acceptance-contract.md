@@ -271,11 +271,19 @@ publication — plus a prerelease-cannot-move-latest guard and an
 incomplete-inventory guard. A positive control proves a fully-qualified,
 owner-approved, digest-matched request authorizes.
 
-**Rollout:** RSR-R001..R012 are enforced by the authorization gate + its tests
-now. RSR-R013 (retiring `release.yml`'s `push: tags` rebuild-publish and routing
-chart/binaries/GitHub-release/Docker-Hub through the staged `promote` keyed to
-the qualified digest) is the workflow-wiring step, landed after incremental
-independent review so GA distribution is migrated, not dropped.
+**Implementation status:** RSR-R001..R012 are enforced by the authorization gate
++ its executed negative tests. **RSR-R013 is now wired:** `release-staged.yml`'s
+owner-gated `promote` job is the single publication path — it runs
+`authorize-publication.sh`, then promotes the qualified digest (no rebuild) to
+GHCR release tags (prerelease → `:version` only; GA also `:major.minor`,
+`:major`, `:latest`), mirrors the same digest to Docker Hub (signed + integrity-
+verified at the destination), builds the Go binaries once from the qualified
+source, and creates the GitHub release with the SBOM + checksums. `release.yml`'s
+`push: tags` rebuild-and-publish path is retired (manual-dispatch only, with a
+fail-closed `retired-path` guard on every publication job), so no tag, dispatch,
+or rerun can publish an artifact that was not qualified at its exact digest. GA
+distribution is migrated, not dropped. End-to-end validation is the owner-gated
+staged run; no customer artifact publishes without the `production` approval.
 
 ## Analyzer compatibility — publication gate
 

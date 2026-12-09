@@ -1,8 +1,15 @@
 name: Release
 
 on:
-  push:
-    tags: ['v*']
+  # RSR-R013 (#899): the tag-triggered rebuild-and-publish path is RETIRED. The
+  # single authoritative, digest-bound release path is release-staged.yml
+  # (build once -> qualify the exact digest -> owner-approved promote of every
+  # channel). A `v*` tag no longer triggers a rebuild-and-publish here; this
+  # workflow is manual-dispatch only and its publication jobs are hard-gated
+  # closed by the `retired-path` guard below, so no entry point (tag, dispatch,
+  # or rerun) can publish a customer artifact that was not qualified at its
+  # exact digest.
+  workflow_dispatch: {}
 
 # Top-level permissions are read-only. Each job that needs a write
 # privilege declares the minimum scope it needs (publish → packages +
@@ -27,6 +34,20 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
+  # ── RSR-R013: publication from this workflow is retired (fail closed). ──
+  # Every publication job below depends on this guard, so no manual dispatch or
+  # rerun can publish. Customer artifacts ship ONLY via release-staged.yml's
+  # owner-approved, digest-bound promote.
+  retired-path:
+    name: Publication retired — use release-staged.yml
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Fail closed
+        run: |
+          echo "::error::release.yml no longer publishes customer artifacts (#899 RSR-R013)."
+          echo "Use release-staged.yml: build once -> qualify the exact digest -> owner-approved promote of all channels."
+          exit 1
+
   # ── Gate A: Correctness ───────────────────────────────────────────────
   validate:
     name: Validate Release
@@ -267,7 +288,7 @@ jobs:
   # ── Gate D + E: Build, Sign & Publish ─────────────────────────────────
   publish:
     name: Publish to GHCR
-    needs: [validate, require-qualification, require-acceptance, test, lint, security-scan, built-image-smoke]
+    needs: [retired-path, validate, require-qualification, require-acceptance, test, lint, security-scan, built-image-smoke]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -573,7 +594,7 @@ jobs:
   # ── Go binary artifacts ───────────────────────────────────────────────
   build-binaries:
     name: Build Go Binaries
-    needs: [validate, test, security-scan]
+    needs: [retired-path, validate, test, security-scan]
     runs-on: ubuntu-24.04
     strategy:
       matrix:
