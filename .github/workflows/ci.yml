@@ -28,6 +28,12 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          # Full history: the release-gate lineage tests (release_gates_test.go ->
+          # check-lineage.sh) assert ancestry against db45491 / 0ab1d4a, which a
+          # shallow (depth-1) clone does not contain. No gate is weakened; the
+          # gate needs the history to run.
+          fetch-depth: 0
 
       - name: Setup Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0

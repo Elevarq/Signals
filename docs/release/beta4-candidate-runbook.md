@@ -70,10 +70,9 @@ success; a failure exits non-zero and the flag stays unset (fail closed):
   - **Replicated ClickHouse (#2):** the reviewer's required list carries
     single-node `clickhouse:24.8`. The producer ALSO emits
     `clickhouse-replicated-24.8.json`, and `ci.yml`'s `integration-clickhouse-replicated`
-    leg is preserved in `ci-gate` — so replicated is never lost. A proposal to
-    add `clickhouse-replicated:24.8` to the reviewer's REQUIRED list is pending
-    the reviewer's approval (their assertion script is vendored verbatim; I do
-    not modify it).
+    leg is preserved in `ci-gate` — so replicated is never lost. The reviewer ACCEPTED this: `clickhouse-replicated:24.8` is now a MANDATORY leg
+    in their `g3_db_matrix.sh` REQUIRED list (re-vendored verbatim); the producer
+    emits the matching evidence and ci.yml keeps the replicated leg in ci-gate.
 
 **Known limitation (demonstrated):** kernel `nfsd` may not load on a
 GitHub-hosted runner. `provision-storage.sh` detects this and **fails closed
@@ -85,8 +84,7 @@ to complete G5.
 **Reviewer coordination (open items):**
 1. RESOLVED — the reviewer delivered `g3_db_matrix.sh` + `INFRA-INTERFACE.md`
    (vendored verbatim). G3 is evidence-driven: the producer writes per-leg JSON,
-   the reviewer's script renders the verdict. Open sub-item: reviewer approval to
-   add `clickhouse-replicated:24.8` to the REQUIRED list (#2).
+   the reviewer's script renders the verdict. Reviewer ACCEPTED adding `clickhouse-replicated:24.8` as a mandatory REQUIRED leg (#2); re-vendored.
 2. The reviewer's g4/g5 flags are caller-asserted; the REAL ops+assertions live
    in the provisioners above. Confirm this division (I own execution, the
    reviewer owns the independent connectivity/bind/named-volume assertions) and

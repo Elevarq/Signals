@@ -26,7 +26,7 @@ so a modification cannot be both authored and approved by the same identity.
 Vendored entrypoint digests (drift tracking):
 
 ```
-g3_db_matrix.sh            sha256:dae6674fc4499895e1d67f5f66f6fb1154ad9ef7370a7b3b60fcdbf8b83e9539
+g3_db_matrix.sh            sha256:68abea08887856d1c7f583df157b3f2cbd7fe98cbda6fba4478ed1ed5ba5d57b
 g4_reviewer_entrypoint.sh  sha256:8f0adabc633baa20122d076ab71d56f1c368bfc0be5614345c1a6a58fdec641b
 g5_reviewer_entrypoint.sh  sha256:b65bd485ab497f0d688cc4e47709485f3228779a617e79f9cf47fb78d03d262c
 ```

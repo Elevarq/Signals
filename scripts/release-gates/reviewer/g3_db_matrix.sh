@@ -39,7 +39,7 @@ REQUIRED=(
   "timescaledb:2.x-pg15" "timescaledb:2.x-pg16" "timescaledb:2.x-pg17"
   "mysql:8.0" "mysql:8.4" "mysql:9.7" "mysql:26.10"
   "mariadb:10.6" "mariadb:10.11" "mariadb:11.4" "mariadb:11.8" "mariadb:12.3" "mariadb:13.1"
-  "clickhouse:24.8" "singlestore:9.1"
+  "clickhouse:24.8" "clickhouse-replicated:24.8" "singlestore:9.1"
 )
 
 fail=0; passed=0
