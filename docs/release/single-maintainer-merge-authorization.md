@@ -59,32 +59,42 @@ all hold and be recorded on the PR first.
    (single-maintainer repo; author == only code owner; `enforce_admins: true`),
    and the scope (this one merge).
 
-**Scripted operation (owner-admin; capture → minimal temporary toggle → merge →
-restore → verify):**
+**Scripted operation — `scripts/release-gates/owner-admin-merge.sh`** (owner runs
+it; it does capture → verify HEAD+CI → temporary toggle → **merge commit** →
+always-restore → verify → audit):
 ```bash
-REPO=Elevarq/Signals; SHA=<exact-green-head-sha>
-# 0. Snapshot the FULL current protection so the restore is exact.
-gh api repos/$REPO/branches/main/protection > /tmp/main-protection.before.json
-# 1. Minimal temporary toggle: exempt admins so the owner-admin can merge.
-#    Nothing else changes — code-owner review, last-push approval, strict checks,
-#    required contexts all stay configured.
-gh api -X DELETE repos/$REPO/branches/main/protection/enforce_admins
-# 2. Admin-merge the EXACT green SHA (squash). Fails if HEAD moved or checks aren't green.
-gh pr merge <PR#> --repo $REPO --squash --match-head-commit "$SHA" --admin
-# 3. IMMEDIATELY re-enable admin enforcement (restore).
-gh api -X POST repos/$REPO/branches/main/protection/enforce_admins
-# 4. Verify the restore matches the snapshot (enforce_admins back to true; no drift).
-gh api repos/$REPO/branches/main/protection | python3 -c 'import json,sys;d=json.load(sys.stdin);assert d["enforce_admins"]["enabled"] is True, "enforce_admins NOT restored"; print("protection restored: enforce_admins=true")'
+REPO=Elevarq/Signals PR=902 SHA=<exact-accepted-head-sha> \
+ACCEPTANCE_URL=<reviewer source-acceptance verdict URL> \
+AUTH="<owner authorization: names the SHA, reason=single-maintainer/enforce_admins, scope=this merge only>" \
+bash scripts/release-gates/owner-admin-merge.sh
 ```
-The toggle window is seconds and scripted; GitHub's audit log records the
-`protected_branch.policy_override` / admin-merge and both protection edits.
+What the script guarantees (each a requirement):
+- **Exact accepted HEAD** — aborts unless the live PR HEAD == `SHA`, and merges
+  with `--match-head-commit "$SHA"`.
+- **All mandatory CI satisfied** — aborts unless every required check is green on
+  that SHA (`statusCheckRollup` all-SUCCESS).
+- **Ancestry preserved** — `gh pr merge --merge` (a **merge commit**); never
+  `--squash`, never `--rebase`.
+- **Snapshot** — writes the full prior protection JSON before any change.
+- **Temporary exemption, minimal** — toggles ONLY `enforce_admins`; every other
+  setting (`require_code_owner_reviews`, `require_last_push_approval`,
+  `dismiss_stale_reviews`, `strict`, required contexts, `allow_force_pushes:false`)
+  is untouched.
+- **Restore including on failure** — an `EXIT` trap re-enables `enforce_admins`
+  even if the merge fails or the script is interrupted, and warns loudly with the
+  manual restore command if the API call fails.
+- **Verify via API** — re-reads the protection and asserts `enforce_admins ==
+  true` after restore.
+- **Audit trail** — a Markdown record (actor, SHA, acceptance URL, authorization
+  statement, every timestamped step, before/after `enforce_admins`) for the PR.
 
-4. **No permanent weakening:** every other setting (`require_code_owner_reviews`,
-   `require_last_push_approval`, `dismiss_stale_reviews`, `strict`, required
-   contexts, `allow_force_pushes: false`) is untouched throughout; only
-   `enforce_admins` is toggled off and back on around the single merge.
-5. **Follow-up:** adopt Option A (second code owner) so this temporary toggle is
-   never needed again.
+The toggle window is seconds; GitHub's audit log independently records the
+`protected_branch.policy_override` and both protection edits.
+
+**No permanent weakening:** only `enforce_admins` is toggled off and immediately
+back on around the single merge; nothing is left relaxed.
+**Follow-up:** adopt Option A (second code owner) so this temporary toggle is
+never needed again.
 
 ## Explicitly out of scope (prohibited)
 - **Permanently** disabling/relaxing any protection setting. Option B's
