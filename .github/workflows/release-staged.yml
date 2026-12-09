@@ -35,6 +35,7 @@ jobs:
     outputs:
       digest: ${{ steps.push.outputs.digest }}
       source_sha: ${{ steps.src.outputs.sha }}
+      chart_version: ${{ steps.chart.outputs.chart_version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -67,6 +68,22 @@ jobs:
           tags: ${{ env.IMAGE_NAME }}:${{ inputs.version }}-staging
           provenance: mode=max
           sbom: true
+      - name: Install helm
+        uses: helm/kind-action@a1b0e391336a6ee6713a0583f8c6240d70863de3  # v1.12.0
+        with:
+          install_only: true
+      - name: Package + push Helm chart (staging, same version)
+        id: chart
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_ACTOR: ${{ github.actor }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          helm package deploy/helm/signals --version "${VERSION}" --app-version "${VERSION}" -d /tmp/chart
+          printf '%s' "${GH_TOKEN}" | helm registry login ghcr.io -u "${GH_ACTOR}" --password-stdin
+          helm push "/tmp/chart/signals-${VERSION}.tgz" oci://ghcr.io/elevarq/charts
+          echo "chart_version=${VERSION}" >> "$GITHUB_OUTPUT"
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
       - name: Bind + record provenance evidence (source SHA + digest)
@@ -124,11 +141,34 @@ jobs:
           bash scripts/check-spec-status.sh
           bash scripts/check-acceptance-tests.sh
           bash scripts/fingerprint.sh --check
-      - name: G3/G4/G5/G6 against the staged digest (reviewer suite, fail closed)
+      - name: Install Kubernetes tooling (kind / kubectl / helm)
+        uses: helm/kind-action@a1b0e391336a6ee6713a0583f8c6240d70863de3  # v1.12.0
+        with:
+          install_only: true
+      - name: G4 provisioning — REAL Helm install + JKL e2e (sets wired flags only on success)
         env:
-          G3_REVIEWER_ENTRYPOINT: ""
+          CANDIDATE_CHART_REF: oci://ghcr.io/elevarq/charts/signals
+          CANDIDATE_CHART_VERSION: ${{ needs.build-stage.outputs.chart_version }}
+        run: |
+          set -euo pipefail
+          bash scripts/release-gates/ci-infra/provision-k8s.sh
+          bash scripts/release-gates/ci-infra/provision-jkl.sh
+          # Flags are exported ONLY after the real ops+assertions above passed.
+          echo "G4_K8S_WIRED=1" >> "$GITHUB_ENV"
+          echo "G4_JKL_WIRED=1" >> "$GITHUB_ENV"
+      - name: G5 provisioning — REAL NFS + SMB + ACL storage ops (sets wired flag only on success)
+        run: |
+          set -euo pipefail
+          bash scripts/release-gates/ci-infra/provision-storage.sh
+          echo "G5_NFS_SMB_WIRED=1" >> "$GITHUB_ENV"
+      - name: G3/G4/G5/G6 gates against the staged digest (fail closed)
+        env:
+          # G3 execution harness runs the candidate image across the matrix; the
+          # reviewer's per-engine assertions plug in via REVIEWER_G3_ASSERT.
+          G3_REVIEWER_ENTRYPOINT: scripts/release-gates/ci-infra/g3-candidate-matrix.sh
           G4_REVIEWER_ENTRYPOINT: scripts/release-gates/reviewer/g4_reviewer_entrypoint.sh
           G5_REVIEWER_ENTRYPOINT: scripts/release-gates/reviewer/g5_reviewer_entrypoint.sh
+          CANDIDATE_CHART_DIGEST: ${{ needs.build-stage.outputs.chart_version }}
         run: |
           set -euo pipefail
           bash scripts/release-gates/g3-matrix.sh

@@ -46,6 +46,42 @@ with the reviewer before wiring**, so the provisioning matches how their suite
 expects the cluster / NFS / SMB presented. This is the one open coordination
 item; everything else is ready.
 
+## 2b. Provisioning — IMPLEMENTED (wired into `release-staged.yml` qualify)
+
+Real ephemeral infrastructure with actual assertions (not flag-only), in
+`scripts/release-gates/ci-infra/`. Each exports its reviewer flag ONLY on
+success; a failure exits non-zero and the flag stays unset (fail closed):
+
+- `provision-k8s.sh` — kind cluster + **real `helm install`** of the candidate
+  chart+image + rollout/readiness assertions → `G4_K8S_WIRED`.
+- `provision-jkl.sh` — **2×PG + 1×MySQL + shared export**, candidate image as
+  collector, external `/livez` + `signalsctl` connectivity assertions →
+  `G4_JKL_WIRED`.
+- `provision-storage.sh` — **real NFS + SMB/CIFS servers**, shared group + POSIX
+  **ACLs**, write/rename/remove as the Signals uid + **different-uid consumer
+  read**, mode-0644 assertion → `G5_NFS_SMB_WIRED`.
+- `g3-candidate-matrix.sh` — runs the **candidate image** against every approved
+  engine/version; the reviewer's per-engine success assertions plug in via
+  `REVIEWER_G3_ASSERT` (G3 fails closed until that hook is provided).
+
+**Known limitation (demonstrated):** kernel `nfsd` may not load on a
+GitHub-hosted runner. `provision-storage.sh` detects this and **fails closed
+with exit 3**, naming the alternative — userspace **nfs-ganesha** in a
+privileged container, or a **self-hosted runner / external NFS**. If the hosted
+runner cannot support kernel NFS, that alternative infrastructure is required
+to complete G5.
+
+**Reviewer coordination (open items):**
+1. `REVIEWER_G3_ASSERT` — the reviewer supplies the per-engine/version success
+   assertion; the harness supplies execution against the exact candidate digest.
+2. The reviewer's g4/g5 flags are caller-asserted; the REAL ops+assertions live
+   in the provisioners above. Confirm this division (I own execution, the
+   reviewer owns the independent connectivity/bind/named-volume assertions) and
+   the presentation (kubeconfig, mount points, share names) matches the suite.
+
+These execute in CI on the **post-merge** staged dispatch (the only place the
+full stack runs); pre-merge they are authored + shellcheck/actionlint-clean.
+
 ## 3. Staged Beta4 invocation (after the PR is merged to main)
 
 ```
