@@ -161,11 +161,18 @@ jobs:
           set -euo pipefail
           bash scripts/release-gates/ci-infra/provision-storage.sh
           echo "G5_NFS_SMB_WIRED=1" >> "$GITHUB_ENV"
+      - name: G3 evidence — run the candidate image across the full matrix
+        env:
+          G3_EVIDENCE_DIR: ${{ runner.temp }}/g3-evidence
+        run: |
+          set -euo pipefail
+          bash scripts/release-gates/ci-infra/g3-produce-evidence.sh
+          echo "G3_EVIDENCE_DIR=${G3_EVIDENCE_DIR}" >> "$GITHUB_ENV"
       - name: G3/G4/G5/G6 gates against the staged digest (fail closed)
         env:
-          # G3 execution harness runs the candidate image across the matrix; the
-          # reviewer's per-engine assertions plug in via REVIEWER_G3_ASSERT.
-          G3_REVIEWER_ENTRYPOINT: scripts/release-gates/ci-infra/g3-candidate-matrix.sh
+          # G3 execution harness produces per-leg evidence (above); the reviewer's
+          # vendored g3_db_matrix.sh renders the verdict from that evidence.
+          G3_REVIEWER_ENTRYPOINT: scripts/release-gates/reviewer/g3_db_matrix.sh
           G4_REVIEWER_ENTRYPOINT: scripts/release-gates/reviewer/g4_reviewer_entrypoint.sh
           G5_REVIEWER_ENTRYPOINT: scripts/release-gates/reviewer/g5_reviewer_entrypoint.sh
           CANDIDATE_CHART_DIGEST: ${{ needs.build-stage.outputs.chart_version }}

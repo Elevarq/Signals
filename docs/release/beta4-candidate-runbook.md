@@ -60,9 +60,20 @@ success; a failure exits non-zero and the flag stays unset (fail closed):
 - `provision-storage.sh` — **real NFS + SMB/CIFS servers**, shared group + POSIX
   **ACLs**, write/rename/remove as the Signals uid + **different-uid consumer
   read**, mode-0644 assertion → `G5_NFS_SMB_WIRED`.
-- `g3-candidate-matrix.sh` — runs the **candidate image** against every approved
-  engine/version; the reviewer's per-engine success assertions plug in via
-  `REVIEWER_G3_ASSERT` (G3 fails closed until that hook is provided).
+- `g3-produce-evidence.sh` — runs the **candidate image** against every required
+  engine/version and writes per-leg evidence JSON (actual `server_version`,
+  collector counts, snapshot validity) to `G3_EVIDENCE_DIR`; the reviewer's
+  vendored `g3_db_matrix.sh` (`G3_REVIEWER_ENTRYPOINT`) then renders the verdict
+  from that evidence. Required legs match the reviewer's list: PostgreSQL 14–19;
+  **TimescaleDB 2.x on PG 15/16/17**; MySQL 8.0/8.4/9.7/26.10; MariaDB
+  10.6/10.11/11.4/11.8/12.3/13.1; ClickHouse 24.8; SingleStore 9.1.
+  - **Replicated ClickHouse (#2):** the reviewer's required list carries
+    single-node `clickhouse:24.8`. The producer ALSO emits
+    `clickhouse-replicated-24.8.json`, and `ci.yml`'s `integration-clickhouse-replicated`
+    leg is preserved in `ci-gate` — so replicated is never lost. A proposal to
+    add `clickhouse-replicated:24.8` to the reviewer's REQUIRED list is pending
+    the reviewer's approval (their assertion script is vendored verbatim; I do
+    not modify it).
 
 **Known limitation (demonstrated):** kernel `nfsd` may not load on a
 GitHub-hosted runner. `provision-storage.sh` detects this and **fails closed
@@ -72,8 +83,10 @@ runner cannot support kernel NFS, that alternative infrastructure is required
 to complete G5.
 
 **Reviewer coordination (open items):**
-1. `REVIEWER_G3_ASSERT` — the reviewer supplies the per-engine/version success
-   assertion; the harness supplies execution against the exact candidate digest.
+1. RESOLVED — the reviewer delivered `g3_db_matrix.sh` + `INFRA-INTERFACE.md`
+   (vendored verbatim). G3 is evidence-driven: the producer writes per-leg JSON,
+   the reviewer's script renders the verdict. Open sub-item: reviewer approval to
+   add `clickhouse-replicated:24.8` to the REQUIRED list (#2).
 2. The reviewer's g4/g5 flags are caller-asserted; the REAL ops+assertions live
    in the provisioners above. Confirm this division (I own execution, the
    reviewer owns the independent connectivity/bind/named-volume assertions) and
