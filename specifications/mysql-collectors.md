@@ -281,9 +281,15 @@ wire session, identity resolution, and persistence/export.
     transaction's ORIGINAL (source) commit timestamp — the furthest-behind worker,
     so multi-threaded (parallel) appliers aggregate correctly;
   - **queued-but-unapplied backlog** (nothing applying, but the IO thread has
-    queued a transaction the appliers have not reached, i.e.
-    `LAST_QUEUED_TRANSACTION != last applied`): `NOW - ` the queued transaction's
-    original commit timestamp;
+    queued a transaction the appliers have not reached — detected by **commit
+    timestamp**, not GTID string: the queued transaction's original commit
+    timestamp is strictly newer than the newest applied transaction's original
+    commit timestamp): `NOW - ` the queued transaction's original commit
+    timestamp. The comparison is by timestamp rather than GTID identity because
+    `LAST_QUEUED_TRANSACTION` and the appliers' `LAST_APPLIED_TRANSACTION` differ
+    in textual form even when the replica is fully caught up, so a GTID-string
+    inequality false-positives on an idle synced replica; equal commit timestamps
+    correctly resolve to the idle case below;
   - **idle + fully caught up**: `0` — **never** `NOW - last_applied` (that reported
     transaction age, which grows unbounded on a synchronized idle replica — the
     corrected defect);
