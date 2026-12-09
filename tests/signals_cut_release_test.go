@@ -15,7 +15,17 @@ import (
 
 func git(t *testing.T, dir string, args ...string) {
 	t.Helper()
-	cmd := exec.Command("git", args...)
+	// Force signing off for every invocation so the suite is deterministic
+	// regardless of the developer's global git config. A machine with a
+	// global tag.gpgsign=true (and no gpg on PATH) would otherwise fail
+	// annotated-tag creation with "cannot run gpg", unrelated to what these
+	// cut-release tests assert.
+	full := append([]string{
+		"-c", "commit.gpgsign=false",
+		"-c", "tag.gpgsign=false",
+		"-c", "tag.forceSignAnnotated=false",
+	}, args...)
+	cmd := exec.Command("git", full...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(),
 		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t",
