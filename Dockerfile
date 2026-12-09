@@ -71,6 +71,16 @@ RUN mkdir -p /data && chown signals:signals /data
 VOLUME /data
 
 USER signals
+# Container listener default (Elevarq/Signals JKL inbound-connectivity fix). The
+# daemon binary defaults to 127.0.0.1:8081 — correct for a bare-metal install,
+# but in a container that loopback is unreachable from the host or another
+# machine, so a plain `docker run` without this override starts healthy yet
+# refuses every inbound connection (the exact JKL failure). In a container the
+# network namespace is the isolation boundary and the host controls exposure via
+# port publishing, so the container default is all-interfaces. An operator can
+# still override SIGNALS_LISTEN_ADDR; the binary's bare-metal default is
+# unchanged.
+ENV SIGNALS_LISTEN_ADDR=0.0.0.0:8081
 # EXPOSE documents the default listener; the actual port follows
 # SIGNALS_LISTEN_ADDR / chart api.port at run time (see healthcheck.sh).
 EXPOSE 8081
