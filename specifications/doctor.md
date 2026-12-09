@@ -30,7 +30,7 @@ findings is reported.
 | C4 | role_safe | For each reachable target, `collector.ValidateRoleSafety` confirms the role does not hold superuser / replication / bypassrls (R013, R018–R020). |
 | C5 | collector_prerequisites | For each reachable target, classifies every enabled collector as `available` / `extension_missing` / `version_unsupported` / `config_disabled`. Uses the same `pgqueries.GatedIDsByReason` logic the daemon runs at cycle start (EA-R001), surfaced earlier so operators see the gating before deployment. Depends on C3 + C4. |
 | C6 | snapshot_freshness | For each enabled target, reads the daemon's local SQLite store and reports staleness against the configured `poll_interval`. OK when freshness < 2× interval; WARN when ≥ 2× interval; FAIL when the target is enabled but has zero completed snapshots and the daemon has been running long enough that one cycle should have completed. Does NOT depend on C1..C4. |
-| C7 | export_dest_writable | Daemon-level (not per-target). Diagnoses the scheduled-export destination under the daemon's ACTUAL runtime identity: reports the effective `uid`/`gid` and a best-effort mount hint, then exercises the full handoff lifecycle (traverse, create, write, rename, remove). OK when it succeeds; WARN when no local `export_dest` is configured (pull-only) or it is an `s3://` URI; FAIL with an actionable remedy (name the runtime uid + chown / K8s `fsGroup`) when not writable. Only a self-provisioned directory is chmod'd `0755`; a pre-existing operator directory is never widened. Writes a fixed non-secret probe and removes it (INV-DOC-02/03). Does NOT depend on C1..C6. |
+| C7 | export_dest_writable | Daemon-level (not per-target). Diagnoses the scheduled-export destination under the daemon's ACTUAL runtime identity: reports the effective `uid`/`gid` and a best-effort mount hint, then exercises the full handoff lifecycle (traverse, create, write, rename, remove). OK when it succeeds; WARN when no local `export_dest` is configured (pull-only) or it is an `s3://` URI; FAIL with a backend-specific remedy (local chown/group+setgid, NFS uid-mapping/anonuid, SMB uid=/gid=/file_mode mount options, ACLs via setfacl, or K8s fsGroup; never 0777) when not writable. Only a self-provisioned directory is chmod'd `0755`; a pre-existing operator directory is never widened. Writes a fixed non-secret probe and removes it (INV-DOC-02/03). Does NOT depend on C1..C6. |
 
 All checks are read-only. The command opens connections but performs no
 writes; the only persistence is the doctor's own report (to stdout).
@@ -140,7 +140,7 @@ without double-counting.
   use case.
 - **FC-DOC-08**: A configured local `export_dest` cannot be traversed,
   created, written, renamed, or cleaned up under the runtime identity →
-  `C7=FAIL` with a remedy naming the uid and the chown / `fsGroup` fix. An
+  `C7=FAIL` with a backend-specific remedy (chown/group, NFS uid-mapping, SMB mount options, ACLs, or K8s `fsGroup`; never 0777). An
   unconfigured or `s3://` destination is WARN, not FAIL.
 
 ## Configuration

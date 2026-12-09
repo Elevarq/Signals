@@ -52,13 +52,23 @@ func CheckExportDestWritable(dest string, isS3 bool) CheckResult {
 		return r
 	}
 
+	// Backend-specific remediation — not only chown/fsGroup. The export
+	// destination is commonly a shared mount with its own ownership semantics.
+	remedy := fmt.Sprintf("make %s writable by the Signals runtime identity (%s) — "+
+		"local/bind: `chown %d %s`, or add the runtime gid to the owning group "+
+		"(`chgrp` + `chmod g+rwxs %s` for a setgid dir); "+
+		"NFS: export with a matching uid or `all_squash,anonuid=%d,anongid=%d` (no_root_squash is NOT required); "+
+		"SMB/CIFS: mount with `uid=%d,gid=%d,file_mode=0644,dir_mode=0755`; "+
+		"ACLs: `setfacl -m u:%d:rwx %s` (and a default ACL for new files); "+
+		"Kubernetes: set `securityContext.fsGroup`. Never use 0777.",
+		dest, ident, os.Getuid(), dest, dest,
+		os.Getuid(), os.Getgid(), os.Getuid(), os.Getgid(), os.Getuid(), dest)
+
 	// Traverse / self-provision.
 	_, statErr := os.Stat(dest)
 	selfProvisioned := os.IsNotExist(statErr)
 	if err := os.MkdirAll(dest, 0o755); err != nil {
-		return fail("export_dest %s could not be created by %s: %v — make it writable by the "+
-			"Signals runtime uid (docker: `chown %d %s` or a named volume; K8s: fsGroup %d)",
-			dest, ident, err, os.Getuid(), dest, os.Getuid())
+		return fail("export_dest %s could not be created by %s: %v — %s", dest, ident, err, remedy)
 	}
 	if selfProvisioned {
 		// Only a dir we created — never widen an operator-provisioned mount.
@@ -68,9 +78,7 @@ func CheckExportDestWritable(dest string, isS3 bool) CheckResult {
 	// Create + write a probe.
 	probe, err := os.CreateTemp(dest, ".signals-doctor-export-*")
 	if err != nil {
-		return fail("export_dest %s is not writable by %s: %v — make it writable by the "+
-			"Signals runtime uid (docker: `chown %d %s`; K8s: fsGroup %d)",
-			dest, ident, err, os.Getuid(), dest, os.Getuid())
+		return fail("export_dest %s is not writable by %s: %v — %s", dest, ident, err, remedy)
 	}
 	probePath := probe.Name()
 	if _, err := probe.WriteString("signals-doctor-probe"); err != nil {

@@ -228,10 +228,46 @@ jobs:
           fi
           echo "Qualified: ci.yml is green for ${SHA} — release may proceed."
 
+  # Mandatory G1-G6 acceptance (docs/release/acceptance-contract.md). Publication
+  # is blocked unless the Beta4 Acceptance workflow (beta4-acceptance.yml)
+  # concluded success for this EXACT tagged commit. This makes the full
+  # engine/install/storage/upgrade/provenance contract a hard release gate, not
+  # a recovery-only dispatch. NOTE (architectural follow-up for the owner): this
+  # binds to the commit SHA; full binding to the exact immutable DIGEST requires
+  # the staged build -> qualify-against-digest -> promote model (acceptance runs
+  # against the staged digest, and publish promotes ONLY that digest). That
+  # rearchitecture of the build/publish graph is a flagged architectural
+  # decision — see acceptance-contract.md "Permanent enforcement".
+  require-acceptance:
+    name: Require G1-G6 acceptance at tag SHA
+    needs: validate
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Assert beta4-acceptance.yml succeeded for this exact commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          SHA="${GITHUB_SHA}"
+          echo "Verifying G1-G6 acceptance (beta4-acceptance.yml) at ${SHA} ..."
+          conclusion="$(gh api \
+            "repos/${GITHUB_REPOSITORY}/actions/workflows/beta4-acceptance.yml/runs?head_sha=${SHA}&status=completed&per_page=100" \
+            --jq '[.workflow_runs[]] | sort_by(.run_started_at) | last | .conclusion // "missing"')"
+          echo "beta4-acceptance conclusion for ${SHA}: ${conclusion}"
+          if [ "${conclusion}" != "success" ]; then
+            echo "STOP: the mandatory G1-G6 acceptance did not succeed for the tagged commit ${SHA} (got: ${conclusion})."
+            echo "Run beta4-acceptance.yml against the exact candidate digest and get all gates green, then release."
+            exit 1
+          fi
+          echo "Accepted: G1-G6 acceptance is green for ${SHA} — release may proceed."
+
   # ── Gate D + E: Build, Sign & Publish ─────────────────────────────────
   publish:
     name: Publish to GHCR
-    needs: [validate, require-qualification, test, lint, security-scan, built-image-smoke]
+    needs: [validate, require-qualification, require-acceptance, test, lint, security-scan, built-image-smoke]
     runs-on: ubuntu-24.04
     permissions:
       contents: read

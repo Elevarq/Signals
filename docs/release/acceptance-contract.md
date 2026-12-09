@@ -10,15 +10,30 @@ digest), not source alone.
 ## Independent protection (anti-self-weakening)
 
 This contract and the gate scripts it names MUST be protected independently of
-the candidate codebase so a candidate cannot weaken its own gate:
+the candidate codebase so a candidate cannot weaken its own gate. `CODEOWNERS`
+assigns `docs/release/acceptance-contract.md`, `scripts/release-gates/**`, and
+`.github/workflows/beta4-acceptance.yml` to the release-engineering owner — but
+**CODEOWNERS alone is NOT enforcement**.
 
-- `docs/release/acceptance-contract.md`, `scripts/release-gates/**`, and
-  `.github/workflows/beta4-acceptance.yml` are owned in `CODEOWNERS` by the
-  release-engineering owner and require a **separate approval** from the PR that
-  changes the candidate.
-- The acceptance workflow checks out the contract + gate scripts at the
-  protected ref, not from the candidate PR's working tree, so a PR cannot both
-  change behaviour and relax the gate that would catch it in the same change.
+**VERIFIED GAP (owner action required).** As of this writing the `main` branch
+protection on `Elevarq/Signals` has `require_code_owner_reviews: false` and
+`required_approving_review_count: 0` — so a change to this contract or its gates
+can currently merge with **no** code-owner approval, and the required status
+checks list only `integration-pg (14..18)` (not the multi-engine legs, not the
+`beta4-acceptance` gates). Until the owner closes this, the independent
+protection is aspirational. Required remediation (owner/admin):
+
+```
+gh api -X PUT repos/Elevarq/Signals/branches/main/protection/required_pull_request_reviews \
+  -F require_code_owner_reviews=true -F required_approving_review_count=1
+# and add to required_status_checks.contexts: the multi-engine integration legs
+# and the Beta4-acceptance gate jobs (G1..G6, gate-summary).
+```
+
+The acceptance workflow also checks out the contract + gate scripts from the
+repository ref, not a candidate fork's working tree, so a PR cannot both change
+behaviour and relax the catching gate in one change — but that too only binds
+once code-owner review is enforced.
 
 ## Mandatory rejection conditions (any ⇒ STOP)
 
@@ -43,6 +58,34 @@ commit `db45491` (v2.0.0-beta.1, multi-engine) and the exceptional release
 ancestry is: beta.2/beta.3 are defective and withdrawn; beta.4 consolidates the
 baseline with the main-line hardening (merge `69514e8` + corrections). The
 permanent ancestry rule (G1) applies from beta.4 onward.
+
+## Requirement reconciliation (single authoritative contract)
+
+This is the recovery-authored contract. There MUST be exactly one authoritative
+G1–G6 contract: before release acceptance it is reconciled with the
+independently-approved G1–G6 so **no requirement is missing or silently
+reclassified**. Every requirement enumerated in the recovery assignment maps to
+a gate below — nothing is dropped:
+
+| Requirement | Gate |
+|---|---|
+| Full database engine/version matrix | G3 |
+| TimescaleDB qualification | G3 (PG-compatible leg + extension gate) |
+| Immutable candidate-artifact testing | G1 (digest/SBOM/sig) + G3/G4/G5/G6 run against that digest |
+| External Signals connectivity | G4 |
+| Clean Docker and Docker Compose installation | G4 |
+| JKL-representative installation (2×PG + 1×MySQL + shared storage) | G4 |
+| Shared-storage backend & permission matrix | G5 |
+| Actual Helm installation | G4 |
+| Populated container-volume upgrade tests | G6 |
+| Release lineage & artifact provenance | G1 |
+| Mandatory release gates | Mandatory rejection conditions + `gate-summary` |
+| GPG-dependent release-tag rejection test | G1 |
+
+If the independently-approved contract numbers or groups these differently, this
+document is updated to match it (not the reverse) and any divergence is raised
+with the reviewer before acceptance. Gate IDs here are provisional until that
+reconciliation is recorded.
 
 ## The gates
 
@@ -128,12 +171,53 @@ no data loss, no duplicate migration, no migration failure. The data-layer
 logic is covered offline by `internal/db/upgrade_acceptance_test.go`; the
 container-volume (PVC) variant runs against the candidate image in CI.
 
-## Reviewer coordination
+## Permanent enforcement (release workflow)
 
-G4 and G5 (clean-room install + shared-storage matrix) overlap the independent
-reviewer's acceptance tests. To avoid duplication, the acceptance workflow
-invokes the reviewer-owned test entrypoints where provided
-(`scripts/release-gates/g4-install.sh`, `g5-storage.sh`); the Signals-side
-workflow owns G1, G2, G3, and G6 directly. The reviewer reviews commit
-`69514e8` and every correction commit (`52d6e10`, `5475283`, `df0eb22`,
-`44bf12a`, `aae773c`) and the final candidate SHA.
+The recovery acceptance runs via `beta4-acceptance.yml` (manual dispatch) — that
+is acceptable for recovery execution but is NOT sufficient permanent
+enforcement. The permanent tag-driven `release.yml` therefore gates publication:
+
+- `require-qualification` — publish blocked unless `ci.yml` concluded success
+  for the exact tagged commit (source + engine/upgrade matrix at that SHA).
+- `require-acceptance` — publish blocked unless `beta4-acceptance.yml` concluded
+  success for the exact tagged commit (the full G1–G6 contract). The `publish`,
+  `publish-chart`, and `release` jobs all depend on it (directly or
+  transitively), so no customer-facing artifact ships without it.
+
+**Architectural decision flagged for the owner:** these gates bind to the commit
+**SHA**. Binding to the exact immutable **digest** (publish ONLY the digest that
+passed acceptance) requires the staged model — build the candidate to a staging
+digest, run `beta4-acceptance` against *that digest*, then promote exactly it —
+which rearchitects `release.yml`'s build/publish graph. That change is not made
+unilaterally; it is the one genuine architectural decision requiring owner
+approval before beta.4 publication.
+
+## Analyzer compatibility — publication gate
+
+Compatibility with the **exact currently distributed Analyzer artifact** is a
+publication gate (not merely source-level). The manifest `files` array→map
+change (v3) is non-breaking for the Analyzer ingest contract per the read-only
+finding recorded in `docs/release/analyzer-compat-review-notes.md`, BUT that was
+confirmed against a development worktree. Before publication the finding is
+re-confirmed against the released Analyzer artifact in tomorrow's Analyzer
+review. Analyzer is not modified here.
+
+## Reviewer coordination — acceptance-test entrypoint interface (G4/G5)
+
+G4 (clean-room install) and G5 (shared-storage matrix) overlap the independent
+reviewer's acceptance tests. To avoid duplication, the Signals side owns G1, G2,
+G3, and G6 directly, and G4/G5 invoke **reviewer-owned entrypoints** — they fail
+closed until wired. The interface the reviewer implements:
+
+| Gate | Env var pointing at the reviewer script | Inputs (env) | Contract |
+|---|---|---|---|
+| G4 | `G4_REVIEWER_ENTRYPOINT` (executable path) | `CANDIDATE_IMAGE_DIGEST`, `CANDIDATE_CHART_DIGEST` | exit 0 = all install acceptance passed against the digest; non-zero = fail. Must cover clean Docker + Compose + Helm, JKL shape (2×PG + 1×MySQL + shared storage), external connectivity. |
+| G5 | `G5_REVIEWER_ENTRYPOINT` (executable path) | `CANDIDATE_IMAGE_DIGEST` | exit 0 = storage matrix passed; non-zero = fail. Must cover named-volume/bind/existing-dir/NFS/SMB × {UID/GID, shared group, ACL, umask} + consumer-read, no root/privileged/0777. |
+
+When unset, `g4-install.sh`/`g5-storage.sh` exit non-zero (a not-yet-wired
+mandatory gate is a failure, never a pass). The Signals-side artifact-pin check
+in G4 always runs regardless.
+
+The reviewer reviews commit `69514e8` (frozen target) and **every** correction
+commit (`52d6e10`, `5475283`, `df0eb22`, `44bf12a`, `aae773c`, `39db39e`, and
+the commit carrying these review-item follow-ups) and the final candidate SHA.

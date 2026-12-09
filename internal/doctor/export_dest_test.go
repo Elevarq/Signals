@@ -95,9 +95,14 @@ func TestCheckExportDestWritable_NonWritableFailsWithRemedy(t *testing.T) {
 	if r.Status != StatusFail {
 		t.Fatalf("non-writable dest want FAIL, got %s (%q)", r.Status, r.Detail)
 	}
-	for _, want := range []string{"uid", "fsGroup"} {
+	// Remediation must cover the real shared-storage backends, not only
+	// chown/fsGroup: local group, NFS, SMB/CIFS, and ACLs.
+	for _, want := range []string{"chown", "fsGroup", "NFS", "SMB", "setfacl", "group"} {
 		if !strings.Contains(r.Detail, want) {
 			t.Errorf("FAIL remedy missing %q: %q", want, r.Detail)
 		}
+	}
+	if strings.Contains(r.Detail, "0777") && !strings.Contains(r.Detail, "Never use 0777") {
+		t.Errorf("remedy must not suggest 0777: %q", r.Detail)
 	}
 }
