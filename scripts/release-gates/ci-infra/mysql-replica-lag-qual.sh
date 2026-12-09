@@ -44,10 +44,13 @@ LAG_SQL="$(cd "${repo_root}" && go run ./cmd/print-collector-sql mysql_replica_l
   || die "could not obtain mysql_replica_lag_v1 SQL from the registry"
 [ -n "${LAG_SQL}" ] || die "collector SQL is empty"
 
-src() { docker exec -i "${SRC}" mysql -uroot -p"${PW}" -N -e "$1" 2>/dev/null; }
-rep() { docker exec -i "${REP}" mysql -uroot -p"${PW}" -N -e "$1" 2>/dev/null; }
+# Admin helpers pass the password via MYSQL_PWD (not -p) so the client emits no
+# "password on the command line" warning, and we deliberately DO NOT suppress
+# stderr: a failed setup statement must be loud in the CI log, never swallowed.
+src() { docker exec -i -e MYSQL_PWD="${PW}" "${SRC}" mysql -uroot -N -e "$1"; }
+rep() { docker exec -i -e MYSQL_PWD="${PW}" "${REP}" mysql -uroot -N -e "$1"; }
 # run the collector SQL as the baseline least-privilege monitoring role.
-lag_on() { docker exec -i "$1" mysql -usignals_ro -p"${RO_PW}" -N -e "$2" 2>/dev/null; }
+lag_on() { docker exec -i -e MYSQL_PWD="${RO_PW}" "$1" mysql -usignals_ro -N -e "$2"; }
 
 say "start source + replica (${IMG}), GTID + ROW binlog"
 docker network create "${NET}" >/dev/null
@@ -59,10 +62,19 @@ docker run -d --name "${REP}" --network "${NET}" -e MYSQL_ROOT_PASSWORD="${PW}" 
   --enforce-gtid-consistency=ON --log-replica-updates=ON --read-only=ON \
   --replica-parallel-workers=4 --skip-replica-start=ON >/dev/null
 
+# Readiness gate: a networked, authenticated `SELECT 1` as root — NOT
+# `mysqladmin ping`. ping reports "mysqld is alive" during the entrypoint's
+# init/restart dance (and even on auth failure) before the real server accepts
+# authenticated network queries, which races the CREATE USER / CHANGE
+# REPLICATION SOURCE statements below. SELECT 1 only succeeds once the server is
+# fully up with the root password set and serving networked, authenticated SQL.
 for c in "${SRC}" "${REP}"; do
   ok=""
-  for _ in $(seq 1 60); do docker exec "${c}" mysqladmin ping -uroot -p"${PW}" >/dev/null 2>&1 && { ok=1; break; }; sleep 2; done
-  [ -n "${ok}" ] || { docker logs "${c}" 2>&1 | tail -20 >&2; die "${c} not ready"; }
+  for _ in $(seq 1 90); do
+    docker exec -i -e MYSQL_PWD="${PW}" "${c}" mysql -uroot -N -e 'SELECT 1' >/dev/null 2>&1 && { ok=1; break; }
+    sleep 2
+  done
+  [ -n "${ok}" ] || { docker logs "${c}" 2>&1 | tail -30 >&2; die "${c} not ready for authenticated queries"; }
 done
 
 say "configure replication user + baseline monitoring role + seed"
