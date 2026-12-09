@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
-# Independent G3 per-leg verifier (corrected per external review, 2026-12-09).
+# Independent G3 per-leg verifier — evidence-contract v2 (2026-12-09).
 #
-# Verifies RAW execution evidence for one engine/version/config leg against an
-# AUTHORITATIVE expectation that is independent of the candidate's self-report.
-# Trusts no producer boolean: recomputes SHA-256 of every manifest-listed file,
-# verifies the Ed25519 signature with a PINNED trusted key, and compares actual
-# engine/version/extension/fixture/collectors/skips/snapshot to the expectation.
+# The Ed25519-signed snapshot (manifest.json + manifest.json.sig + the signed
+# files) is PRESERVED VERBATIM. Execution-binding fields that cannot live in the
+# signed metadata.json (candidate image digest, fixture identity, replica count,
+# qualification run identity) are carried in a SEPARATE binding.json sidecar which
+# is ITSELF signed by a trusted QUALIFICATION key and cryptographically bound to
+# the exact snapshot. Arbitrary unsigned sidecar assertions are never trusted.
+#
+# Snapshot facts (engine, server_version, extensions, snapshot_count, collectors)
+# are read from the SIGNED snapshot. Only execution facts are read from the SIGNED
+# binding. A candidate qualifies only if BOTH signatures verify, the sidecar binds
+# to this snapshot + this candidate, and every expectation holds.
 #
 # Usage: g3-verify.py --evidence <legdir> --expected <json> --leg <engine:label>
-#                     --digest <candidate@sha256:..> --pubkey <hex ed25519 pub>
-# Exit 0 = leg qualified; 1 = rejected (prints the reasons).
+#   --digest <candidate@sha256:..> --pubkey <signals ed25519 pub hex>
+#   --qual-pubkey <qualification ed25519 pub hex>
 import argparse, json, os, sys, hashlib, re
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.exceptions import InvalidSignature
@@ -18,111 +24,101 @@ def fail(errs):
     for e in errs: print(f"  REJECT: {e}", file=sys.stderr)
     sys.exit(1)
 
+def verify_sig(pubhex, msg, sighex, label, errs):
+    try:
+        Ed25519PublicKey.from_public_bytes(bytes.fromhex(pubhex)).verify(bytes.fromhex(sighex), msg)
+    except (InvalidSignature, ValueError) as e:
+        errs.append(f"{label} signature invalid/untrusted ({type(e).__name__})")
+
 def main():
     ap = argparse.ArgumentParser()
-    for a in ("evidence","expected","leg","digest","pubkey"): ap.add_argument("--"+a, required=True)
+    for a in ("evidence","expected","leg","digest","pubkey","qual-pubkey"):
+        ap.add_argument("--"+a, required=True)
     args = ap.parse_args()
+    a = vars(args)
     errs = []
-    exp_all = json.load(open(args.expected))
-    exp = exp_all.get(args.leg)
+    exp = json.load(open(a["expected"])).get(a["leg"])
     if exp is None:
-        fail([f"no authoritative expectation for leg {args.leg} (every required leg MUST have one)"])
-
-    d = args.evidence
-    need = ["manifest.json","manifest.json.sig","metadata.json","collector_status.json"]
+        fail([f"no authoritative expectation for leg {a['leg']} (every required leg MUST have one)"])
+    d = a["evidence"]
+    need = ["manifest.json","manifest.json.sig","metadata.json","collector_status.json","binding.json","binding.json.sig"]
     for f in need:
-        if not os.path.isfile(os.path.join(d,f)):
-            errs.append(f"missing raw evidence file {f}")
+        if not os.path.isfile(os.path.join(d,f)): errs.append(f"missing evidence file {f}")
     if errs: fail(errs)
 
+    # --- 1. Signed snapshot: integrity + authenticity, bytes untouched ---
     manifest_bytes = open(os.path.join(d,"manifest.json"),"rb").read()
     manifest = json.loads(manifest_bytes)
-    sig_hex = open(os.path.join(d,"manifest.json.sig")).read().strip()
-
-    # (11) signature: verify over the EXACT manifest bytes with the PINNED key.
-    try:
-        Ed25519PublicKey.from_public_bytes(bytes.fromhex(args.pubkey)).verify(bytes.fromhex(sig_hex), manifest_bytes)
-    except (InvalidSignature, ValueError) as e:
-        errs.append(f"manifest signature invalid/untrusted under pinned key ({type(e).__name__})")
-    # pinned key must also be the one the manifest claims (no self-signed swap)
-    if manifest.get("public_key","").lower() != args.pubkey.lower():
-        errs.append("manifest public_key != pinned trusted key (self-certified/substituted signer)")
-
-    # (10) hashes: recompute every manifest-listed file; no trust of booleans.
+    verify_sig(a["pubkey"], manifest_bytes, open(os.path.join(d,"manifest.json.sig")).read().strip(), "snapshot manifest", errs)
+    if manifest.get("public_key","").lower() != a["pubkey"].lower():
+        errs.append("snapshot manifest public_key != pinned Signals key (substituted signer)")
     files = manifest.get("files",{})
-    if not isinstance(files, dict): errs.append("manifest.files is not the v3 map shape")
+    if not isinstance(files,dict): errs.append("manifest.files not the v3 map")
     else:
-        for name, want in files.items():
-            p = os.path.join(d, name)
-            if not os.path.isfile(p): errs.append(f"manifest lists {name} but it is absent"); continue
-            got = hashlib.sha256(open(p,"rb").read()).hexdigest()
-            if got != want: errs.append(f"checksum mismatch for {name}: manifest {want[:12]}.. actual {got[:12]}..")
+        for name,want in files.items():
+            p=os.path.join(d,name)
+            if not os.path.isfile(p): errs.append(f"manifest lists {name} but absent"); continue
+            if hashlib.sha256(open(p,"rb").read()).hexdigest()!=want: errs.append(f"checksum mismatch {name}")
 
+    # --- 2. Signed binding sidecar: authenticity + binding to THIS snapshot ---
+    binding_bytes = open(os.path.join(d,"binding.json"),"rb").read()
+    binding = json.loads(binding_bytes)
+    verify_sig(a["qual_pubkey"], binding_bytes, open(os.path.join(d,"binding.json.sig")).read().strip(), "binding sidecar", errs)
+    if binding.get("contract_version") != 2:
+        errs.append(f"binding contract_version {binding.get('contract_version')} != 2")
+    # swapped-snapshot guard: the sidecar names the exact signed snapshot.
+    snap_sha = hashlib.sha256(manifest_bytes).hexdigest()
+    if binding.get("snapshot_manifest_sha256") != snap_sha:
+        errs.append("binding.snapshot_manifest_sha256 != sha256(manifest.json) — sidecar not bound to THIS snapshot (swapped snapshot)")
+    # substituted-candidate guard
+    if binding.get("image_digest") != a["digest"]:
+        errs.append(f"binding.image_digest {binding.get('image_digest')} != candidate {a['digest']}")
+    # replay / freshness guard
+    if not str(binding.get("execution_timestamp","")).strip():
+        errs.append("binding has no execution_timestamp (stale/replayed)")
+    if not str(binding.get("qualification_run_id","")).strip():
+        errs.append("binding has no qualification_run_id (cannot bind to a trusted qualification execution)")
+    if errs: fail(errs)  # stop before trusting any content if either signature/binding failed
+
+    # --- 3. Snapshot facts from the SIGNED snapshot (never the sidecar) ---
     meta = json.load(open(os.path.join(d,"metadata.json")))
     cs = json.load(open(os.path.join(d,"collector_status.json")))
     rows = cs if isinstance(cs,list) else cs.get("collectors",[])
-    status = {r.get("collector") or r.get("query_id") or r.get("id"): r for r in rows}
-
-    # (13) candidate digest binding
-    if meta.get("image_digest") != args.digest:
-        errs.append(f"metadata image_digest {meta.get('image_digest')} != candidate {args.digest}")
-    # (14) freshness: a run timestamp must exist and the evidence be for this run
-    if not str(meta.get("generated_at") or meta.get("collected_at") or meta.get("execution_timestamp") or "").strip():
-        errs.append("no execution timestamp in metadata (stale/missing evidence)")
-    # (2) actual engine == required (direct comparison)
+    status = {(r.get("collector") or r.get("id") or r.get("query_id")): r for r in rows}
     if meta.get("engine") != exp["engine"]:
-        errs.append(f"engine {meta.get('engine')} != required {exp['engine']}")
-    # (1) actual server version matches the required pattern (not just nonempty)
+        errs.append(f"signed engine {meta.get('engine')} != required {exp['engine']}")
     sv = str(meta.get("server_version") or meta.get("pg_version") or "")
     if not re.fullmatch(exp["server_version_re"], sv):
-        errs.append(f"server_version {sv!r} does not match required /{exp['server_version_re']}/")
-    # (3) TimescaleDB: the extension must be present at the required version — a
-    #     plain PostgreSQL has no timescaledb extension row -> rejected here.
+        errs.append(f"signed server_version {sv!r} !~ /{exp['server_version_re']}/")
     if "extension" in exp:
-        ex = exp["extension"]
-        ev = (meta.get("extensions") or {}).get(ex["name"])
-        if ev is None:
-            errs.append(f"required extension {ex['name']} absent (ordinary PostgreSQL presented as {args.leg}?)")
-        elif not re.fullmatch(ex["version_re"], str(ev)):
-            errs.append(f"{ex['name']} version {ev!r} != /{ex['version_re']}/")
-    # fixture identity (e.g. replicated cluster vs single node)
-    if "fixture" in exp and meta.get("fixture_id") != exp["fixture"]:
-        errs.append(f"fixture_id {meta.get('fixture_id')!r} != required {exp['fixture']!r}")
-
-    # (4/5/6/7) mandatory collectors all success; skips only approved w/ valid reason
+        ex=exp["extension"]; ev=(meta.get("extensions") or {}).get(ex["name"])
+        if ev is None: errs.append(f"required extension {ex['name']} absent in signed metadata (plain PG as {a['leg']}?)")
+        elif not re.fullmatch(ex["version_re"], str(ev)): errs.append(f"{ex['name']} {ev!r} !~ /{ex['version_re']}/")
+    if meta.get("snapshot_count") != exp["snapshot_count"]:
+        errs.append(f"signed snapshot_count {meta.get('snapshot_count')} != {exp['snapshot_count']}")
     for mc in exp["mandatory_collectors"]:
-        r = status.get(mc)
-        if r is None: errs.append(f"mandatory collector {mc} MISSING from evidence")
-        elif r.get("status") != "success":
-            st = r.get("status"); reason = r.get("reason","")
-            allowed = exp.get("allowed_skips",{})
-            if st == "skipped" and mc in allowed and re.fullmatch(allowed[mc], reason or ""):
-                pass  # an explicitly approved skip with a valid reason
-            else:
-                errs.append(f"mandatory collector {mc} status={st} reason={reason!r} (not an approved skip)")
-    # any collector that is skipped but NOT in the approved set is a rejection
-    for name,r in status.items():
-        if r.get("status")=="skipped" and name not in exp.get("allowed_skips",{}):
-            errs.append(f"unexpected skipped collector {name} (not in approved-skips)")
-    # one-success is not enough: require the full mandatory set already checked above.
+        r=status.get(mc)
+        if r is None: errs.append(f"mandatory collector {mc} MISSING")
+        elif r.get("status")!="success":
+            al=exp.get("allowed_skips",{})
+            if not (r.get("status")=="skipped" and mc in al and re.fullmatch(al[mc], r.get("reason","") or "")):
+                errs.append(f"mandatory collector {mc} status={r.get('status')} reason={r.get('reason')!r} (not an approved skip)")
+    for n,r in status.items():
+        if r.get("status")=="skipped" and n not in exp.get("allowed_skips",{}):
+            errs.append(f"unexpected skipped collector {n}")
 
-    # (8) snapshot identity/count — exact
-    scount = meta.get("snapshot_count")
-    if scount != exp["snapshot_count"]:
-        errs.append(f"snapshot_count {scount} != required {exp['snapshot_count']}")
-
-    # (12) replicated ClickHouse: real replication evidence + replication collectors
+    # --- 4. Execution facts from the SIGNED binding ---
+    if "fixture" in exp and binding.get("fixture_id") != exp["fixture"]:
+        errs.append(f"binding fixture_id {binding.get('fixture_id')!r} != {exp['fixture']!r}")
     if "replication" in exp:
-        rep = exp["replication"]
+        rep=exp["replication"]
         for rc in rep["collectors"]:
-            if status.get(rc,{}).get("status") != "success":
-                errs.append(f"replication collector {rc} not success (single-node presented as replicated?)")
-        nrep = meta.get("replica_count") or meta.get("clickhouse",{}).get("replicas")
-        if not isinstance(nrep,int) or nrep < rep["min_replicas"]:
-            errs.append(f"replica_count {nrep} < required {rep['min_replicas']} (not an actual replicated cluster)")
+            if status.get(rc,{}).get("status")!="success": errs.append(f"replication collector {rc} not success")
+        n=binding.get("replica_count")
+        if not isinstance(n,int) or n<rep["min_replicas"]: errs.append(f"replica_count {n} < {rep['min_replicas']} (not actually replicated)")
 
     if errs: fail(errs)
-    print(f"  OK: {args.leg} engine={meta.get('engine')} server={sv} digest-bound, signature+hashes verified, "
-          f"{len(exp['mandatory_collectors'])} mandatory collectors success, snapshot_count={scount}")
+    print(f"  OK: {a['leg']} engine={meta.get('engine')} server={sv} — snapshot sig+hashes verified, binding sig+snapshot-bound+candidate-bound, "
+          f"{len(exp['mandatory_collectors'])} mandatory collectors success")
 
 if __name__ == "__main__": main()
