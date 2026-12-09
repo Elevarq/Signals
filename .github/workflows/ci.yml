@@ -743,8 +743,23 @@ jobs:
   # -clickhouse, …) MUST be added to `needs` below. The guard test
   # TestCIGateRequiresPostgreSQL (in the unit `test` job) fails if one is not,
   # so no engine can add a PostgreSQL-free green path.
+  # #912: the independent verifier's negative suite (vendored byte-identically
+  # from the reviewer's acceptance suite). Self-contained (synthetic evidence, no
+  # DB/infra): a positive control is ACCEPTED and all 14 negatives REJECTED
+  # (wrong version/engine, plain-PG-as-TimescaleDB, missing mandatory collector,
+  # one-only-success, unexpected/invalid skip, missing snapshot, corrupted
+  # manifest, bad checksum, untrusted signature, single-node-as-replicated, wrong
+  # digest, stale evidence). Guards the verifier itself against weakening.
+  g3-verifier-negatives:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Run the independent verifier negative suite (15/15)
+        run: bash scripts/release-gates/reviewer/g3_negative_test.sh
+
   ci-gate:
-    needs: [test, integration-pg, integration-timescaledb, integration-mysql, integration-mariadb, integration-clickhouse, integration-clickhouse-replicated, integration-singlestore, built-image-smoke, security-scan]
+    needs: [test, integration-pg, integration-timescaledb, integration-mysql, integration-mariadb, integration-clickhouse, integration-clickhouse-replicated, integration-singlestore, built-image-smoke, security-scan, g3-verifier-negatives]
     if: always()
     runs-on: ubuntu-24.04
     steps:
@@ -760,6 +775,7 @@ jobs:
           RESULT_SINGLESTORE: ${{ needs.integration-singlestore.result }}
           RESULT_SMOKE: ${{ needs.built-image-smoke.result }}
           RESULT_SECURITY: ${{ needs.security-scan.result }}
+          RESULT_G3NEG: ${{ needs.g3-verifier-negatives.result }}
         run: |
           set -euo pipefail
           echo "test=$RESULT_TEST integration-pg=$RESULT_PG integration-timescaledb=$RESULT_TSDB integration-mysql=$RESULT_MYSQL integration-mariadb=$RESULT_MARIADB integration-clickhouse=$RESULT_CLICKHOUSE integration-clickhouse-replicated=$RESULT_CLICKHOUSE_REPL integration-singlestore=$RESULT_SINGLESTORE built-image-smoke=$RESULT_SMOKE security-scan=$RESULT_SECURITY"
@@ -774,7 +790,8 @@ jobs:
             "integration-clickhouse-replicated:$RESULT_CLICKHOUSE_REPL" \
             "integration-singlestore:$RESULT_SINGLESTORE" \
             "built-image-smoke:$RESULT_SMOKE" \
-            "security-scan:$RESULT_SECURITY"; do
+            "security-scan:$RESULT_SECURITY" \
+            "g3-verifier-negatives:$RESULT_G3NEG"; do
             name="${pair%%:*}"
             res="${pair#*:}"
             if [ "$res" != "success" ]; then
