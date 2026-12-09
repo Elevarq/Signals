@@ -146,6 +146,13 @@ targets:
                              #   long a fetched secret is reused between
                              #   reconnects. 0 / omitted → re-fetch on every
                              #   reconnect (rotation picked up immediately).
+    sslcert: <path>          # Required for auth_method: mtls. PEM client
+                             #   certificate presented to the server. Pairs with
+                             #   sslkey; use with sslmode: verify-full +
+                             #   sslrootcert_file. Ignored by other auth methods.
+    sslkey: <path>           # Required for auth_method: mtls. PEM client private
+                             #   key for sslcert. Mount read-only, 0600; never
+                             #   inline. Ignored by other auth methods.
 
     # Credential source (at most one). MUST be empty when auth_method is
     # a token method (aws_rds_iam / azure_entra / gcp_cloudsql_iam) or
