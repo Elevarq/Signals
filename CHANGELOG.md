@@ -73,6 +73,14 @@ guided onboarding flow.
   --engine <...>` emits the exact least-privilege monitoring SQL (pg_monitor
   for PostgreSQL; never a superuser); `--target-id` now accepts the target
   name as well as the numeric id.
+  > **Correction (#880):** the single guided-onboarding command is
+  > `signalsctl connect auto` (auto-detects platform + identity, selects the
+  > auth method, resolves the credential, runs the verify-full diagnostic,
+  > validates the role is read-only, and prints a ready-to-use target config
+  > block or the exact grant to apply; `--write <path>` appends it to the
+  > config). `add-target` and `print-grant` are lower-level helpers, not the
+  > guided flow — see the Beta.4 entry and the CLI reference. This note
+  > corrects the onboarding wording above (the cut Beta.2 tag is immutable).
 - **Signed export manifest (#864).** Every export ZIP carries a
   `manifest.json` + detached Ed25519 `manifest.json.sig`, so a snapshot is
   tamper-evident and its origin is verifiable.
