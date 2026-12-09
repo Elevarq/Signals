@@ -2,16 +2,19 @@
 #
 # G3 evidence PRODUCER (#904/#903) — owner-side CI execution harness.
 #
-# For every REQUIRED (engine,version) leg the reviewer's g3_db_matrix.sh checks,
-# this stands up a REAL server of that exact version, creates a least-privilege
-# monitoring role (verified non-admin against the approved grants), runs the
-# EXACT candidate image (CANDIDATE_IMAGE_DIGEST) as the collector against it,
-# performs one collect + one export, and writes the reviewer's evidence record
-# with ACTUAL fields: the live-queried server version, the recorded fixture
-# image digest, the real per-collector inventory (ids/statuses/skip-reasons), and
-# a fully-verified snapshot manifest (schema + per-file SHA-256 + Ed25519
-# signature). Raw exports, daemon logs and fixture metadata are preserved under
-# G3_EVIDENCE_DIR/raw/<leg>/ for independent review.
+# For every REQUIRED leg, this stands up a REAL server of that exact version,
+# creates a least-privilege monitoring role (verified non-admin against the
+# approved grants), runs the EXACT candidate image (CANDIDATE_IMAGE_DIGEST) as the
+# collector against it, performs one collect + one export, and lays the evidence
+# out per EVIDENCE-CONTRACT.md for the independent verifier g3-verify.py:
+#   G3_EVIDENCE_DIR/<engine>-<label>/  = the UNTOUCHED extracted export (manifest
+#     .json + manifest.json.sig + metadata.json + collector_status.json + every
+#     data file — signed files are never modified, so g3-verify.py recomputes the
+#     hashes + verifies the Ed25519 signature itself) PLUS binding.json, a sidecar
+#     carrying the qualification-injected fields that cannot live in the signed
+#     metadata.json (image_digest, live server_version, execution_timestamp,
+#     fixture_id, extensions{timescaledb}, replica_count). The .zip + daemon/
+#     collect logs are preserved under G3_EVIDENCE_DIR/raw/<leg>/.
 #
 # MANDATORY operations are FATAL — role/grant/extension creation, candidate
 # collect, export extraction, manifest verification, and (for TimescaleDB) the
@@ -247,82 +250,73 @@ print("manifest verified: schema ok, %d files hash-matched, Ed25519 signature va
 PY
 }
 
-# write_evidence_record parses the verified export and writes the reviewer's JSON.
-# It records the ACTUAL collector inventory (ids/statuses/reasons) — never a
-# count derived from itself — requires a real snapshot_count (no default), marks
-# the manifest as cryptographically verified, and (for TimescaleDB) requires a
-# timescaledb-family collector to have executed with success.
-write_evidence_record() {
-  local work="$1" cfg_engine="$2" leg_engine="$3" server_version="$4" fixture="$5" tsdb_version="$6" rec="$7"
+# place_leg_evidence lays out the per-leg evidence per EVIDENCE-CONTRACT.md: the
+# UNTOUCHED extracted export (manifest.json + manifest.json.sig + metadata.json +
+# collector_status.json + every data file — the signed files are NOT modified, so
+# g3-verify.py recomputes hashes + verifies the Ed25519 signature over them) PLUS a
+# separate binding.json sidecar carrying the qualification-injected fields the
+# verifier needs but that cannot live in the signed metadata.json (image_digest,
+# server_version, fixture_id, execution_timestamp, extensions, replica_count).
+# Producer-side fail-closed pre-checks (collectors_failed==0, TimescaleDB family
+# present, snapshot_count present) still apply; the authoritative verdict is
+# g3-verify.py.
+place_leg_evidence() {
+  local work="$1" cfg_engine="$2" leg_engine="$3" server_version="$4" fixture_image="$5" tsdb_version="$6" rec="$7"
+  local fixture_id="${G3_FIXTURE_ID:-}" replica_count="${G3_REPLICA_COUNT:-}"
   [ -n "${server_version}" ] || { echo "G3 producer: no live server_version — refusing to record" >&2; return 1; }
-  G3_META="${work}/export/metadata.json" G3_CS="${work}/export/collector_status.json" \
+  local legdir="${rec%.json}"   # G3_EVIDENCE_DIR/<engine>-<label>/
+  mkdir -p "${legdir}"
+  # Copy the extracted export VERBATIM (signed files untouched).
+  cp -R "${work}/export/." "${legdir}/" || return 1
+  for f in manifest.json manifest.json.sig metadata.json collector_status.json; do
+    [ -f "${legdir}/${f}" ] || { echo "G3 producer: leg evidence missing ${f}" >&2; return 1; }
+  done
+  G3_META="${legdir}/metadata.json" G3_CS="${legdir}/collector_status.json" \
   G3_CFG_ENGINE="${cfg_engine}" G3_LEG_ENGINE="${leg_engine}" \
   G3_SERVER_VERSION="${server_version}" G3_DIGEST="${CANDIDATE_IMAGE_DIGEST}" \
-  G3_FIXTURE="${fixture}" G3_TSDB_VERSION="${tsdb_version}" \
-  G3_REPLICA_COUNT="${G3_REPLICA_COUNT:-}" \
-  python3 - "${rec}" <<'PY' || return 1
-import os, json, sys
+  G3_FIXTURE_IMAGE="${fixture_image}" G3_FIXTURE_ID="${fixture_id}" \
+  G3_TSDB_VERSION="${tsdb_version}" G3_REPLICA_COUNT="${replica_count}" \
+  python3 - "${legdir}/binding.json" <<'PY' || return 1
+import os, json, sys, datetime
 meta = json.load(open(os.environ["G3_META"]))
 cs = json.load(open(os.environ["G3_CS"]))
 rows = cs if isinstance(cs, list) else cs.get("collectors", [])
 cfg_engine = os.environ["G3_CFG_ENGINE"]
 leg_engine = os.environ["G3_LEG_ENGINE"]
-# Independently recorded inventory — ids, statuses, reasons — NOT a self-derived
-# "expected" count. A missing mandatory collector is detectable because the real
-# ids are recorded for the reviewer to compare against the approved set.
-inv = [{"id": r.get("id") or r.get("query_id") or r.get("name"),
-        "status": r.get("status"),
-        "reason": r.get("reason", "")} for r in rows]
-succ = [c for c in inv if c["status"] == "success"]
-failed = [c for c in inv if c["status"] == "failed"]
-skipped = [c for c in inv if c["status"] == "skipped"]
-def row_engine(r): return (r.get("engine") or "postgresql")
-no_foreign = all(row_engine(r) == cfg_engine for r in rows)
-# snapshot_count must be present and >= 1 — never defaulted.
+status = [(r.get("collector") or r.get("id") or r.get("query_id"), r.get("status"), r.get("reason", "")) for r in rows]
+failed = [i for i, s, _ in status if s == "failed"]
+succ = [i for i, s, _ in status if s == "success"]
+# Producer-side fail-closed pre-checks (the authoritative verdict is g3-verify.py).
+if failed:
+    print("collectors failed: %s" % failed, file=sys.stderr); sys.exit(1)
+if not succ:
+    print("no successful collector — empty collection refused", file=sys.stderr); sys.exit(1)
 sc = meta.get("snapshot_count")
 if sc is None:
     print("metadata.json carries no snapshot_count — refusing to default", file=sys.stderr); sys.exit(1)
-if not failed and not succ:
-    print("no collector produced any status — empty collection refused", file=sys.stderr); sys.exit(1)
-if failed:
-    print("collectors failed: %s" % [c["id"] for c in failed], file=sys.stderr); sys.exit(1)
-# TimescaleDB MUST exercise TimescaleDB-family collectors; ordinary PostgreSQL
-# (which has none) can never qualify as TimescaleDB.
-if leg_engine == "timescaledb":
-    fam = [c for c in succ if (c["id"] or "").startswith("timescaledb_")]
-    if not fam:
-        print("TimescaleDB leg ran NO timescaledb_* collector — ordinary PostgreSQL cannot qualify as TimescaleDB", file=sys.stderr); sys.exit(1)
-import datetime
+if leg_engine == "timescaledb" and not [i for i in succ if (i or "").startswith("timescaledb_")]:
+    print("TimescaleDB leg ran NO timescaledb_* collector — ordinary PostgreSQL cannot qualify as TimescaleDB", file=sys.stderr); sys.exit(1)
 exec_ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-rec = {
+binding = {
+    "contract_version": 1,
     "image_digest": os.environ["G3_DIGEST"],
     "engine": cfg_engine,
-    "leg_engine": leg_engine,
     "server_version": os.environ["G3_SERVER_VERSION"].strip(),
-    "fixture_image": os.environ["G3_FIXTURE"],
-    "tsdb_extension_version": os.environ["G3_TSDB_VERSION"],
-    # #912 verifier contract: a freshness timestamp so stale/missing execution
-    # evidence is detectable, and the replica count for the replicated leg.
     "execution_timestamp": exec_ts,
-    "collectors": inv,
-    "collectors_success": len(succ),
-    "collectors_failed": len(failed),
-    "collectors_skipped": len(skipped),
-    "skipped_reasons": sorted({c["reason"] for c in skipped if c["reason"]}),
-    "snapshot": {
-        "snapshot_count": sc,
-        "manifest_verified": True,   # schema + per-file sha256 + Ed25519 signature (verify_manifest)
-        "all_collectors_status_success": not failed and bool(succ),
-        "no_foreign_engine": no_foreign,
-    },
+    "snapshot_count": sc,
+    "fixture_image": os.environ["G3_FIXTURE_IMAGE"],
 }
-_rc = os.environ.get("G3_REPLICA_COUNT", "").strip()
-if _rc:
-    rec["replica_count"] = int(_rc)
-    # replicated ClickHouse must surface the cluster/replica collectors.
-    rec["replication_collectors"] = [c["id"] for c in succ if (c["id"] or "").startswith("clickhouse_clusters_v1") or (c["id"] or "").startswith("clickhouse_replicas_v1")]
-json.dump(rec, open(sys.argv[1], "w"), indent=2)
-print("wrote", sys.argv[1], "server=" + rec["server_version"], "fixture=" + rec["fixture_image"])
+tv = os.environ.get("G3_TSDB_VERSION", "").strip()
+if tv:
+    binding["extensions"] = {"timescaledb": tv}
+fid = os.environ.get("G3_FIXTURE_ID", "").strip()
+if fid:
+    binding["fixture_id"] = fid
+rc = os.environ.get("G3_REPLICA_COUNT", "").strip()
+if rc:
+    binding["replica_count"] = int(rc)
+json.dump(binding, open(sys.argv[1], "w"), indent=2)
+print("placed leg evidence:", os.path.dirname(sys.argv[1]), "server=" + binding["server_version"])
 PY
 }
 
@@ -420,7 +414,7 @@ YAML
 
   run_candidate_collect "${work}" "${net}" "${pw}" "${leg}" || return 1
   verify_manifest "${work}/export" || return 1
-  write_evidence_record "${work}" "${cfg_engine}" "${engine}" "${server_version}" "${fixture}" "${tsdb_version}" "${rec}" || return 1
+  place_leg_evidence "${work}" "${cfg_engine}" "${engine}" "${server_version}" "${fixture}" "${tsdb_version}" "${rec}" || return 1
 }
 
 # produce_replicated_clickhouse stands up the REAL replicated cluster (keeper +
@@ -466,7 +460,8 @@ YAML
   verify_manifest "${work}/export" || return 1
   # The fixture asserted 2 replicas (system.clusters); record it so the verifier
   # can require replica_count>=2 + the cluster/replica collectors (#912).
-  G3_REPLICA_COUNT=2 write_evidence_record "${work}" "clickhouse" "clickhouse-replicated" "${server_version}" "${fixture}" "" "${rec}" || return 1
+  G3_REPLICA_COUNT=2 G3_FIXTURE_ID="replicated-keeper-ch1-ch2" \
+    place_leg_evidence "${work}" "clickhouse" "clickhouse-replicated" "${server_version}" "${fixture}" "" "${rec}" || return 1
 }
 
 fail=0
