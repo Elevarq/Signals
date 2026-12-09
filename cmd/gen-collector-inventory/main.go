@@ -1,17 +1,17 @@
-// gen-collector-inventory regenerates the canonical collector
-// inventory committed at
-// specifications/collectors/collector-inventory.json from the query
-// registry.
+// gen-collector-inventory regenerates the canonical, cross-engine collector
+// inventory committed at specifications/collectors/collector-inventory.json from
+// the live collector registries of every supported engine (PostgreSQL +
+// TimescaleDB, the MySQL-wire family, and ClickHouse).
 //
-// Spec: specifications/collector-inventory.md (R119–R122). Run from
-// the repository root:
+// Spec: specifications/collector-inventory.md (R119–R126). Run from the
+// repository root:
 //
 //	go run ./cmd/gen-collector-inventory
 //
-// The R121 CI gate (internal/pgqueries/inventory_test.go) fails any
-// commit whose registry and committed inventory diverge, so this
-// command must be run — and its output committed — together with any
-// change that registers, renames, or removes a collector.
+// The CI sync gate (internal/collectorinv/collectorinv_test.go) fails any commit
+// whose registries and committed inventory diverge, so this command must be run
+// — and its output committed — together with any change that registers, renames,
+// or removes a collector in any engine.
 package main
 
 import (
@@ -20,7 +20,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/elevarq/signals/internal/pgqueries"
+	"github.com/elevarq/signals/internal/collectorinv"
 )
 
 func main() {
@@ -28,7 +28,7 @@ func main() {
 		"output path (relative to the repository root)")
 	flag.Parse()
 
-	raw, err := pgqueries.CollectorInventoryJSON()
+	raw, err := collectorinv.InventoryJSON()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "gen-collector-inventory: %v\n", err)
 		os.Exit(1)
