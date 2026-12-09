@@ -1,45 +1,35 @@
-# Producer ⇄ independent-verifier G3 evidence contract (v1)
+# Producer ⇄ independent-verifier G3 evidence contract — v2 (signed binding sidecar)
 
-Coordination artifact for Recovery to vendor byte-identically. Defines the exact
-layout both sides implement so the independent verifier consumes the REAL
-producer's evidence (not synthetic records).
+v1 required producer-injected fields inside `metadata.json`, which is inside the
+Ed25519-signed snapshot — injecting them invalidates the signature. v2 keeps the
+signed snapshot byte-for-byte intact and carries execution-binding in a SEPARATE,
+SEPARATELY-SIGNED `binding.json` sidecar that is cryptographically bound to the
+exact snapshot and candidate. Unsigned sidecar assertions are never trusted.
 
-## Directory layout (per leg)
-`G3_EVIDENCE_DIR/<engine>-<label>/` containing the **extracted** export:
-- `manifest.json` — v3 schema: `manifest_version`, `signals_version`, `generated_at`, `public_key`, `signature_alg`, `algorithm`, `files` (name→sha256 map).
-- `manifest.json.sig` — detached Ed25519 signature (hex) over the exact `manifest.json` bytes.
-- `metadata.json` — with the producer-injected binding fields (below) plus the export's own fields.
-- `collector_status.json` — array of `{collector, status, reason?}`.
-- every data file listed in `manifest.files` (so the verifier recomputes each SHA-256).
+## Directory layout (per leg) `G3_EVIDENCE_DIR/<engine>-<label>/`
+Signed snapshot (extracted, UNTOUCHED):
+- `manifest.json` (v3: `files` name→sha256 map), `manifest.json.sig` (Ed25519 by the SIGNALS signing key over manifest.json bytes), `metadata.json`, `collector_status.json`, every data file in `files`.
+Signed binding sidecar:
+- `binding.json` + `binding.json.sig` (Ed25519 by the QUALIFICATION key over binding.json bytes).
 
-Raw ZIP handling: the producer MUST extract the export ZIP into `<engine>-<label>/`
-(not leave only the `.zip`), because the independent verifier recomputes hashes and
-re-verifies the signature over the loose files. The `.zip` MAY also be kept under
-`raw/<leg>/` for archival.
+## binding.json (contract_version: 2) — REQUIRED fields
+- `snapshot_manifest_sha256` = `sha256(manifest.json)` — binds the sidecar to THIS snapshot (swap detection).
+- `image_digest` = the exact candidate `<ref>@sha256:…` under qualification (substitution detection).
+- `fixture_id` (e.g. `replicated-keeper-ch1-ch2` / `single-node`), `replica_count` (replicated), `execution_timestamp`, `qualification_run_id` (ties to a trusted qualification execution; replay detection).
 
-## Producer-injected binding fields (in metadata.json)
-`image_digest` (== the qualified candidate `@sha256:`), `engine`, `server_version`
-(actual, queried from the live server), `fixture_id`, `execution_timestamp`
-(freshness), `snapshot_count`; for `extensions`: `{timescaledb: "<version>"}`;
-for replicated ClickHouse: `replica_count` and `replication_collectors`.
+## Two pinned trusted keys (out-of-band, not read from evidence)
+- `--pubkey` = SIGNALS snapshot signing key (SAR-R005). Verifies `manifest.json.sig`; the manifest's embedded `public_key` must equal it.
+- `--qual-pubkey` = QUALIFICATION execution key (the CI identity that ran the matrix). Verifies `binding.json.sig`.
 
-## Trusted signing-key provenance
-The verifier is given the trusted Ed25519 **public key** out-of-band (`--pubkey`),
-pinned from the Signals signing identity — NOT read from the evidence. The verifier
-rejects any manifest whose embedded `public_key` != the pinned key (no self-certified
-swap). Key provenance: the Signals export signing key (SAR-R005), published once and
-pinned in the qualification workflow secret/variable.
+## Verifier behavior (fail-closed; `g3-verify.py`)
+1. Verify `manifest.json.sig` under the pinned SIGNALS key; recompute every `files` sha256 (snapshot integrity, untouched).
+2. Verify `binding.json.sig` under the pinned QUALIFICATION key; require `contract_version==2`.
+3. Bind: `binding.snapshot_manifest_sha256 == sha256(manifest.json)` (reject swapped snapshot); `binding.image_digest == candidate` (reject substituted candidate); `execution_timestamp` + `qualification_run_id` present (reject replay/stale).
+4. **Snapshot facts** (engine, server_version, extensions, snapshot_count, collectors) are read ONLY from the SIGNED snapshot — never the sidecar. **Execution facts** (candidate digest, fixture_id, replica_count) from the SIGNED binding.
+5. Per the authoritative expectation (`g3-expected.json`): engine/version/extension/fixture/mandatory-collectors/approved-skips-only/snapshot-count/replication. Missing expectation entry ⇒ reject.
 
-## Validation behavior (verifier)
-Per leg, fail-closed unless ALL hold: signature verifies under the pinned key;
-every `manifest.files` entry's recomputed SHA-256 matches; `image_digest` == candidate;
-`execution_timestamp` present; `engine` == expected; `server_version` matches the
-version regex; required extension+version present (TimescaleDB); `fixture_id` matches;
-every mandatory collector `success`; any non-success collector is an approved skip
-with a matching reason; `snapshot_count` exact; replicated ClickHouse has
-`replica_count>=2` + the cluster/replica collectors. A leg with no authoritative
-expectation entry is REJECTED (fail-closed, never a pass).
+## Negative behavior (all demonstrated, `g3_negative_test.sh` 15/15)
+Rejected: wrong version, wrong engine, plain-PG-as-TimescaleDB, missing/one-only/unexpected-skip/invalid-reason collectors, missing snapshot_count, tampered snapshot file, untrusted snapshot signature, **modified binding, swapped snapshot, substituted candidate identity, untrusted binding signer, replayed evidence**.
 
-## Versioning
-`contract_version: 1`. Any change to the layout or binding fields bumps it; the
-verifier refuses an evidence set whose contract version it does not implement.
+## Producer requirement (v2) — coordinate
+The producer (`g3-produce-evidence.sh`) currently emits `binding.json` UNSIGNED and WITHOUT `snapshot_manifest_sha256` (contract_version 1). v2 requires it to (a) add `snapshot_manifest_sha256` + `qualification_run_id`, set `contract_version: 2`, and (b) sign `binding.json` with the qualification key → `binding.json.sig`. Until then the verifier fails closed (missing `binding.json.sig` / wrong contract_version) — never a silent pass.
