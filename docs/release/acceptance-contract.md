@@ -233,6 +233,50 @@ The tag-driven `release.yml` retains `require-qualification` + `require-acceptan
 as SHA-level defense; `release-staged.yml` is the digest-bound permanent path and
 supersedes `release.yml`'s build-at-publish model (cutover after reviewer sign-off).
 
+## Single authoritative release process (RSR) — owner decision APPROVED (#899)
+
+One digest-bound release path. Every customer-facing publication (image, Helm
+chart, binaries, GitHub release, Docker Hub mirror) is authorized by exactly one
+fail-closed gate, `scripts/release-gates/authorize-publication.sh`, invoked
+immediately before each distribution step. The gate distributes nothing; it
+verifies and either authorizes or refuses. STDD applies to the release
+architecture itself: these requirements are the spec, the gate is the
+implementation, and `tests/release_authorization_test.go` are the (executed)
+acceptance tests — including the mandated negative cases.
+
+| ID | Requirement |
+|----|-------------|
+| RSR-R001 | A release originates only from an **approved `main`** commit (lineage/ancestry gate). |
+| RSR-R002 | All release artifacts are **built once** from that commit; no rebuild downstream. |
+| RSR-R003 | The build records **immutable identities** (image digest, chart digest, binary SHA-256s), **checksums, signatures (cosign), SBOMs (syft), and SLSA provenance** — the artifact inventory. |
+| RSR-R004 | Qualification (G1–G6) runs against the **exact artifacts** that will be distributed (the recorded digests), never a source build. |
+| RSR-R005 | Qualification evidence **binds** to the `{source_sha, release_version, complete artifact inventory}` tuple; a mismatch in any is fatal. |
+| RSR-R006 | Publication **promotes** the qualified artifacts (retag/copy the same digest) — **never rebuilds or substitutes** (`PUBLISH_DIGEST == CANDIDATE_IMAGE_DIGEST`). |
+| RSR-R007 | Artifact **integrity is verified at every distribution destination** (GHCR, Docker Hub, chart registry, GitHub release) against the recorded digest/checksum. |
+| RSR-R008 | **All existing distribution channels + capabilities are preserved** — image, Helm chart, binaries, GitHub release, Docker Hub mirror, cosign/SBOM/provenance. GA functionality is never removed as a shortcut. |
+| RSR-R009 | The **beta / rc / GA** channel distinction is preserved and explicit. |
+| RSR-R010 | A **beta/rc (prerelease) never updates `latest`/stable** (`MOVE_LATEST` refused for non-GA channels). |
+| RSR-R011 | Customer-facing publication requires **explicit owner approval** (the `production` GitHub Environment; `OWNER_APPROVED=true` only when that gate released it). |
+| RSR-R012 | The gate **fails closed** when evidence is missing, incomplete, or mismatched — any ambiguity refuses publication. |
+| RSR-R013 | **No entry point bypasses the gate** — manual dispatch, tag creation, workflow reruns, and any other trigger route through the same authorization; the legacy tag-triggered rebuild-and-publish path is retired as an alternative route to customer publication. |
+
+**Invariant (fail-closed):** absent complete, matching, owner-approved evidence
+binding the exact artifacts, **nothing is published** — on any trigger.
+
+**Mandated negative tests (executed in the `test` leg, `tests/release_authorization_test.go`):**
+an **unqualified artifact** (no evidence), a **different/substituted digest**, a
+**source-only green CI run** (green but no digest/gate/artifact binding), and an
+**unauthorized attempt** (no owner approval) each **cannot** result in
+publication — plus a prerelease-cannot-move-latest guard and an
+incomplete-inventory guard. A positive control proves a fully-qualified,
+owner-approved, digest-matched request authorizes.
+
+**Rollout:** RSR-R001..R012 are enforced by the authorization gate + its tests
+now. RSR-R013 (retiring `release.yml`'s `push: tags` rebuild-publish and routing
+chart/binaries/GitHub-release/Docker-Hub through the staged `promote` keyed to
+the qualified digest) is the workflow-wiring step, landed after incremental
+independent review so GA distribution is migrated, not dropped.
+
 ## Analyzer compatibility — publication gate
 
 Compatibility with the **exact currently distributed Analyzer artifact** is a
