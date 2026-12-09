@@ -63,3 +63,67 @@ uid (the shipped non-root posture over a root-owned bind mount).
 - The message does **not** contain "wal".
 
 **Test:** `TestPreflightWritable_NotWritable`
+
+---
+
+### TC-EDW-01: Writable export directory passes
+
+**Rule:** RULE-EDW-01 — Normal
+
+**Scenario:** Scheduled export targets a local directory that exists and is
+writable by the current user.
+
+**Given:**
+- A writable directory `dir`.
+
+**When:**
+- `PreflightExportDirWritable(dir)` is called.
+
+**Then:**
+- It returns `nil`.
+
+**Test:** `TestPreflightExportDirWritable_WritableDir`
+
+---
+
+### TC-EDW-02: Missing export directory is self-provisioned
+
+**Rule:** RULE-EDW-01 — Boundary
+
+**Scenario:** The configured local `export_dest` does not yet exist; Signals
+owns the output directory and creates it.
+
+**Given:**
+- A path `dir/nested/out` whose parent segments do not exist.
+
+**When:**
+- `PreflightExportDirWritable(dir/nested/out)` is called.
+
+**Then:**
+- It returns `nil`.
+- The directory now exists and is a directory.
+
+**Test:** `TestPreflightExportDirWritable_SelfProvisionsMissingDir`
+
+---
+
+### TC-EDW-03: Non-writable export directory fails with the remedy
+
+**Rule:** RULE-EDW-03 — Invalid / Failure
+
+**Scenario:** The local `export_dest` exists but is not writable by the
+current uid (the shipped non-root posture over a root-owned bind mount).
+
+**Given:**
+- A directory created mode `0o500` (not writable), run as non-root.
+
+**When:**
+- `PreflightExportDirWritable(dir)` is called.
+
+**Then:**
+- It returns a non-nil error.
+- The message contains "not writable", names the "uid", and names the K8s
+  "fsGroup" remedy.
+- No `.signals-export-writecheck-*` probe file is left behind.
+
+**Test:** `TestPreflightExportDirWritable_NotWritable`

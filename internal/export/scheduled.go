@@ -279,8 +279,12 @@ func (e *ScheduledExporter) ExportLatest(ctx context.Context) ([]string, error) 
 	}
 	// Filesystem mode ensures the directory exists; S3 has no directories.
 	if e.s3 == nil {
+		_, statErr := os.Stat(e.dest)
 		if err := os.MkdirAll(e.dest, 0o755); err != nil {
 			return nil, fmt.Errorf("scheduled export: mkdir %s: %w", e.dest, err)
+		}
+		if os.IsNotExist(statErr) {
+			_ = os.Chmod(e.dest, 0o755) // #882: defeat umask on a self-provisioned dir
 		}
 	}
 	ids, err := e.builder.LatestTargetIDs()
@@ -322,12 +326,19 @@ func (e *ScheduledExporter) exportOne(ctx context.Context, targetID int64) (stri
 	// come from the same moment (#494).
 	ts := e.now().UTC()
 	name := e.exportFilenameAt(targetID, ts)
+	// SE-R017 (#865): auto-delivery MUST emit a single-snapshot-per-DB
+	// artifact. CollapseToLatestSnapshot keeps the full latest-per-collector
+	// run set (no coverage lost) but groups it under the one newest snapshot,
+	// so query_runs.ndjson carries a single snapshot_id and the Analyzer
+	// analyzes it instead of classifying it as a legacy multi-snapshot
+	// history_only export (which registered the DB but skipped stages 4..8).
+	opts := Options{TargetID: targetID, CollapseToLatestSnapshot: true}
 	// S3 mode (#472): buffer the target's export and upload it with a single
 	// PutObject. A completed PutObject is atomic — a consumer never sees a
 	// partial object — so no temp-file + rename is needed.
 	if e.s3 != nil {
 		var buf bytes.Buffer
-		if err := e.builder.WriteTo(&buf, Options{TargetID: targetID}); err != nil {
+		if err := e.builder.WriteTo(&buf, opts); err != nil {
 			return "", fmt.Errorf("write: %w", err)
 		}
 		// #494: opt-in date-partitioned key `<prefix>/YYYY/MM/DD/<file>`.
@@ -343,11 +354,20 @@ func (e *ScheduledExporter) exportOne(ctx context.Context, targetID int64) (stri
 	final := filepath.Join(e.dest, name)
 	tmp := filepath.Join(e.dest, "."+name+".tmp")
 
-	f, err := os.Create(tmp)
+	// #871 (SAR-R002): the scheduled export is a HANDOFF artifact — the
+	// Analyzer, running as a DIFFERENT uid in a separate container, must
+	// read it out of a shared inbox. So it is created 0644 (owner-write,
+	// world-read), NOT 0600: the snapshot carries no secrets (no customer
+	// rows, no credentials — targets hold a secret_ref pointer), and its
+	// authenticity is guaranteed by the signed manifest (SAR-R003/R004),
+	// not by filesystem permissions. World-read lets any pickup uid ingest
+	// it with zero cross-uid ownership config. The private at-rest files
+	// (db + sidecars + signing key + manual CLI `-o` output) stay 0600.
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 	if err != nil {
 		return "", fmt.Errorf("create temp: %w", err)
 	}
-	werr := e.builder.WriteTo(f, Options{TargetID: targetID})
+	werr := e.builder.WriteTo(f, opts)
 	cerr := f.Close()
 	if werr != nil {
 		_ = os.Remove(tmp)
@@ -360,6 +380,13 @@ func (e *ScheduledExporter) exportOne(ctx context.Context, targetID int64) (stri
 	if err := os.Rename(tmp, final); err != nil {
 		_ = os.Remove(tmp)
 		return "", fmt.Errorf("rename: %w", err)
+	}
+	// #871/#882: force 0644 explicitly. os.OpenFile's create mode is masked by
+	// the process umask, so a restrictive umask (e.g. 0077) would strip the
+	// world-read bit and break cross-UID pickup of the handoff ZIP. Chmod is
+	// not umask-masked, so the handoff is reliably world-readable (SAR-R002).
+	if err := os.Chmod(final, 0o644); err != nil {
+		return "", fmt.Errorf("chmod handoff 0644: %w", err)
 	}
 	return final, nil
 }

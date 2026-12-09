@@ -60,6 +60,68 @@ func PreflightWritable(path string) error {
 	return nil
 }
 
+// PreflightExportDirWritable ensures the scheduled-export destination directory
+// exists and is writable by the current process user, returning an actionable
+// error if not (Elevarq/Signals#882).
+//
+// The scheduled exporter writes each per-database ZIP by creating a temp file
+// in dest and renaming it into place (SE-R012). Over a root-owned bind mount
+// Signals (uid 10001) cannot create that temp file, so the export fails at
+// runtime with "create temp: ... permission denied" — fail-loud but LATE (the
+// first delivery), with no startup signal. This mirrors the data-directory
+// preflight (PreflightWritable) for the local export destination: it is called
+// at the config-validate phase BEFORE the collector/exporter starts, so a
+// non-writable export directory fails fast at boot with the real cause and the
+// fix, naming the current uid. It applies only to a LOCAL directory
+// destination — it is never called for an s3:// destination.
+//
+// Unlike PreflightWritable (which only probes an existing data directory), this
+// first `mkdir -p`s dest: the export destination is a plain output directory
+// Signals owns, and self-provisioning a missing path is the expected
+// convenience (#882). It still probes ACTUAL writability by creating and
+// removing a temp file (mode-bit inspection is unreliable under mounts/ACLs).
+func PreflightExportDirWritable(dest string) error {
+	// Whether Signals is self-provisioning the directory (it did not exist) vs.
+	// using an operator-provisioned one. This gates the #882 chmod below so we
+	// never silently widen the permissions of a directory the operator created.
+	_, statErr := os.Stat(dest)
+	selfProvisioned := os.IsNotExist(statErr)
+
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		return fmt.Errorf("export_dest directory %s could not be created by uid %d: %w — "+
+			"make it writable by the Signals runtime uid %d (docker: `chown %d %s` or a named "+
+			"volume; K8s: fsGroup %d)", dest, os.Getuid(), err, os.Getuid(), os.Getuid(), dest, os.Getuid())
+	}
+	if selfProvisioned {
+		// #882: MkdirAll's mode is masked by the process umask, so a restrictive
+		// umask (e.g. 0077) would leave a self-provisioned dir 0700 and block a
+		// different-UID consumer from traversing to the handoff ZIP. Chmod is not
+		// umask-masked. Only for a dir WE created: a pre-existing operator dir
+		// keeps its mode (the writability probe below is the real gate, so a
+		// genuinely non-writable dir still fails loud with the remedy).
+		_ = os.Chmod(dest, 0o755)
+	}
+
+	info, err := os.Stat(dest)
+	if err != nil {
+		return fmt.Errorf("export_dest directory %s is not accessible: %w", dest, err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("export_dest %s is not a directory", dest)
+	}
+
+	probe, err := os.CreateTemp(dest, ".signals-export-writecheck-*")
+	if err != nil {
+		return fmt.Errorf("export_dest directory %s is not writable by uid %d — "+
+			"make it writable by the Signals runtime uid %d (docker: `chown %d %s` or a named "+
+			"volume; K8s: fsGroup %d)", dest, os.Getuid(), os.Getuid(), os.Getuid(), dest, os.Getuid())
+	}
+	name := probe.Name()
+	_ = probe.Close()
+	_ = os.Remove(name)
+	return nil
+}
+
 // DB wraps a sql.DB with Elevarq Signals-specific operations.
 type DB struct {
 	sql *sql.DB
@@ -127,9 +189,56 @@ func Open(path string, wal bool) (*DB, error) {
 			}
 			return nil, fmt.Errorf("enable WAL at %s: %w", path, err)
 		}
+	} else if !isMemoryDB(path) {
+		// SQLite defers file creation to the first statement; without WAL
+		// there is no PRAGMA above, so force the file into existence with a
+		// trivial write pragma. Then the chmod below can set 0600 on it.
+		// An in-memory DB has no file, so this is skipped for it.
+		if _, err := sqlDB.Exec("PRAGMA user_version"); err != nil {
+			sqlDB.Close()
+			if strings.Contains(err.Error(), "unable to open database file") {
+				return nil, fmt.Errorf("cannot open database at %s (uid %d) — the data "+
+					"directory %s is not writable; mount a writable volume (chart: "+
+					"persistence + fsGroup; docker: chown the bind mount to the container "+
+					"user): %w", path, os.Getuid(), filepath.Dir(path), err)
+			}
+			return nil, fmt.Errorf("initialize database at %s: %w", path, err)
+		}
+	}
+
+	// #864 (SAR-R001): the snapshot store holds moderately-sensitive
+	// metadata (schema DDL, catalog stats, SQL text). SQLite creates the
+	// db file and its WAL/SHM sidecars at the driver default (umask-derived,
+	// typically 0644/0664), leaving them group/world readable on a shared
+	// volume. Tighten to 0600. The main db file must be present now (the
+	// pragma above opened it), so a chmod failure there is loud; the
+	// sidecars may not exist yet (created on first WAL write), so a missing
+	// sidecar is not an error. An in-memory DB has no on-disk file, so file
+	// permissions do not apply and the whole block is skipped.
+	if !isMemoryDB(path) {
+		if err := os.Chmod(path, 0o600); err != nil {
+			sqlDB.Close()
+			return nil, fmt.Errorf("restrict permissions on database %s: %w", path, err)
+		}
+		for _, sidecar := range []string{path + "-wal", path + "-shm"} {
+			if cerr := os.Chmod(sidecar, 0o600); cerr != nil && !os.IsNotExist(cerr) {
+				sqlDB.Close()
+				return nil, fmt.Errorf("restrict permissions on database sidecar %s: %w", sidecar, cerr)
+			}
+		}
 	}
 
 	return &DB{sql: sqlDB}, nil
+}
+
+// isMemoryDB reports whether path addresses an in-memory SQLite database,
+// which has no on-disk file to force-create or chmod (SAR-R001 applies only
+// to file-backed stores). Covers the bare ":memory:" form and the URI forms
+// carrying mode=memory / ":memory:".
+func isMemoryDB(path string) bool {
+	return path == ":memory:" ||
+		strings.Contains(path, "mode=memory") ||
+		strings.Contains(path, ":memory:")
 }
 
 // Close closes the underlying database.

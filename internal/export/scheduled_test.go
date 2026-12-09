@@ -26,6 +26,9 @@ type fakeWriter struct {
 	payloadFor func(targetID int64) []byte
 	err        error
 	failFor    map[int64]bool // targets whose WriteTo should fail
+	// capturedOpts records every Options the exporter passed to WriteTo, so a
+	// test can assert the delivery scope (e.g. SE-R017 CollapseToLatestSnapshot).
+	capturedOpts []Options
 }
 
 func (f *fakeWriter) LatestTargetIDs() ([]int64, error) {
@@ -33,6 +36,7 @@ func (f *fakeWriter) LatestTargetIDs() ([]int64, error) {
 }
 
 func (f *fakeWriter) WriteTo(w io.Writer, opts Options) error {
+	f.capturedOpts = append(f.capturedOpts, opts)
 	if f.err != nil {
 		return f.err
 	}

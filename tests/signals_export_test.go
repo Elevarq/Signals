@@ -187,6 +187,12 @@ func TestExportManifestCoversEveryEntryWithMatchingDigest(t *testing.T) {
 			}
 			continue
 		}
+		// #864 (SAR-R003): the detached signature over manifest.json is NOT
+		// digested by the manifest itself (a manifest cannot cover its own
+		// signature), so exclude it from the covered-entry check below.
+		if f.Name == "manifest.json.sig" {
+			continue
+		}
 		entryBytes[f.Name] = data
 	}
 	if !manifestSeen {

@@ -207,7 +207,11 @@ func VerifyExportReconciliation(s QualSnapshot, z QualExport, expected []string,
 	}
 
 	for _, m := range z.MemberNames {
-		if m == "manifest.json" {
+		// SAR-R003: the manifest digests every entry EXCEPT itself and its
+		// detached Ed25519 signature, so neither manifest.json nor
+		// manifest.json.sig is expected in the digest map. (manifest.json.sig
+		// arrived with the main-line snapshot signing merged into this baseline.)
+		if m == "manifest.json" || m == "manifest.json.sig" {
 			continue
 		}
 		if z.ManifestNames[m] == "" {

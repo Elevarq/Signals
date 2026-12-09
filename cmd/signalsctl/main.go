@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -44,6 +46,8 @@ func newRootCmd() *cobra.Command {
 	root.AddCommand(exportCmd())
 	root.AddCommand(doctorCmd())
 	root.AddCommand(connectCmd())
+	root.AddCommand(addTargetCmd())
+	root.AddCommand(printGrantCmd())
 
 	return root
 }
@@ -249,7 +253,7 @@ func exportCmd() *cobra.Command {
 		snapshotID string
 		since      string
 		until      string
-		targetID   int64
+		targetRef  string
 	)
 	cmd := &cobra.Command{
 		Use:   "export",
@@ -270,7 +274,8 @@ Use the selector flags below to widen or narrow the scope:
   --snapshot-id <id>          include exactly one snapshot. Mutually
                               exclusive with --all. Unknown id → 404.
   --since/--until <RFC3339>   restrict to a half-open time window.
-  --target-id <int>           narrow any of the above to a single target.
+  --target-id <id-or-name>    narrow any of the above to a single target,
+                              by numeric id OR target name.
 
 Spec: features/signals/specification.md (R084..R086).`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -293,8 +298,17 @@ Spec: features/signals/specification.md (R084..R086).`,
 			if until != "" {
 				q.Set("until", until)
 			}
-			if targetID > 0 {
-				q.Set("target_id", strconv.FormatInt(targetID, 10))
+			// OGF-R005/R006 (#870): --target-id accepts the numeric id OR a
+			// target name. A name is resolved to its id via /status so the
+			// operator no longer runs `status` to map name -> id first.
+			if strings.TrimSpace(targetRef) != "" {
+				id, rerr := resolveTargetID(targetRef)
+				if rerr != nil {
+					return rerr
+				}
+				if id > 0 {
+					q.Set("target_id", strconv.FormatInt(id, 10))
+				}
 			}
 			path := "/export"
 			if encoded := q.Encode(); encoded != "" {
@@ -315,7 +329,9 @@ Spec: features/signals/specification.md (R084..R086).`,
 				output = fmt.Sprintf("signals-export-%s.zip", time.Now().UTC().Format("20060102-150405"))
 			}
 
-			f, err := os.Create(output)
+			// #864 (SAR-R002): the export carries moderately-sensitive
+			// snapshot metadata — write it 0600, not the umask default.
+			f, err := os.OpenFile(output, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 			if err != nil {
 				return fmt.Errorf("create output file: %w", err)
 			}
@@ -336,8 +352,76 @@ Spec: features/signals/specification.md (R084..R086).`,
 	cmd.Flags().StringVar(&snapshotID, "snapshot-id", "", "include exactly one snapshot by id")
 	cmd.Flags().StringVar(&since, "since", "", "include snapshots collected at or after this RFC3339 timestamp")
 	cmd.Flags().StringVar(&until, "until", "", "include snapshots collected at or before this RFC3339 timestamp")
-	cmd.Flags().Int64Var(&targetID, "target-id", 0, "narrow the export to a single target (0 = all targets)")
+	cmd.Flags().StringVar(&targetRef, "target-id", "", "narrow the export to a single target by numeric id OR name (empty = all targets)")
 	return cmd
+}
+
+// resolveTargetID resolves a --target-id value (OGF-R005/R006): a positive
+// integer is used verbatim as the id; otherwise the value is treated as a
+// target name and resolved against the daemon's /status targets. An unknown
+// name is a usage error that lists the known names and issues no export; an
+// integer-looking value is always the id (so a target literally named like a
+// number is addressed by its id). Returns 0 with no error only for an empty
+// ref (caller guards that separately).
+func resolveTargetID(ref string) (int64, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return 0, nil
+	}
+	if id, err := strconv.ParseInt(ref, 10, 64); err == nil {
+		if id <= 0 {
+			return 0, usageError{msg: fmt.Sprintf("invalid --target-id %q: id must be a positive integer", ref)}
+		}
+		return id, nil
+	}
+
+	targets, err := fetchStatusTargets()
+	if err != nil {
+		return 0, fmt.Errorf("resolve --target-id %q: %w", ref, err)
+	}
+	var names []string
+	for _, t := range targets {
+		names = append(names, t.name)
+		if t.name == ref {
+			return t.id, nil
+		}
+	}
+	sort.Strings(names)
+	return 0, usageError{msg: fmt.Sprintf(
+		"unknown target name %q; known targets: %s", ref, strings.Join(names, ", "))}
+}
+
+// statusTarget is the (id, name) pair resolveTargetID needs from /status.
+type statusTarget struct {
+	id   int64
+	name string
+}
+
+// fetchStatusTargets reads the daemon's /status and returns its targets'
+// (id, name) pairs. /status already carries both fields per target.
+func fetchStatusTargets() ([]statusTarget, error) {
+	resp, err := apiGet("/status")
+	if err != nil {
+		return nil, fmt.Errorf("status request failed: %w", err)
+	}
+	defer resp.Body.Close()
+	if err := checkSuccess(resp, "status"); err != nil {
+		return nil, err
+	}
+	var data struct {
+		Targets []struct {
+			ID   int64  `json:"id"`
+			Name string `json:"name"`
+		} `json:"targets"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
+		return nil, fmt.Errorf("decode status response: %w", err)
+	}
+	out := make([]statusTarget, 0, len(data.Targets))
+	for _, t := range data.Targets {
+		out = append(out, statusTarget{id: t.ID, name: t.Name})
+	}
+	return out, nil
 }
 
 // checkSuccess returns an error if resp's status is not 2xx, including the

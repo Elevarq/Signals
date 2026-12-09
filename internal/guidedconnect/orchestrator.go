@@ -25,6 +25,19 @@ type Options struct {
 	// config.SupportedAuthMethods.
 	AuthMethod string
 
+	// SSLMode is the libpq TLS mode for the diagnostic connection and the
+	// emitted block. Empty defaults to "verify-full" (INV005, secure default).
+	// An operator may lower it (e.g. "disable") to onboard a self-hosted
+	// non-TLS PostgreSQL (#881); for the cloud/IAM methods a weaker mode is
+	// rejected downstream by config validation. Must be a valid libpq value.
+	SSLMode string
+
+	// PasswordEnv, when non-empty, names an environment variable holding the
+	// password for non-interactive `password` authentication (#881). Its value
+	// is read via Getenv and used for the diagnostic; it is never printed or
+	// written to the emitted block (INV001). When empty, the TTY prompt is used.
+	PasswordEnv string
+
 	// Method-specific, non-secret fields mirroring the per-target config.
 	Region                       string
 	AzureClientID                string
@@ -120,6 +133,18 @@ func Run(ctx context.Context, opts Options, deps Deps) (Outcome, error) {
 			opts.AuthMethod, strings.Join(config.SupportedAuthMethods, ", "))}
 	}
 
+	// #881: resolve the TLS mode. Empty keeps the secure default (verify-full,
+	// INV005); a supplied mode must be a valid libpq value. An invalid value is
+	// a usage error (exit 2) — no connection is attempted.
+	sslMode := opts.SSLMode
+	if sslMode == "" {
+		sslMode = "verify-full"
+	}
+	if !config.ValidSSLMode(sslMode) {
+		return Outcome{}, &UsageError{Msg: fmt.Sprintf("invalid --sslmode %q (valid: %s)",
+			opts.SSLMode, strings.Join(config.SSLModeList(), ", "))}
+	}
+
 	detect := deps.Detect
 	if detect == nil {
 		detect = Detect
@@ -160,6 +185,19 @@ func Run(ctx context.Context, opts Options, deps Deps) (Outcome, error) {
 		method = det.Method
 	}
 
+	// #881 defect fix: guided diagnostics MUST NOT permit TLS below the
+	// daemon's enforced floor. The daemon hard-requires sslmode=verify-full for
+	// every credential-resolver method (aws_rds_iam, azure_entra,
+	// gcp_cloudsql_iam, secret_store, mtls — ValidateProdTLS). A guided run that
+	// connected with a weaker --sslmode would "succeed" here and then be
+	// rejected at daemon startup, so enforce the same floor at diagnosis time
+	// for the effective (overridden or detected) method.
+	if (config.TargetConfig{AuthMethod: method}).RequiresCredentialResolver() && sslMode != "verify-full" {
+		return Outcome{}, &UsageError{Msg: fmt.Sprintf(
+			"auth_method %q requires sslmode=verify-full (got %q); cloud/IAM/vault/mTLS methods cannot lower TLS below the daemon's enforced policy",
+			method, sslMode)}
+	}
+
 	name := opts.Name
 	if name == "" {
 		name = deriveName(opts.Host)
@@ -171,7 +209,7 @@ func Run(ctx context.Context, opts Options, deps Deps) (Outcome, error) {
 		Port:                         port(opts.Port),
 		DBName:                       opts.DBName,
 		User:                         opts.User,
-		SSLMode:                      "verify-full", // INV005
+		SSLMode:                      sslMode, // INV005 default verify-full; --sslmode may lower it for password (#881)
 		SSLRootCertFile:              opts.SSLRootCert,
 		AuthMethod:                   method,
 		Region:                       opts.Region,
@@ -187,6 +225,17 @@ func Run(ctx context.Context, opts Options, deps Deps) (Outcome, error) {
 	// The CLI prompts on a TTY and passes opts.Password; without one we
 	// report CONNECT-FC006 rather than dialing with no credential.
 	if method == config.AuthMethodPassword {
+		// #881: non-interactive password via --password-env. Read the named
+		// variable through the injected Getenv (never printed/persisted); an
+		// unset/empty variable leaves Password empty so the prompt fallback or
+		// the CONNECT-FC006 guidance below applies — not a crash.
+		if opts.Password == "" && opts.PasswordEnv != "" {
+			getenv := opts.Getenv
+			if getenv == nil {
+				getenv = os.Getenv
+			}
+			opts.Password = getenv(opts.PasswordEnv)
+		}
 		if opts.Password == "" && opts.PasswordPrompt != nil {
 			pw, err := opts.PasswordPrompt()
 			if err != nil {
@@ -220,7 +269,7 @@ func Run(ctx context.Context, opts Options, deps Deps) (Outcome, error) {
 			Success:     true,
 			Method:      method,
 			Detection:   det,
-			Message:     fmt.Sprintf("connected to %s as %s with %s (verify-full) and the role passed the read-only safety check.", tgt.ConnIdentity(), tgt.User, method),
+			Message:     fmt.Sprintf("connected to %s as %s with %s (sslmode=%s) and the role passed the read-only safety check.", tgt.ConnIdentity(), tgt.User, method, tgt.SSLMode),
 			ConfigBlock: block,
 		}
 		if opts.WritePath != "" {

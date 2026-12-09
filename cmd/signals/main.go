@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -104,6 +105,24 @@ func run() error {
 			"phase", "data_dir_writable",
 		)
 		return err
+	}
+
+	// Early preflight: when scheduled export targets a LOCAL directory, that
+	// directory must be self-provisioned (mkdir -p) and writable by the current
+	// user before the exporter runs (Elevarq/Signals#882). A root-owned export
+	// dest otherwise surfaces LATE at the first delivery as "create temp: ...
+	// permission denied" — fail-loud but with no startup signal. Failing here at
+	// the config-validate phase names the real cause and the fix. The check is
+	// skipped for an s3:// destination (no local directory to provision/probe;
+	// the AWS credential/permission path is validated at delivery).
+	if cfg.Signals.ScheduledExportEnabled() && !cfg.Signals.ExportDestIsS3() {
+		if err := db.PreflightExportDirWritable(cfg.Signals.ExportDest); err != nil {
+			safety.AuditLog("config_validated",
+				"status", "error",
+				"phase", "export_dir_writable",
+			)
+			return err
+		}
 	}
 
 	// Audit posture: high-sensitivity gate state and target enable/disable
@@ -248,6 +267,10 @@ func run() error {
 
 	// Initialize exporter (no license gating).
 	exporter := export.NewBuilder(store, instanceID)
+	// #864 (SAR-R005): resolve/persist the export-signing key beside the
+	// database so the signed manifest's public_key is stable across
+	// restarts (a consumer can pin it). SIGNALS_EXPORT_SIGNING_KEY overrides.
+	exporter.SetSigningKeyDir(filepath.Dir(cfg.Database.Path))
 	exporter.SetHighSensitivityCollectorsEnabled(cfg.Signals.HighSensitivityCollectorsEnabled)
 	exporter.SetStructuralQueryTextEnabled(cfg.Signals.CollectNormalizedQueryText)
 	exporter.SetExportPerCollectorFiles(cfg.Signals.ExportPerCollectorFiles)

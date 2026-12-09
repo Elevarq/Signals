@@ -607,24 +607,31 @@ transaction on the dead conn) — the cycle shall **degrade to a partial
 snapshot**, never discard the whole target. Specifically:
 
 - The collector whose query triggered the loss is recorded `failed`
-  (its real error), exactly as any other failed collector.
+  (its real error / R012 taxonomy), exactly as any other failed
+  collector.
 - Every remaining due collector is recorded `skipped` with
-  `reason=connection_lost` (the R108 completeness mechanism), so the
-  status inventory is complete and the loss is visible per collector.
+  `reason=connection_lost` — the same completeness mechanism as R108's
+  `budget_exhausted`, so the status inventory is complete and the loss
+  is visible per collector.
 - The now-impossible transaction commit is **skipped** (the read-only
   transaction died with the connection; nothing was ever written to
-  PostgreSQL — the read-only invariant is preserved), and the snapshot
-  collected before the loss is persisted (R077 atomic).
-- The cycle status is `partial` when any collector succeeded, or
-  `failed` when none did (R108 / MKR-R005) — but a snapshot with its
-  complete inventory is ALWAYS persisted, and `/status` surfaces the
-  real per-target reason (SIGNALS-R128/#681).
+  PostgreSQL — the read-only posture of R013/R017/R021 is preserved),
+  and the snapshot collected before the loss is persisted (R077 atomic).
+- The cycle status is `partial` when a collector was recorded failed or
+  a `connection_lost` skip occurred, or `failed` when none succeeded
+  (R108 / MKR-R005); a snapshot with its complete inventory is ALWAYS
+  persisted, so a healthy, reachable target can never silently yield
+  zero data, and `/status` surfaces the real per-target reason
+  (SIGNALS-R128/#681).
 
-Before this requirement the dead-conn rollback returned a hard error
-and discarded the entire target snapshot every cycle — so under extreme
-contention an RDS/Postgres target went dark after stand-up while healthy
-collectors' data was thrown away (Elevarq/timeseries-demo#643,
-Elevarq/Signals#705).
+Before this requirement the dead-conn savepoint rollback returned a
+hard error and discarded the entire target snapshot every cycle — so
+under extreme contention / load an RDS/Postgres target went dark after
+stand-up (silently yielded NO data) while its healthy collectors'
+results were thrown away (Elevarq/Signals#682/#705,
+Elevarq/timeseries-demo#643). The per-query server-side timeout (R128/
+R012) keeps the connection alive for the common over-budget case; R129
+is the backstop for when it genuinely closes.
 
 **SIGNALS-R109**: A disabled or removed target shall not appear in
 the default export or in `signalsctl status`. Specifically:

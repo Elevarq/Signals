@@ -55,6 +55,19 @@ guidance.
 - **Method-specific optional flags** mirroring the per-target config:
   `--region`, `--azure-client-id`, `--gcp-impersonate-service-account`,
   `--secret-ref`, `--sslcert` / `--sslkey`, `--sslrootcert-file`.
+- **`--sslmode`** (optional; default `verify-full`) — the libpq TLS mode for
+  the diagnostic connection and the emitted block, one of
+  `disable | allow | prefer | require | verify-ca | verify-full`. The default
+  keeps the secure floor; an operator onboarding a **self-hosted non-TLS**
+  PostgreSQL may lower it (e.g. `--sslmode=disable`). The cloud/IAM methods
+  (`aws_rds_iam`, `azure_entra`, `gcp_cloudsql_iam`, `secret_store`, `mtls`)
+  still require `verify-full`; config validation rejects a weaker mode for
+  those at load time, so the relaxation is only usable for `password`.
+- **`--password-env`** (optional) — the name of an environment variable
+  holding the password, for **non-interactive** `password` authentication
+  (CI / scripted onboarding). The variable's value is read via the injected
+  `Getenv`, used for the diagnostic, and never printed or written to the
+  emitted block (INV001). When unset, the existing TTY prompt is used.
 - **`--write <path>`** (optional) — append the verified target block to a
   config file. Default is **dry-run**: print the block, write nothing.
 - **Ambient cloud identity / environment** — read (never configured as a
@@ -95,9 +108,10 @@ detection (e.g. multiple cloud identities) is reported, not guessed
 
 ```
 1. detect      -> propose auth_method (or honour --auth-method)
-2. resolve     -> invoke the selected provider's Resolve() (mint/fetch/load)
+2. resolve     -> invoke the selected provider's Resolve() (mint/fetch/load);
+                  for password, read --password-env when set, else prompt (TTY)
 3. diagnose    -> run the existing doctor connection test (C3/C4) over the
-                  resolved credential, sslmode=verify-full
+                  resolved credential, sslmode=--sslmode (default verify-full)
 4. role-safety -> ValidateRoleSafety on the connected role (INV005)
 5. guidance    -> if a step fails for a missing login mapping, print the exact
                   grant for the selected method (owned by the provider specs'
@@ -128,9 +142,16 @@ redacted message.
 - **SIGNALS-CONNECT-INV004 (single method)**: Exactly one `auth_method` is
   selected per run; only that method's flags/config are read. (Instance of
   keystone INV006.)
-- **SIGNALS-CONNECT-INV005 (verify-full)**: The diagnostic connection and
-  the emitted config use `sslmode=verify-full` for every credential-bearing
-  method, consistent with the providers' transport floor (INV003).
+- **SIGNALS-CONNECT-INV005 (verify-full default; secure by default)**: The
+  diagnostic connection and the emitted config default to
+  `sslmode=verify-full`, the transport floor for every credential-bearing
+  method (INV003). An operator MAY lower the mode with `--sslmode` to onboard a
+  **self-hosted non-TLS** PostgreSQL (#881); the chosen mode is used verbatim
+  for both the diagnostic and the emitted block. For the cloud/IAM methods a
+  weaker mode is rejected downstream by config validation (every such method
+  requires `verify-full`), so the relaxation is effective only for the
+  `password` method. The default — and therefore the behaviour when `--sslmode`
+  is unset — is unchanged from before #881: `verify-full`.
 
 ## Failure Conditions
 
@@ -153,7 +174,10 @@ redacted message.
   config block.
 - **CONNECT-FC006 (no method possible)**: no cloud identity and no
   password/cert source supplied → guide the operator to provide one
-  (`password` source or `--sslcert`/`--sslkey`).
+  (`password` source — `--password-env` or an interactive prompt — or
+  `--sslcert`/`--sslkey`). A `--password-env` naming a variable that is unset
+  or empty is treated as no password source (the operator is guided), not a
+  crash.
 
 ## Non-Functional Requirements
 
@@ -196,6 +220,18 @@ redacted message.
   or explicit selection is possible — `aws_rds_iam`, `azure_entra`,
   `gcp_cloudsql_iam` by detection; `secret_store` and `mtls` by explicit
   flags; `password` as the no-cloud fallback.
+- **CONNECT-AC009 (normal — self-hosted non-TLS + password-env)**: with
+  `--sslmode=disable --password-env <VAR>` against a non-TLS password target,
+  `connect auto` reads the password from `<VAR>` (no prompt), connects over
+  `sslmode=disable`, passes the role-safety check, and emits a config block
+  whose `sslmode:` is `disable` — with no credential in the output (#881).
+- **CONNECT-AC010 (boundary — default unchanged)**: with neither `--sslmode`
+  nor `--password-env` set, the diagnostic and the emitted block use
+  `sslmode: verify-full` and the password fallback still prompts on a TTY —
+  byte-identical to the pre-#881 behaviour (no regression).
+- **CONNECT-AC011 (invalid — bad sslmode)**: `--sslmode=bogus` is rejected as a
+  usage error (exit 2) naming the valid libpq modes; no connection is
+  attempted.
 
 ## Proposed Tests (derived; written failing before implementation)
 
@@ -209,6 +245,9 @@ redacted message.
 | over-privileged role → failed-check report, no success block | CONNECT-AC006 | unit (fake ValidateRoleSafety) |
 | dry-run mutates nothing; `--write` appends only the block | CONNECT-AC007 | unit (fs fixture) |
 | coverage across all six auth_methods | CONNECT-AC008 | unit |
+| self-hosted non-TLS + `--sslmode=disable` `--password-env` succeeds, block echoes sslmode | CONNECT-AC009 | unit (fake diagnose + Getenv) |
+| unset `--sslmode`/`--password-env` keeps verify-full + prompt (no regression) | CONNECT-AC010 | unit |
+| invalid `--sslmode` is a usage error naming valid modes | CONNECT-AC011 | unit |
 | live guided connect on a real cloud target | CONNECT-AC001 | smoke (env-gated, build-tagged) |
 
 ## Safety Impact

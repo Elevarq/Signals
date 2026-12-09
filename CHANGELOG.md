@@ -6,6 +6,164 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.0.0-beta.4] - 2026-12-08
+
+Recovery release. Beta.2 and Beta.3 were published from the PostgreSQL-only
+`main` line and silently dropped the entire multi-engine implementation
+(MySQL, MariaDB, SingleStore, ClickHouse) that shipped in Beta.1 — a release
+engineering failure. **Beta.2 and Beta.3 are defective and withdrawn from
+customer distribution; their tags and artifacts are retained only for incident
+investigation.** Beta.4 consolidates the Beta.1 multi-engine baseline
+(`db45491`) with the approved hardening improvements from the `main` line onto
+a single authoritative branch.
+
+### Added
+
+- Consolidated the multi-engine collection line (PostgreSQL, MySQL, MariaDB,
+  SingleStore, ClickHouse) with the `main`-line hardening work: signed snapshot
+  manifests, guided onboarding (`connect auto`, `add-target`, `print-grant`),
+  boot-time export-destination writability preflight, and the single-snapshot
+  scheduled-export artifact.
+
+### Fixed
+
+- **Export directory is created world-traversable (`0o755`) and snapshot
+  handoff files are forced to `0o644` independent of the process umask**, so a
+  different-UID consuming service can traverse the export directory and read the
+  handoff ZIP without cross-UID ownership configuration (#871, #882).
+- **Signed snapshot manifest brought into conformance with the active
+  snapshot-at-rest-hardening specification** (#864).
+- **Guided connection diagnostics no longer permit lowering TLS below the
+  daemon's enforced policy for cloud/IAM authentication methods** (#881).
+
+## [2.0.0-beta.3] - 2026-12-08
+
+Onboarding + delivery robustness for self-hosted PostgreSQL: a boot-time
+export-destination writability preflight, and non-interactive `connect auto`
+for a plain non-TLS + password target.
+
+### Added
+
+- **Export-destination writability preflight (#882).** When scheduled export
+  targets a local directory, Signals now `mkdir -p`s it and verifies it is
+  writable by the runtime uid (10001) at startup, failing loud at boot with a
+  concrete remedy (chown to uid 10001, a named docker volume, or K8s
+  `fsGroup`) — instead of failing late at the first delivery with `create
+  temp: ... permission denied`. The check is skipped for `s3://` destinations.
+- **`connect auto --sslmode` / `--password-env` (#881).** `signalsctl connect
+  auto` can now onboard a plain self-hosted non-TLS + password PostgreSQL
+  non-interactively: `--sslmode` (one of `disable|allow|prefer|require|
+  verify-ca|verify-full`, default `verify-full` — the secure default is
+  unchanged) sets the TLS mode for both the diagnostic and the emitted config
+  block, and `--password-env NAME` reads the password from an environment
+  variable instead of prompting. The cloud/IAM methods still require
+  `verify-full` (enforced by config validation), so the relaxation applies
+  only to the `password` method; no credential is ever printed.
+
+## [2.0.0-beta.2] - 2026-12-08
+
+Beta of the 2.0.0 line. Hardens the snapshot store and makes the
+Signals→Analyzer snapshot handoff zero-config (no cross-uid chown), plus a
+guided onboarding flow.
+
+### Added
+
+- **Guided onboarding (#870).** `signalsctl add-target <dsn>` infers engine
+  and default port and validates connectivity; `signalsctl print-grant
+  --engine <...>` emits the exact least-privilege monitoring SQL (pg_monitor
+  for PostgreSQL; never a superuser); `--target-id` now accepts the target
+  name as well as the numeric id.
+- **Signed export manifest (#864).** Every export ZIP carries a
+  `manifest.json` + detached Ed25519 `manifest.json.sig`, so a snapshot is
+  tamper-evident and its origin is verifiable.
+
+### Changed
+
+- **Single-snapshot scheduled export (#865).** The scheduled / on-collect
+  export now emits a single-snapshot-per-database artifact (`snapshot_count`
+  == 1) so the Analyzer analyzes it instead of classifying a multi-snapshot
+  bundle as `history_only` and skipping analysis. Full collector coverage is
+  retained; manual `signalsctl export` scopes are unchanged.
+- **Zero-config cross-uid handoff (#871).** The scheduled handoff ZIP is
+  written `0644` (world-readable) so an Analyzer running as a different uid
+  reads it out of a shared inbox with no `chown` and no shared-group step;
+  trust is the signed manifest, not filesystem permissions. The private
+  at-rest files (SQLite db + `-wal`/`-shm` sidecars, the signing key, and the
+  manual CLI `-o` export) remain `0600`.
+
+### Security
+
+- **SQLite snapshot hardened at rest (#864).** The database and its sidecars
+  are created `0600`; the encrypted-volume production requirement is
+  documented (an unencrypted local path / `emptyDir` is unsupported for
+  production).
+
+## [1.9.0] - 2026-11-20
+
+PostgreSQL 19 GA support. Signals now collects from, and is live-CI-qualified
+against, the final PostgreSQL 19.0 release — PostgreSQL only (MySQL/MariaDB
+multi-engine collection remains on the POC branches and is not part of this
+release).
+
+### Added
+
+- **PostgreSQL 19 in the required live CI matrix (#815).** The `integration-pg`
+  job now exercises the full per-collector output/type contract against a live
+  GA `postgres:19` image under the non-superuser `signals` monitoring role,
+  alongside PG 14–18. PG 19 moves from *Experimental* to *Supported* in the
+  compatibility matrix, citing this live evidence.
+- **Per-object `stats_reset` projection for table and index collectors
+  (#817).** On PG 19, `pg_stat_user_tables` / `pg_stat_user_indexes` expose a
+  per-object `stats_reset` timestamp; the collectors now surface it (nullable,
+  capability-gated), so a downstream consumer can identify a counter reset even
+  after the cumulative counters catch back up. PG 14–18 emit a typed `NULL`
+  (row shape unchanged). Validated live, including a reset-after-catchup
+  acceptance fixture.
+
+### Changed
+
+- **Separate the actual server major from the compatible SQL baseline (#816).**
+  Capability gating (`MinPGVersion`) now keys on the *actual* connected server
+  major, while SQL override resolution uses a clamped catalog baseline. A
+  `MinPGVersion:19` collector therefore runs on a real PG 19 even while its SQL
+  resolves against the PG 18 baseline catalog. PG 14–18 behaviour is unchanged.
+
+## [1.8.0] - 2026-11-08
+
+Hardening and reliability release: credential-handling and transport
+hardening, Kubernetes/cloud deployment correctness, export integrity, and a
+new bounded audit-event retention control.
+
+### Added
+
+- **Audit event log retention (#726).** A dedicated `audit_retention_days`
+  setting (default 90; `0` keeps forever) bounds the audit event log
+  independently of snapshot retention, pruning events older than the window on
+  each cleanup cycle.
+
+### Security
+
+- **Redact credentials in `pg_settings` + HBA options before persistence
+  (#708, GA port).** Credential-bearing option values are scrubbed before they
+  reach the store or any export.
+- **Enforce production TLS policy on every config-install path (#711).** No
+  install path can silently weaken the required transport security.
+- **Scope credential caches by full source identity (#714).** A cached
+  credential can no longer be reused across a retargeted source.
+- **Bind the cloud collector API to the container interface (#719)**, not a
+  broader interface.
+- **NetworkPolicy egress covers all target ports + cloud/S3 integrations
+  (#727).**
+- **Honest collection-time sensitivity / unsafe provenance in exports (#729).**
+- **Verify pinned kube-linter and conftest release bytes before extraction
+  (#733)** — supply-chain integrity for the CI lint/policy tools.
+
+### Changed
+
+- **Config-only upgrades apply via a ConfigMap checksum annotation (#728)** so
+  a values-only change rolls pods without an image bump.
+- **`Recreate` deployment strategy for the single-writer collector store
+  (#718)** prevents two writers overlapping across a rollout.
 ## [2.0.0-beta.1] - 2026-11-28
 
 First 2.0 **beta** prerelease, cut from the `poc/multi-engine` integration
@@ -77,6 +235,57 @@ shared hardening batch carried from the 1.x line.
 
 ### Fixed
 
+- **Export integrity:** propagate ZIP finalization failures so a truncated
+  archive is never reported as success (#717); keep historical source identity
+  immutable when a target is retargeted (#716); bound, coalesce and decouple
+  scheduled-export delivery (#721); compare export time selectors as instants,
+  not RFC3339 text (#720).
+- **Connection/credential identity:** bind pools to connection identity so a
+  stale cycle cannot install an old-config pool (#715); diagnose config targets
+  via the shared credential resolver per `auth_method` (#722).
+- **Deployment:** resolve and verify the intended data disk before
+  mount/format (#713); make the GCP startup reconcile idempotent on
+  reboot/re-run (#732); retain the data PVC across uninstall and correct the
+  runbook (#712).
+- **Shutdown:** join the collector before closing the store (#731).
+- **Mid-cycle connection loss degrades to a partial snapshot (#682, GA port)**
+  rather than discarding the whole target.
+- **Docs:** correct the production CA config example key (#725); correct
+  `pause` help + spec summary to reflect persisted pause state (#734).
+
+## [1.7.0] - 2026-11-07
+
+### Added
+
+- **Real per-target collection error surfaced over `/status` (#681).** A
+  collection failure on a healthy database was previously undiagnosable: the
+  cycle error was flattened to the bare metric reason `internal` and the real
+  error was log-only. `/status` now emits a per-target `last_error`
+  (`category`, `message`, `at`) **only** when the last cycle failed, cleared on
+  recovery. `classifyFailureReason` maps connection/auth/privilege/TLS/timeout
+  errors to the `FailureReasonCode` taxonomy; `redactFailureMessage` scrubs any
+  embedded DSN userinfo and length-caps the text before persist, so no
+  credential ever reaches `/status` (INV-SIGNALS-07). Additive durable columns
+  via migration `007`. Collection, the circuit breaker, and the safety model
+  are unchanged.
+
+### Changed
+
+- **Capped exponential backoff for the circuit open-cooldown — never stop
+  collecting (#680).** When a target's circuit opens, the re-probe cooldown now
+  grows exponentially from the configured base and is capped at
+  `maxOpenCooldown` (R097-B), instead of a fixed cooldown. A persistently
+  failing target no longer either hammers the database every cycle or gets
+  stuck off — it backs off and keeps retrying within bounds.
+
+### Security
+
+- **Go toolchain 1.26.9 → 1.26.10 (#651)** to remediate GO-2026-6809.
+- **`golang.org/x/net` 0.61.0 → 0.62.0** to clear CVE-2026-78661 (`net/html`
+  denial-of-service, HIGH) flagged by the Trivy release gate. `govulncheck`
+  reports 0 reachable vulnerabilities after the bump.
+- Dependency group updates: `go-minor` groups (#664, #646) and GitHub Actions
+  minor group (#645).
 - **Apply target collection profiles to every non-PostgreSQL engine (#709).**
 - **Reconcile the production migration ledger so 1.x stores upgrade to 2.0
   (#710).**
@@ -212,6 +421,9 @@ shared hardening batch carried from the 1.x line.
   encryption is insecure by design, and there is no stdlib-only authenticated
   replacement (NFR001). An encrypted `sslkey` (legacy RFC-1423 or PKCS#8
   `ENCRYPTED PRIVATE KEY`) is now rejected at connect time with a clear,
+  redaction-safe message (FC-MTLS-003). **Migration:** supply an unencrypted
+  client key protected by the secret store and filesystem permissions. The
+  Helm `target.sslKeyPassphraseFile` value is removed.
   redaction-safe message (FC-MTLS-003). This is a **breaking change**.
   **Migration:** supply an unencrypted client key protected by the secret store
   and filesystem permissions. The Helm `target.sslKeyPassphraseFile` value is

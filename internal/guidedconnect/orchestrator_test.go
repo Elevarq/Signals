@@ -394,3 +394,53 @@ func asUsageError(err error, target **UsageError) bool {
 	}
 	return false
 }
+
+// TestRun_CloudIAMRejectsWeakTLS covers the #881 defect fix: guided diagnostics
+// MUST NOT permit a TLS mode below the daemon's enforced floor (verify-full)
+// for any credential-resolver method (aws_rds_iam, azure_entra,
+// gcp_cloudsql_iam, secret_store, mtls). A weak --sslmode is a usage error
+// before any connection is attempted, matching ValidateProdTLS — so a guided
+// run can never "succeed" with TLS the daemon will reject at startup.
+func TestRun_CloudIAMRejectsWeakTLS(t *testing.T) {
+	methods := []struct {
+		method string
+		opts   Options
+	}{
+		{config.AuthMethodAWSRDSIAM, Options{Region: "us-east-1"}},
+		{config.AuthMethodAzureEntra, Options{AzureClientID: "guid"}},
+		{config.AuthMethodGCPCloudSQLIAM, Options{}},
+		{config.AuthMethodSecretStore, Options{SecretRef: "arn:aws:secretsmanager:us-east-1:1:secret:db"}},
+		{config.AuthMethodMTLS, Options{SSLCert: "/c.pem", SSLKey: "/k.pem"}},
+	}
+	for _, weak := range []string{"disable", "allow", "prefer", "require"} {
+		for _, tc := range methods {
+			t.Run(tc.method+"/"+weak, func(t *testing.T) {
+				var cap capture
+				o := tc.opts
+				o.Host = "db.example.com"
+				o.DBName = "app"
+				o.User = "signals"
+				o.AuthMethod = tc.method
+				o.SSLMode = weak
+				o.Getenv = envFunc(nil)
+				_, err := Run(context.Background(), o, Deps{Diagnose: fakeDiagnoser(&cap, conntest.CategoryOK, "")})
+				var ue *UsageError
+				if !asUsageError(err, &ue) {
+					t.Fatalf("want *UsageError for %s sslmode=%s, got %T: %v", tc.method, weak, err, err)
+				}
+				if !strings.Contains(ue.Msg, "verify-full") {
+					t.Errorf("error should mention verify-full floor: %q", ue.Msg)
+				}
+			})
+		}
+	}
+	// Control: verify-full is accepted (enforcement does not over-reject).
+	var cap capture
+	if _, err := Run(context.Background(), Options{
+		Host: "db.example.com", DBName: "app", User: "signals",
+		AuthMethod: config.AuthMethodAWSRDSIAM, Region: "us-east-1",
+		SSLMode: "verify-full", Getenv: envFunc(nil),
+	}, Deps{Diagnose: fakeDiagnoser(&cap, conntest.CategoryOK, "")}); err != nil {
+		t.Fatalf("verify-full must be accepted for a cloud/IAM method: %v", err)
+	}
+}

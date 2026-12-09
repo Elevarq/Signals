@@ -46,10 +46,13 @@ func connectAutoCmd() *cobra.Command {
 			"\n" +
 			"Auto-detects the cloud platform and ambient identity, selects the\n" +
 			"right auth_method, resolves the credential (no secret is ever\n" +
-			"printed), runs the connection diagnostic with sslmode=verify-full,\n" +
+			"printed), runs the connection diagnostic with sslmode=verify-full\n" +
+			"(override with --sslmode to onboard a self-hosted non-TLS target),\n" +
 			"validates the role is read-only, and prints a ready-to-use target\n" +
 			"config block on success — or the exact grant / IAM binding to apply\n" +
-			"on a fixable gap. Spec: SIGNALS-CONNECT.\n" +
+			"on a fixable gap. For non-interactive password auth, pass\n" +
+			"--password-env NAME to read the password from an env var instead of\n" +
+			"prompting. Spec: SIGNALS-CONNECT.\n" +
 			"\n" +
 			"Default is dry-run (print only). Pass --write <path> to append the\n" +
 			"verified, secret-free block to a config file's targets: list.\n" +
@@ -92,6 +95,8 @@ func connectAutoCmd() *cobra.Command {
 	cmd.Flags().StringVar(&opts.DBName, "dbname", "", "Target database name")
 	cmd.Flags().StringVar(&opts.User, "user", "", "Role to authenticate as (required)")
 	cmd.Flags().StringVar(&opts.AuthMethod, "auth-method", "", "Override detection: password|aws_rds_iam|azure_entra|gcp_cloudsql_iam|secret_store|mtls")
+	cmd.Flags().StringVar(&opts.SSLMode, "sslmode", "", "libpq TLS mode: disable|allow|prefer|require|verify-ca|verify-full (default verify-full)")
+	cmd.Flags().StringVar(&opts.PasswordEnv, "password-env", "", "Name of an env var holding the password, for non-interactive password auth")
 	cmd.Flags().StringVar(&opts.Region, "region", "", "AWS region (aws_rds_iam)")
 	cmd.Flags().StringVar(&opts.AzureClientID, "azure-client-id", "", "User-assigned managed identity client ID (azure_entra)")
 	cmd.Flags().StringVar(&opts.GCPImpersonateServiceAccount, "gcp-impersonate-service-account", "", "Service account to impersonate (gcp_cloudsql_iam)")

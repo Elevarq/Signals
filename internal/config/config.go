@@ -1462,6 +1462,24 @@ var validSSLModes = map[string]bool{
 	"verify-full": true,
 }
 
+// sslModeOrder is the canonical libpq enum in increasing-strength order, used
+// to present the valid set to operators deterministically (e.g. the guided
+// `connect auto --sslmode` validation error, #881).
+var sslModeOrder = []string{"disable", "allow", "prefer", "require", "verify-ca", "verify-full"}
+
+// ValidSSLMode reports whether m is a valid libpq sslmode value, exported so
+// callers outside this package (e.g. the guided-connect orchestrator) validate
+// against the single canonical enum rather than duplicating it (#881).
+func ValidSSLMode(m string) bool { return validSSLModes[m] }
+
+// SSLModeList returns the valid libpq sslmode values in canonical
+// increasing-strength order, for presenting the set in a usage error (#881).
+func SSLModeList() []string {
+	out := make([]string, len(sslModeOrder))
+	copy(out, sslModeOrder)
+	return out
+}
+
 // weakSSLModes are sslmode values that do not provide adequate TLS
 // guarantees against MITM. Only verify-ca and verify-full count as
 // strong; require negotiates TLS but does not verify server identity.

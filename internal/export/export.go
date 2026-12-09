@@ -2,6 +2,7 @@ package export
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -137,6 +138,17 @@ type Options struct {
 	Until      string
 	SnapshotID string // R085: --snapshot-id
 	All        bool   // R085: --all
+	// CollapseToLatestSnapshot (SE-R017, #865) applies only to the R084
+	// default scope. When set, the latest-per-collector run set (full
+	// collector coverage, cadence-independent) is collapsed under the single
+	// newest snapshot for the target: every run's snapshot_id is re-stamped to
+	// that newest id and snapshots.ndjson / snapshot_count reflect that one
+	// snapshot. This produces a SINGLE-snapshot artifact (one distinct
+	// snapshot_id in query_runs.ndjson) that the Analyzer inbox analyzes
+	// rather than treating as a legacy multi-snapshot history_only export,
+	// without dropping any collector's latest run. The scheduled/on-collect
+	// exporter sets it; manual `signalsctl export` does not.
+	CollapseToLatestSnapshot bool
 }
 
 // CollectorStatusSchemaVersion is the schema version embedded in
@@ -164,6 +176,11 @@ type Builder struct {
 	highSensitivityCollectorsEnabled bool
 	collectNormalizedQueryText       bool // #647 structural-query opt-in state
 	perCollectorFiles                bool
+	// sg resolves the Ed25519 export-signing key once, lazily (#864,
+	// SAR-R005). Set by SetSigningKeyDir; nil until then. The daemon wires
+	// it to the database directory so the signed-manifest public key is
+	// stable across restarts.
+	sg *lazySigner
 }
 
 // exportScope is the request-specific scope of a single WriteTo call.
@@ -189,7 +206,32 @@ type exportScope struct {
 
 // NewBuilder creates a new export Builder.
 func NewBuilder(store *db.DB, instanceID string) *Builder {
-	return &Builder{store: store, instanceID: instanceID}
+	// Default to an ephemeral in-memory signing key so a Builder used in
+	// isolation (tests, one-shot tools) still produces a verifiable signed
+	// manifest. The daemon replaces this via SetSigningKeyDir before it
+	// starts serving. b.sg is set here (not lazily in signerFor) so the
+	// shared Builder's field is never mutated by a concurrent WriteTo
+	// (#864: the Builder is shared across concurrent GET /export requests).
+	return &Builder{store: store, instanceID: instanceID, sg: &lazySigner{ephemeral: true}}
+}
+
+// SetSigningKeyDir sets the directory from which the export-signing key is
+// resolved/persisted (#864, SAR-R005): SIGNALS_EXPORT_SIGNING_KEY if set,
+// else <dir>/export-signing.key (reused if present, generated+persisted at
+// 0600 otherwise). The daemon passes the database directory so the signed
+// manifest's public key shares the data volume and is stable across
+// restarts. Must be called before the first WriteTo.
+func (b *Builder) SetSigningKeyDir(dir string) {
+	b.sg = &lazySigner{dir: dir}
+}
+
+// signerFor returns the resolved export signer. b.sg is always non-nil
+// (NewBuilder initializes it to an ephemeral signer; SetSigningKeyDir
+// replaces it before serving), so this never mutates the shared Builder and
+// is safe under concurrent WriteTo. The lazySigner resolves the key once
+// via sync.Once (SAR-R005).
+func (b *Builder) signerFor() (*signer, error) {
+	return b.sg.get()
 }
 
 // SetCollectorStatus provides collector execution status data for
@@ -256,8 +298,16 @@ type zipCreator interface {
 // ManifestName is the ZIP entry carrying the per-file integrity manifest.
 const ManifestName = "manifest.json"
 
-// ManifestVersion is the schema version of manifest.json.
-const ManifestVersion = 1
+// ManifestSigName is the ZIP entry carrying the detached Ed25519
+// signature (lowercase hex) over the exact bytes of ManifestName
+// (#864, SAR-R003/R004). It is the final entry in the archive.
+const ManifestSigName = "manifest.json.sig"
+
+// ManifestVersion is the schema version of manifest.json. v2 (#864) adds
+// the signing fields — an embedded Ed25519 public_key and a companion
+// manifest.json.sig — on top of the v1 per-file sha256 digest list, which
+// is unchanged so a digests-only consumer still reads it.
+const ManifestVersion = 2
 
 // hashingZip wraps a *zip.Writer and tees every entry's bytes through a
 // SHA-256 hasher, so a manifest.json listing each file's digest can be
@@ -283,11 +333,15 @@ func (h *hashingZip) Create(name string) (io.Writer, error) {
 	return io.MultiWriter(w, sum), nil
 }
 
-// writeManifest emits manifest.json listing the SHA-256 of every prior
-// entry, in creation order. It is written directly to the underlying
-// zip.Writer (never through the hasher — a manifest cannot digest
-// itself) and must be the last entry created.
-func (h *hashingZip) writeManifest() error {
+// writeManifest emits manifest.json (listing the SHA-256 of every prior
+// entry, in creation order) followed by manifest.json.sig (#864,
+// SAR-R003/R004): a detached Ed25519 signature over the exact serialized
+// bytes of manifest.json, with the verifying public key embedded in the
+// manifest itself so the archive is self-contained for tamper-evidence
+// (INV-SAR-02). Both are written directly to the underlying zip.Writer
+// (never through the hasher — a manifest cannot digest itself or its
+// signature) and must be the last two entries created.
+func (h *hashingZip) writeManifest(sg *signer) error {
 	type entry struct {
 		Name   string `json:"name"`
 		SHA256 string `json:"sha256"`
@@ -296,17 +350,39 @@ func (h *hashingZip) writeManifest() error {
 	for _, name := range h.order {
 		files = append(files, entry{Name: name, SHA256: hex.EncodeToString(h.hashes[name].Sum(nil))})
 	}
-	f, err := h.zw.Create(ManifestName)
+
+	// Serialize to a buffer first so the bytes signed are EXACTLY the
+	// bytes written — a consumer verifies over the raw manifest entry.
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(map[string]any{
+		"manifest_version": ManifestVersion,
+		"signals_version":  safety.Version,
+		"generated_at":     time.Now().UTC().Format(time.RFC3339),
+		"algorithm":        "sha256",
+		"public_key":       sg.publicHex(),
+		"signature_alg":    "ed25519",
+		"files":            files,
+	}); err != nil {
+		return err
+	}
+	manifestBytes := buf.Bytes()
+
+	mf, err := h.zw.Create(ManifestName)
 	if err != nil {
 		return err
 	}
-	enc := json.NewEncoder(f)
-	enc.SetIndent("", "  ")
-	return enc.Encode(map[string]any{
-		"manifest_version": ManifestVersion,
-		"algorithm":        "sha256",
-		"files":            files,
-	})
+	if _, err := mf.Write(manifestBytes); err != nil {
+		return err
+	}
+
+	sf, err := h.zw.Create(ManifestSigName)
+	if err != nil {
+		return err
+	}
+	_, err = sf.Write([]byte(hex.EncodeToString(sg.sign(manifestBytes))))
+	return err
 }
 
 // WriteTo writes the export ZIP with a background context (no cancellation).
@@ -348,6 +424,15 @@ func (b *Builder) WriteToCtx(ctx context.Context, w io.Writer, opts Options) err
 	scope, err := b.resolveScope(opts)
 	if err != nil {
 		return err
+	}
+
+	// #864 (SAR-R004/R005): resolve the signing key up front so a
+	// misconfigured/unreadable key fails the export loud before any byte
+	// is written — never a silent ephemeral fallback that breaks the
+	// public_key a consumer pins.
+	sg, err := b.signerFor()
+	if err != nil {
+		return fmt.Errorf("resolve export signing key: %w", err)
 	}
 
 	zw := zip.NewWriter(w)
@@ -409,9 +494,10 @@ func (b *Builder) WriteToCtx(ctx context.Context, w io.Writer, opts Options) err
 		}
 	}
 
-	// Manifest is the final entry: it digests every file written above
-	// and cannot digest itself.
-	if err := hz.writeManifest(); err != nil {
+	// Manifest + detached signature are the final entries: the manifest
+	// digests every file written above (it cannot digest itself or the
+	// signature), and manifest.json.sig signs the manifest (#864).
+	if err := hz.writeManifest(sg); err != nil {
 		return fmt.Errorf("write manifest.json: %w", err)
 	}
 
@@ -507,6 +593,22 @@ func (b *Builder) resolveScope(opts Options) (*exportScope, error) {
 		snaps, err = b.store.GetSnapshotsByIDs(snapIDs)
 		if err != nil {
 			return nil, fmt.Errorf("snapshots for latest runs: %w", err)
+		}
+
+		// SE-R017 (#865): collapse the latest-per-collector run set under a
+		// single snapshot so the auto-delivered artifact is single-snapshot
+		// (one distinct snapshot_id in query_runs.ndjson) and the Analyzer
+		// analyzes it instead of classifying it history_only. Full collector
+		// coverage is preserved — only the snapshot_id the runs are grouped
+		// under changes, to the newest snapshot. No-op when the run set
+		// already spans at most one snapshot.
+		if opts.CollapseToLatestSnapshot && len(snaps) > 1 {
+			newest := newestSnapshot(snaps)
+			for i := range scope.runSet {
+				scope.runSet[i].SnapshotID = newest.ID
+			}
+			snaps = []db.Snapshot{newest}
+			scope.runScope = "latest-per-collector-collapsed"
 		}
 	}
 
@@ -983,6 +1085,22 @@ func (b *Builder) writeQueryResults(zw zipCreator, scope *exportScope) error {
 // This guarantees a uniform "false" is reported ONLY when every included
 // snapshot was provably collected with that policy — so a consumer can never
 // mistake the exporter's current flag for a property of mixed/unknown history.
+// newestSnapshot returns the most recent snapshot in snaps, ordered by
+// collected_at then id (ULID ids are time-ordered, so id breaks ties
+// deterministically). Used by SE-R017 (#865) to pick the single snapshot the
+// collapsed auto-delivery artifact is grouped under. Callers guarantee
+// len(snaps) > 0.
+func newestSnapshot(snaps []db.Snapshot) db.Snapshot {
+	newest := snaps[0]
+	for _, s := range snaps[1:] {
+		if s.CollectedAt > newest.CollectedAt ||
+			(s.CollectedAt == newest.CollectedAt && s.ID > newest.ID) {
+			newest = s
+		}
+	}
+	return newest
+}
+
 func aggregateCollectionPolicy(snaps []db.Snapshot, get func(db.Snapshot) *bool) string {
 	if len(snaps) == 0 {
 		return "unknown"
