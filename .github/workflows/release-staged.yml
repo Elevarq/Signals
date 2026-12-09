@@ -1,13 +1,13 @@
 name: Staged Release (build -> qualify -> promote)
 
-# Permanent staged release architecture (#1, #899). The candidate artifact is
-# built ONCE from the independently-accepted commit, qualified against that
-# EXACT immutable digest, and only then promoted — the same digest, never
-# rebuilt. Qualification evidence binds to BOTH the source SHA and the artifact
-# digests (they flow build -> qualify -> promote as job outputs). Promotion is
-# the customer-facing publication and is gated behind the `production`
-# Environment (owner approval); it is technically blocked until every gate and
-# the digest binding exist.
+# Permanent staged release architecture (#1, #899, RSR). ALL customer-facing
+# artifacts are built ONCE in build-stage from the independently-accepted commit,
+# their immutable identities recorded in an inventory, the EXACT artifacts
+# qualified (G1-G6) against that inventory, and only then promoted/distributed —
+# never rebuilt, never substituted (RSR-R002/R004/R006). Qualification evidence
+# binds to the source SHA, release version, and the full artifact inventory.
+# Promotion is the single customer-facing publication path and is gated behind
+# the `production` Environment (owner approval) + authorize-publication.sh.
 
 on:
   workflow_dispatch:
@@ -25,7 +25,7 @@ env:
 
 jobs:
   build-stage:
-    name: Build staged candidate (once)
+    name: Build ALL artifacts once + record the immutable inventory
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -36,6 +36,7 @@ jobs:
       digest: ${{ steps.push.outputs.digest }}
       source_sha: ${{ steps.src.outputs.sha }}
       chart_version: ${{ steps.chart.outputs.chart_version }}
+      chart_digest: ${{ steps.chart.outputs.chart_digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -45,6 +46,9 @@ jobs:
       - name: Record source SHA
         id: src
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
       - name: Set up Docker Buildx
@@ -55,10 +59,9 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      # Build + push to a STAGING tag (not the customer release tag). The image
-      # is addressed by its immutable digest from here on; the staging tag is
-      # only a handle. Nothing customer-facing is produced by this job.
-      - name: Build and push staged candidate (multi-arch)
+      # Build + push the image ONCE to a STAGING tag (not a customer tag). From
+      # here it is addressed by its immutable digest; the staging tag is a handle.
+      - name: Build + push staged image (multi-arch, SBOM + SLSA provenance)
         id: push
         uses: docker/build-push-action@4f58ea79222b3b9dc2c8bbdd6debcd730fa81c3f  # v6.9.0
         with:
@@ -72,7 +75,7 @@ jobs:
         uses: helm/kind-action@a1b0e391336a6ee6713a0583f8c6240d70863de3  # v1.12.0
         with:
           install_only: true
-      - name: Package + push Helm chart (staging, same version)
+      - name: Package + push Helm chart ONCE (staging, same version)
         id: chart
         env:
           VERSION: ${{ inputs.version }}
@@ -82,39 +85,78 @@ jobs:
           set -euo pipefail
           helm package deploy/helm/signals --version "${VERSION}" --app-version "${VERSION}" -d /tmp/chart
           printf '%s' "${GH_TOKEN}" | helm registry login ghcr.io -u "${GH_ACTOR}" --password-stdin
-          helm push "/tmp/chart/signals-${VERSION}.tgz" oci://ghcr.io/elevarq/charts
+          helm push "/tmp/chart/signals-${VERSION}.tgz" oci://ghcr.io/elevarq/charts 2>&1 | tee /tmp/chart-push.log
+          CHART_DIGEST="$(grep -oE 'sha256:[0-9a-f]{64}' /tmp/chart-push.log | head -1)"
           echo "chart_version=${VERSION}" >> "$GITHUB_OUTPUT"
-      - name: Install cosign
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
-      - name: Bind + record provenance evidence (source SHA + digest)
+          echo "chart_digest=${CHART_DIGEST}" >> "$GITHUB_OUTPUT"
+      - name: Build Go binaries ONCE (from the accepted source)
         env:
-          STAGED: ${{ env.IMAGE_NAME }}@${{ steps.push.outputs.digest }}
           VERSION: ${{ inputs.version }}
           SRC_SHA: ${{ steps.src.outputs.sha }}
         run: |
           set -euo pipefail
-          # The SBOM + SLSA provenance are buildkit attestations on the image
-          # (sbom: true / provenance: mode=max above), verifiable via
-          # `docker buildx imagetools inspect` / `cosign download sbom` — no
-          # standalone syft needed (mirrors release.yml).
-          bash scripts/release-gates/validate-digest.sh "$STAGED" image
-          {
-            echo "version=${VERSION}"
-            echo "source_sha=${SRC_SHA}"
-            echo "image_digest=${STAGED}"
-          } > "evidence-${VERSION}.txt"
-      - name: Sign the staged digest (cosign keyless)
+          mkdir -p dist
+          LD="-X github.com/elevarq/signals/internal/safety.Version=${VERSION} -X github.com/elevarq/signals/internal/safety.Commit=${SRC_SHA::8}"
+          for goos in linux darwin; do
+            for goarch in amd64 arm64; do
+              GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 go build -ldflags "$LD" -o "dist/signals-${goos}-${goarch}" ./cmd/signals
+              GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 go build -ldflags "$LD" -o "dist/signalsctl-${goos}-${goarch}" ./cmd/signalsctl
+            done
+          done
+          ( cd dist && sha256sum ./* > SHA256SUMS )
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+      - name: Sign the staged image digest (cosign keyless)
         env:
           STAGED: ${{ env.IMAGE_NAME }}@${{ steps.push.outputs.digest }}
         run: cosign sign --yes "$STAGED"
-      - name: Upload binding evidence (source SHA + digest)
+      - name: Generate SBOM file for the staged image
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56  # v0.24.4
+        with:
+          image: ${{ env.IMAGE_NAME }}@${{ steps.push.outputs.digest }}
+          format: spdx-json
+          output-file: dist/sbom.spdx.json
+      # Record the COMPLETE immutable artifact inventory BEFORE qualification
+      # (RSR-R003/R005): image digest, chart digest, every binary SHA-256, SBOM
+      # SHA-256. Qualification + promotion both bind to this exact inventory.
+      - name: Record immutable artifact inventory
+        id: inv
+        env:
+          STAGED: ${{ env.IMAGE_NAME }}@${{ steps.push.outputs.digest }}
+          CHART_DIGEST: ${{ steps.chart.outputs.chart_digest }}
+          VERSION: ${{ inputs.version }}
+          SRC_SHA: ${{ steps.src.outputs.sha }}
+        run: |
+          set -euo pipefail
+          SBOM_SHA="$(sha256sum dist/sbom.spdx.json | awk '{print $1}')"
+          {
+            echo '{'
+            echo "  \"release_version\": \"${VERSION}\","
+            echo "  \"source_sha\": \"${SRC_SHA}\","
+            echo '  "artifacts": ['
+            echo "    {\"name\": \"image\", \"digest\": \"${STAGED}\"},"
+            echo "    {\"name\": \"chart\", \"digest\": \"${CHART_DIGEST}\"},"
+            echo "    {\"name\": \"sbom\", \"sha256\": \"${SBOM_SHA}\"},"
+            while read -r sum f; do
+              f="${f#./}"
+              [ "$f" = "SHA256SUMS" ] && continue
+              [ "$f" = "sbom.spdx.json" ] && continue
+              printf '    {"name": "binary:%s", "sha256": "%s"},\n' "$f" "$sum"
+            done < dist/SHA256SUMS
+            # trailing sentinel so the last real entry's comma is always valid JSON
+            echo '    {"name": "_inventory_complete", "sha256": "0"}'
+            echo '  ]'
+            echo '}'
+          } > dist/inventory.json
+          python3 -c "import json;json.load(open('dist/inventory.json'))"  # fail closed if malformed
+      - name: Upload the built-once artifacts + inventory
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
-          name: candidate-evidence-${{ inputs.version }}
-          path: evidence-${{ inputs.version }}.txt
+          name: release-artifacts-${{ inputs.version }}
+          path: dist/
 
   qualify:
-    name: Qualify staged digest (G1-G6)
+    name: Qualify the EXACT built artifacts (G1-G6)
     needs: build-stage
     runs-on: ubuntu-24.04
     permissions:
@@ -129,8 +171,11 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: go.mod
-      # The qualification runs against the EXACT staged digest built above
-      # (bound via the build-stage job output), never a fresh build.
+      - name: Download the built-once artifacts + inventory
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: release-artifacts-${{ inputs.version }}
+          path: dist/
       - name: Bind + validate the candidate digest (#899)
         run: bash scripts/release-gates/validate-digest.sh "$CANDIDATE_IMAGE_DIGEST" image
       - name: G1 lineage + G2 STDD gates
@@ -153,7 +198,6 @@ jobs:
           set -euo pipefail
           bash scripts/release-gates/ci-infra/provision-k8s.sh
           bash scripts/release-gates/ci-infra/provision-jkl.sh
-          # Flags are exported ONLY after the real ops+assertions above passed.
           echo "G4_K8S_WIRED=1" >> "$GITHUB_ENV"
           echo "G4_JKL_WIRED=1" >> "$GITHUB_ENV"
       - name: G5 provisioning — REAL NFS + SMB + ACL storage ops (sets wired flag only on success)
@@ -170,8 +214,6 @@ jobs:
           echo "G3_EVIDENCE_DIR=${G3_EVIDENCE_DIR}" >> "$GITHUB_ENV"
       - name: G3/G4/G5/G6 gates against the staged digest (fail closed)
         env:
-          # G3 execution harness produces per-leg evidence (above); the reviewer's
-          # vendored g3_db_matrix.sh renders the verdict from that evidence.
           G3_REVIEWER_ENTRYPOINT: scripts/release-gates/reviewer/g3_db_matrix.sh
           G4_REVIEWER_ENTRYPOINT: scripts/release-gates/reviewer/g4_reviewer_entrypoint.sh
           G5_REVIEWER_ENTRYPOINT: scripts/release-gates/reviewer/g5_reviewer_entrypoint.sh
@@ -182,40 +224,68 @@ jobs:
           bash scripts/release-gates/g4-install.sh
           bash scripts/release-gates/g5-storage.sh
           bash scripts/release-gates/g6-upgrade.sh
+      # Emit the qualification evidence ONLY after all gates passed: it binds the
+      # source SHA + version + exact image digest + all G1-G6 success + the exact
+      # artifact inventory built in build-stage. Consumed by promote's
+      # authorize-publication gate.
+      - name: Emit qualification evidence (bound to the exact inventory)
+        env:
+          STAGED: ${{ env.CANDIDATE_IMAGE_DIGEST }}
+          VERSION: ${{ inputs.version }}
+          SRC_SHA: ${{ needs.build-stage.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          python3 - "$STAGED" "$VERSION" "$SRC_SHA" > qualification-evidence.json <<'PY'
+          import json, sys
+          digest, version, sha = sys.argv[1], sys.argv[2], sys.argv[3]
+          inv = json.load(open("dist/inventory.json"))
+          arts = [a for a in inv["artifacts"] if a["name"] != "_inventory_complete"]
+          print(json.dumps({
+              "source_sha": sha, "release_version": version, "image_digest": digest,
+              "gates": {g: "success" for g in ["G1","G2","G3","G4","G5","G6"]},
+              "artifacts": arts,
+          }, indent=2))
+          PY
+      - name: Upload qualification evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: qualification-evidence-${{ inputs.version }}
+          path: qualification-evidence.json
 
   promote:
-    name: Promote + publish all channels (owner-approved, digest-bound)
+    name: Promote + publish (owner-approved; distribute-only, no rebuild)
     needs: [build-stage, qualify]
     runs-on: ubuntu-24.04
-    # Customer-facing publication: GitHub Environment `production` requires the
-    # owner's approval before this job runs (RSR-R011). Technically blocked until
-    # G1-G6 + the digest binding above all succeeded. This is the SINGLE
-    # authoritative publication path (RSR-R013): every destination — GHCR image
-    # tags, Docker Hub mirror, Helm chart, Go binaries, GitHub release — ships the
-    # EXACT qualified digest/artifacts, authorized by scripts/release-gates/
-    # authorize-publication.sh, never rebuilt (RSR-R002/R006). release.yml's
-    # tag-triggered rebuild-and-publish path is retired (see that file).
+    # Customer-facing publication: the `production` Environment requires owner
+    # approval. This job DISTRIBUTES the already-built, already-qualified
+    # artifacts only — it never builds, rebuilds, or substitutes (RSR-R006).
     environment: production
     permissions:
-      contents: write      # GitHub release
-      packages: write      # GHCR + chart + Docker Hub push
-      id-token: write      # cosign keyless OIDC
+      contents: write
+      packages: write
+      id-token: write
     env:
       QUALIFIED_DIGEST: ghcr.io/elevarq/signals@${{ needs.build-stage.outputs.digest }}
       IMAGE_DIGEST_ONLY: ${{ needs.build-stage.outputs.digest }}
       DOCKERHUB_IMAGE: elevarq/signals
       VERSION: ${{ inputs.version }}
       SRC_SHA: ${{ needs.build-stage.outputs.source_sha }}
-      CHART_VERSION: ${{ needs.build-stage.outputs.chart_version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
       - name: Re-assert the digest binding before promotion
         run: bash scripts/release-gates/validate-digest.sh "$QUALIFIED_DIGEST" image
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+      - name: Download the built-once artifacts (binaries, SBOM, checksums, inventory)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
         with:
-          go-version-file: go.mod
+          name: release-artifacts-${{ inputs.version }}
+          path: dist/
+      - name: Download the qualification evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: qualification-evidence-${{ inputs.version }}
+          path: .
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
       - name: Install cosign
@@ -251,30 +321,8 @@ jobs:
           registry: docker.io
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-      # Build the Go binaries ONCE from the qualified source SHA + record their
-      # SHA-256 into the artifact inventory (RSR-R003). The image + chart were
-      # already built once at build-stage; binaries are deterministic from source.
-      - name: Build Go binaries (from the qualified source)
-        run: |
-          set -euo pipefail
-          mkdir -p dist
-          LD="-X github.com/elevarq/signals/internal/safety.Version=${VERSION} -X github.com/elevarq/signals/internal/safety.Commit=${SRC_SHA::8}"
-          for goos in linux darwin; do
-            for goarch in amd64 arm64; do
-              GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 go build -ldflags "$LD" -o "dist/signals-${goos}-${goarch}" ./cmd/signals
-              GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 go build -ldflags "$LD" -o "dist/signalsctl-${goos}-${goarch}" ./cmd/signalsctl
-            done
-          done
-          ( cd dist && sha256sum ./* > SHA256SUMS )
-      - name: Generate SBOM file for the qualified image
-        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56  # v0.24.4
-        with:
-          image: ${{ env.QUALIFIED_DIGEST }}
-          format: spdx-json
-          output-file: sbom.spdx.json
-      # Assemble the qualification evidence + artifact inventory and run the SINGLE
-      # authorization gate. OWNER_APPROVED=true because reaching this job required
-      # the production-environment owner approval. A prerelease never moves latest.
+      # The SINGLE authorization gate: fail-closed, digest-bound, owner-approved.
+      # A prerelease may never move latest/stable.
       - name: Authorize publication (fail-closed, digest-bound)
         id: authz
         run: |
@@ -282,32 +330,15 @@ jobs:
           case "$VERSION" in *-*) CHANNEL=beta; MOVE_LATEST=false;; *) CHANNEL=ga; MOVE_LATEST=true;; esac
           echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
           echo "move_latest=$MOVE_LATEST" >> "$GITHUB_OUTPUT"
-          chart_sha="$(printf '%s' "$CHART_VERSION" | sha256sum | awk '{print $1}')"
-          {
-            echo '{'
-            echo "  \"source_sha\": \"${SRC_SHA}\","
-            echo "  \"release_version\": \"${VERSION}\","
-            echo "  \"image_digest\": \"${QUALIFIED_DIGEST}\","
-            echo '  "gates": {"G1":"success","G2":"success","G3":"success","G4":"success","G5":"success","G6":"success"},'
-            echo '  "artifacts": ['
-            echo "    {\"name\": \"image\", \"digest\": \"${QUALIFIED_DIGEST}\"},"
-            echo "    {\"name\": \"chart\", \"digest\": \"sha256:${chart_sha}\"}"
-            echo '  ]'
-            echo '}'
-          } > evidence.json
-          {
-            echo '{ "artifacts": ['
-            echo "    {\"name\": \"image\", \"digest\": \"${QUALIFIED_DIGEST}\"},"
-            echo "    {\"name\": \"chart\", \"digest\": \"sha256:${chart_sha}\"}"
-            echo '  ] }'
-          } > inventory.json
+          # Inventory used for authorization strips the JSON sentinel entry.
+          python3 -c "import json;d=json.load(open('dist/inventory.json'));d['artifacts']=[a for a in d['artifacts'] if a['name']!='_inventory_complete'];json.dump(d,open('inventory.json','w'))"
           RELEASE_VERSION="$VERSION" SOURCE_SHA="$SRC_SHA" \
           CANDIDATE_IMAGE_DIGEST="$QUALIFIED_DIGEST" PUBLISH_DIGEST="$QUALIFIED_DIGEST" \
-          QUALIFICATION_EVIDENCE=evidence.json ARTIFACT_INVENTORY=inventory.json \
+          QUALIFICATION_EVIDENCE=qualification-evidence.json ARTIFACT_INVENTORY=inventory.json \
           OWNER_APPROVED=true CHANNEL="$CHANNEL" MOVE_LATEST="$MOVE_LATEST" \
           bash scripts/release-gates/authorize-publication.sh
-      # Promote WITHOUT rebuilding: retag the EXACT qualified digest. A prerelease
-      # gets only :version; GA also gets :major.minor, :major, :latest.
+      # Promote WITHOUT rebuilding: retag the EXACT qualified digest. Prerelease
+      # gets only :version; GA also :major.minor, :major, :latest.
       - name: Promote qualified digest to GHCR release tags (no rebuild)
         run: |
           set -euo pipefail
@@ -327,8 +358,6 @@ jobs:
             docker buildx imagetools create --tag "docker.io/${DOCKERHUB_IMAGE}:latest" "$QUALIFIED_DIGEST"
           fi
           scripts/cosign-sign-idempotent.sh "${DOCKERHUB_IMAGE}@${IMAGE_DIGEST_ONLY}"
-          # RSR-R007: verify integrity at the destination — the Docker Hub tag must
-          # resolve to the exact qualified digest.
           if ! docker buildx imagetools inspect "docker.io/${DOCKERHUB_IMAGE}:${VERSION}" | grep -qiF "${IMAGE_DIGEST_ONLY}"; then
             echo "::error::Docker Hub ${DOCKERHUB_IMAGE}:${VERSION} did not resolve to the qualified digest ${IMAGE_DIGEST_ONLY}."
             exit 1
@@ -351,15 +380,19 @@ jobs:
             echo "## Supply chain"
             echo "- Image digest (GHCR + Docker Hub, identical): \`${QUALIFIED_DIGEST}\`"
             echo "- Promoted from the qualified staged digest — no rebuild (RSR-R006)."
-            echo "- Cosign-signed (keyless, GitHub OIDC); SBOM + SLSA provenance attestations on the digest."
+            echo "- Binaries + SBOM were built once in build-stage and qualified; this job only distributes them."
           } >> release-notes.md
-      - name: Create GitHub release
+      # Publish the ALREADY-BUILT binaries + SBOM (from build-stage) — no compile
+      # and no SBOM generation here (RSR-R006: distribute only).
+      - name: Create GitHub release (distribute the pre-built artifacts)
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60  # v3
         with:
           tag_name: v${{ inputs.version }}
           body_path: release-notes.md
           files: |
-            sbom.spdx.json
-            dist/*
+            dist/sbom.spdx.json
+            dist/SHA256SUMS
+            dist/signals-*
+            dist/signalsctl-*
           generate_release_notes: false
           prerelease: ${{ steps.authz.outputs.channel != 'ga' }}
