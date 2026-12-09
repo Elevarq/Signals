@@ -197,6 +197,60 @@ jobs:
           -run TestIntegration_BudgetExhaustionMidQuery
           ./internal/collector/
 
+  # TimescaleDB live qualification (#895): the PostgreSQL collectors + the
+  # timescaledb extension gate (R114/R115) run against a pinned TimescaleDB
+  # service container. SIGNALS_REQUIRE_TSDB=1 makes a missing DSN a hard failure
+  # (never a silent skip), so TimescaleDB can never be quietly dropped — the
+  # #898 hollow-gate rule applied to the TimescaleDB leg. Must be in
+  # ci-gate.needs so it routes through the PostgreSQL-mandatory terminal gate.
+  integration-timescaledb:
+    runs-on: ubuntu-24.04
+    services:
+      timescaledb:
+        # Repo-standard TimescaleDB Community tag (see examples/timescaledb-demo).
+        image: timescale/timescaledb:2.27.2-pg17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      SIGNALS_TEST_TSDB_DSN: "postgres://signals:signals@localhost:5433/postgres?sslmode=disable"
+      # Fail closed: a missing DSN FAILS this leg instead of skipping (#895/#898).
+      SIGNALS_REQUIRE_TSDB: "1"
+      # The "inert on plain PostgreSQL" half of the pair needs a non-TSDB target.
+      SIGNALS_TEST_PG_DSN: ""
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version: "1.26.11"
+          cache: true
+      - name: Download modules
+        run: go mod download
+      - name: Create non-superuser monitoring role + timescaledb extension
+        env:
+          PGPASSWORD: postgres
+        run: |
+          set -euo pipefail
+          psql -h localhost -p 5433 -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE ROLE signals WITH LOGIN PASSWORD 'signals';
+          GRANT pg_monitor TO signals;
+          GRANT CREATE ON DATABASE postgres TO signals;
+          CREATE EXTENSION IF NOT EXISTS timescaledb;
+          SQL
+      - name: Run TimescaleDB family live qualification (fail closed)
+        run: >
+          go test -tags integration -count=1 -v
+          -run 'TestIntegration_TimescaleDBFamilyEligibleAndExecutes'
+          ./tests/
+
   # MySQL live qualification against a pinned MySQL service container
   # (specifications/mysql-live-qualification.md, MLQ-R005). Drives the NORMAL
   # cmd/signals daemon + signalsctl through the production exporter and verifies
@@ -672,7 +726,7 @@ jobs:
   # TestCIGateRequiresPostgreSQL (in the unit `test` job) fails if one is not,
   # so no engine can add a PostgreSQL-free green path.
   ci-gate:
-    needs: [test, integration-pg, integration-mysql, integration-mariadb, integration-clickhouse, integration-clickhouse-replicated, integration-singlestore, built-image-smoke, security-scan]
+    needs: [test, integration-pg, integration-timescaledb, integration-mysql, integration-mariadb, integration-clickhouse, integration-clickhouse-replicated, integration-singlestore, built-image-smoke, security-scan]
     if: always()
     runs-on: ubuntu-24.04
     steps:
@@ -680,6 +734,7 @@ jobs:
         env:
           RESULT_TEST: ${{ needs.test.result }}
           RESULT_PG: ${{ needs.integration-pg.result }}
+          RESULT_TSDB: ${{ needs.integration-timescaledb.result }}
           RESULT_MYSQL: ${{ needs.integration-mysql.result }}
           RESULT_MARIADB: ${{ needs.integration-mariadb.result }}
           RESULT_CLICKHOUSE: ${{ needs.integration-clickhouse.result }}
@@ -689,11 +744,12 @@ jobs:
           RESULT_SECURITY: ${{ needs.security-scan.result }}
         run: |
           set -euo pipefail
-          echo "test=$RESULT_TEST integration-pg=$RESULT_PG integration-mysql=$RESULT_MYSQL integration-mariadb=$RESULT_MARIADB integration-clickhouse=$RESULT_CLICKHOUSE integration-clickhouse-replicated=$RESULT_CLICKHOUSE_REPL integration-singlestore=$RESULT_SINGLESTORE built-image-smoke=$RESULT_SMOKE security-scan=$RESULT_SECURITY"
+          echo "test=$RESULT_TEST integration-pg=$RESULT_PG integration-timescaledb=$RESULT_TSDB integration-mysql=$RESULT_MYSQL integration-mariadb=$RESULT_MARIADB integration-clickhouse=$RESULT_CLICKHOUSE integration-clickhouse-replicated=$RESULT_CLICKHOUSE_REPL integration-singlestore=$RESULT_SINGLESTORE built-image-smoke=$RESULT_SMOKE security-scan=$RESULT_SECURITY"
           fail=0
           for pair in \
             "test:$RESULT_TEST" \
             "integration-pg:$RESULT_PG" \
+            "integration-timescaledb:$RESULT_TSDB" \
             "integration-mysql:$RESULT_MYSQL" \
             "integration-mariadb:$RESULT_MARIADB" \
             "integration-clickhouse:$RESULT_CLICKHOUSE" \

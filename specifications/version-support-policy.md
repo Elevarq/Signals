@@ -32,6 +32,16 @@ established support matrix is unchanged and referenced, not expanded.
   policy we drop a version only on an unpatched security problem with real
   attack surface, never on the upstream calendar alone.
 
+### TimescaleDB (PostgreSQL extension; qualified on the PostgreSQL line)
+- **Qualified:** the PostgreSQL collectors plus the `timescaledb_family_v1`
+  extension gate (R114/R115) run live against a pinned `timescale/timescaledb`
+  Community container in the `integration-timescaledb` CI leg (#895). TimescaleDB
+  is a PostgreSQL extension, not a separate engine: it is collected over the
+  PostgreSQL backend, so a PostgreSQL qualification plus this extension leg
+  qualifies it. `SIGNALS_REQUIRE_TSDB=1` makes the leg fail closed — it can never
+  silently skip (#898). The leg is in `ci-gate.needs`, so it routes through the
+  PostgreSQL-mandatory terminal gate.
+
 ### MySQL (LTS + Innovation model; driver: go-sql-driver/mysql)
 **Principle:** Signals qualifies the relevant MySQL **LTS** releases and may
 additionally qualify selected widely deployed **legacy** releases. **Innovation**
