@@ -75,7 +75,13 @@ jobs:
         uses: helm/kind-action@a1b0e391336a6ee6713a0583f8c6240d70863de3  # v1.12.0
         with:
           install_only: true
-      - name: Package + push Helm chart ONCE (staging, same version)
+      # #913: package the chart ONCE and push it to an ISOLATED STAGING repo
+      # (charts-staging), NEVER the customer-facing `charts` repo. Qualification
+      # installs from staging by this exact OCI digest; promote copies the exact
+      # chart to the customer repo only after approval. The packaged .tgz is kept
+      # (dist/) so promote re-pushes the identical bytes -> identical digest, no
+      # repackage.
+      - name: Package + push Helm chart ONCE to ISOLATED STAGING (#913)
         id: chart
         env:
           VERSION: ${{ inputs.version }}
@@ -83,9 +89,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          helm package deploy/helm/signals --version "${VERSION}" --app-version "${VERSION}" -d /tmp/chart
+          mkdir -p dist
+          helm package deploy/helm/signals --version "${VERSION}" --app-version "${VERSION}" -d dist
           printf '%s' "${GH_TOKEN}" | helm registry login ghcr.io -u "${GH_ACTOR}" --password-stdin
-          helm push "/tmp/chart/signals-${VERSION}.tgz" oci://ghcr.io/elevarq/charts 2>&1 | tee /tmp/chart-push.log
+          helm push "dist/signals-${VERSION}.tgz" oci://ghcr.io/elevarq/charts-staging 2>&1 | tee /tmp/chart-push.log
           CHART_DIGEST="$(grep -oE 'sha256:[0-9a-f]{64}' /tmp/chart-push.log | head -1)"
           echo "chart_version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "chart_digest=${CHART_DIGEST}" >> "$GITHUB_OUTPUT"
@@ -192,7 +199,7 @@ jobs:
           install_only: true
       - name: G4 provisioning — REAL Helm install + JKL e2e (sets wired flags only on success)
         env:
-          CANDIDATE_CHART_REF: oci://ghcr.io/elevarq/charts/signals
+          CANDIDATE_CHART_REF: oci://ghcr.io/elevarq/charts-staging/signals
           CANDIDATE_CHART_VERSION: ${{ needs.build-stage.outputs.chart_version }}
         run: |
           set -euo pipefail
@@ -369,6 +376,29 @@ jobs:
             echo "::error::GHCR ${IMAGE_NAME}:${VERSION} did not resolve to the qualified digest ${IMAGE_DIGEST_ONLY}."
             exit 1
           fi
+      - name: Install helm
+        uses: helm/kind-action@a1b0e391336a6ee6713a0583f8c6240d70863de3  # v1.12.0
+        with:
+          install_only: true
+      # #913: promote the EXACT qualified chart to the customer repo by pushing
+      # the identical packaged .tgz built in build-stage (same bytes -> same OCI
+      # digest, no repackage). Verify the published chart digest equals the one
+      # that was qualified — fail closed on any mismatch.
+      - name: Promote qualified chart to the customer OCI repo (no repackage)
+        env:
+          GH_ACTOR: ${{ github.actor }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          QUALIFIED_CHART_DIGEST: ${{ needs.build-stage.outputs.chart_digest }}
+        run: |
+          set -euo pipefail
+          printf '%s' "${GH_TOKEN}" | helm registry login ghcr.io -u "${GH_ACTOR}" --password-stdin
+          helm push "dist/signals-${VERSION}.tgz" oci://ghcr.io/elevarq/charts 2>&1 | tee /tmp/chart-promote.log
+          PUBLISHED="$(grep -oE 'sha256:[0-9a-f]{64}' /tmp/chart-promote.log | head -1)"
+          if [ -z "${PUBLISHED}" ] || [ "${PUBLISHED}" != "${QUALIFIED_CHART_DIGEST}" ]; then
+            echo "::error::promoted chart digest ${PUBLISHED} != qualified ${QUALIFIED_CHART_DIGEST} — refusing (RSR-R006/R007, #913)."
+            exit 1
+          fi
+          echo "Chart promoted to oci://ghcr.io/elevarq/charts at the qualified digest ${PUBLISHED} (no repackage)."
       - name: Extract release notes
         run: |
           set -euo pipefail

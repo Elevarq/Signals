@@ -141,6 +141,36 @@ func TestStaged_LatestIsGAOnlyAndSemverTags(t *testing.T) {
 	}
 }
 
+// #913: the Helm chart must be built + pushed to an ISOLATED staging repo
+// (charts-staging) before qualification, and only PROMOTED to the customer
+// `charts` repo in the owner-gated promote job by pushing the identical packaged
+// .tgz (same bytes -> same digest, no repackage), with a digest-match check.
+func TestStaged_ChartIsolatedUntilPromote(t *testing.T) {
+	wf := readStagedWorkflow(t)
+	bsEnd := strings.Index(wf, "qualify:")
+	if bsEnd < 0 {
+		t.Fatal("release-staged.yml: no qualify job")
+	}
+	buildStage := wf[:bsEnd]
+	// build-stage must push the chart to the ISOLATED staging repo, never the
+	// customer-facing charts repo.
+	if !strings.Contains(buildStage, "oci://ghcr.io/elevarq/charts-staging") {
+		t.Error("release-staged.yml: build-stage must push the chart to the isolated charts-staging repo (#913)")
+	}
+	if strings.Contains(buildStage, "helm push") && strings.Contains(buildStage, "oci://ghcr.io/elevarq/charts ") {
+		t.Error("release-staged.yml: build-stage must NOT push the chart to the customer `charts` repo before qualification (#913)")
+	}
+	// promote must publish the chart to the customer repo and verify its digest
+	// equals the qualified one (no repackage/substitution).
+	promote := wf[strings.Index(wf, "promote:"):]
+	if !strings.Contains(promote, "oci://ghcr.io/elevarq/charts ") {
+		t.Error("release-staged.yml: promote must publish the chart to the customer `charts` repo (#913)")
+	}
+	if !strings.Contains(promote, "QUALIFIED_CHART_DIGEST") || !strings.Contains(promote, "!= \"${QUALIFIED_CHART_DIGEST}\"") {
+		t.Error("release-staged.yml: promote must verify the promoted chart digest equals the qualified digest (#913)")
+	}
+}
+
 // Nothing outside the two SANCTIONED release workflows may push an image or log
 // in to Docker Hub — PR/branch/dev builds must never publish or touch the token.
 func TestRelease_NoPublishOutsideSanctionedWorkflows(t *testing.T) {
