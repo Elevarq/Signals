@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"fmt"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -394,8 +395,42 @@ func (t *TargetConfig) UnmarshalYAML(value *yaml.Node) error {
 	if err := value.Decode(&raw); err != nil {
 		return err
 	}
+	// CFG-R001 strict: value.Decode above is NOT KnownFields-aware (that only
+	// applies to the top-level Decoder, and a custom UnmarshalYAML bypasses it),
+	// so reject unknown/misspelled TARGET keys here. A silently-dropped
+	// `username:` (schema `user:`) or `tls:` (schema `sslmode:`) produced the JKL
+	// misleading-success failure. Name the offending key.
+	var keyed map[string]yaml.Node
+	if err := value.Decode(&keyed); err == nil {
+		known := targetConfigYAMLKeys()
+		for k := range keyed {
+			if !known[k] {
+				return fmt.Errorf("unknown target field %q — reject misspelled/unsupported keys "+
+					"(the authoritative schema is features/signals/appendix-b-configuration-schema.md)", k)
+			}
+		}
+	}
 	*t = TargetConfig(raw)
 	return nil
+}
+
+// targetConfigYAMLKeys returns the set of YAML field names a target may carry,
+// derived from the TargetConfig struct tags so it stays in sync as fields are
+// added. Tags of "-" (env-only / computed) are excluded.
+func targetConfigYAMLKeys() map[string]bool {
+	out := map[string]bool{}
+	rt := reflect.TypeOf(TargetConfig{})
+	for i := 0; i < rt.NumField(); i++ {
+		tag := rt.Field(i).Tag.Get("yaml")
+		if tag == "" || tag == "-" {
+			continue
+		}
+		name := strings.Split(tag, ",")[0]
+		if name != "" {
+			out[name] = true
+		}
+	}
+	return out
 }
 
 // SecretType returns the credential source type for display/storage.
@@ -652,8 +687,16 @@ func Load(path string) (Config, error) {
 		if err != nil {
 			return cfg, fmt.Errorf("read config %s: %w", path, err)
 		}
-		if err := yaml.Unmarshal(data, &cfg); err != nil {
-			return cfg, fmt.Errorf("parse config %s: %w", path, err)
+		// Strict decode (CFG-R001): an unknown or misspelled field is a HARD
+		// error, not silently ignored. A silently-ignored `username:` (schema is
+		// `user:`) or `tls:` (schema is `sslmode:`) produced a misleading
+		// "successful" config whose target never connected — the JKL
+		// installation failure class. KnownFields names the offending key.
+		dec := yaml.NewDecoder(strings.NewReader(string(data)))
+		dec.KnownFields(true)
+		if err := dec.Decode(&cfg); err != nil {
+			return cfg, fmt.Errorf("parse config %s: %w — reject unknown/misspelled fields; "+
+				"the authoritative schema is features/signals/appendix-b-configuration-schema.md", path, err)
 		}
 	}
 

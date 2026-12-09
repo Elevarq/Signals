@@ -148,7 +148,7 @@ without double-counting.
 The doctor command consumes the same config file as the daemon. It
 does not introduce a new config surface. The doctor honors:
 
-- `signals.store_path` (for C2)
+- `database.path` (for C2)
 - `signals.targets` (for C3, C4)
 - TLS / sslmode / secret resolution (for C4, mirrors the daemon's
   connection path)

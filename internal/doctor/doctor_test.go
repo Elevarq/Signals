@@ -27,9 +27,10 @@ func TestCheckConfigValid_OKOnGoodConfig(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
 	contents := `signals:
-  store_path: /tmp/signals
   poll_interval: 5m
   min_snapshot_interval: 60s
+database:
+  path: /tmp/signals/signals.db
 targets:
   - name: t1
     host: 127.0.0.1
