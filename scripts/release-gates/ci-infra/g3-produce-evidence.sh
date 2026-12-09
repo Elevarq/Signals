@@ -55,6 +55,7 @@ MATRIX=(
   "timescaledb|2.x-pg15|timescale/timescaledb:2.27.2-pg15|5432"
   "timescaledb|2.x-pg16|timescale/timescaledb:2.27.2-pg16|5432"
   "timescaledb|2.x-pg17|timescale/timescaledb:2.27.2-pg17|5432"
+  "timescaledb|2.x-pg18|timescale/timescaledb:2.27.2-pg18|5432"
   "mysql|8.0|mysql:8.0|3306"
   "mysql|8.4|mysql:8.4|3306"
   "mysql|9.7|mysql:9.7|3306"

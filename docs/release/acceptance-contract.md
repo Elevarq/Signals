@@ -151,7 +151,7 @@ codes. Connection success or ZIP creation alone is NOT sufficient evidence.
 | Engine | Versions (qualified) | Notes |
 |---|---|---|
 | PostgreSQL | 14, 15, 16, 17, 18, 19 | baseline catalog 18; real PG19 via capability override |
-| TimescaleDB | 2.x on PG 15/16/17 | PostgreSQL-compatible; the PG collectors + the TimescaleDB extension gate |
+| TimescaleDB | 2.x on PG 15/16/17/18 | PostgreSQL-compatible; PG collectors + the TimescaleDB extension gate. PG14 upstream-dropped at TimescaleDB 2.20.0; PG19 does not exist upstream — see docs/compatibility/timescaledb-postgresql-support.md |
 | MySQL | 8.0, 8.4, 9.7 (LTS) + 26.10 (Innovation, explicitly) | per VSP-R002 |
 | MariaDB | 10.6, 10.11, 11.x, 13.x | 13.0 community-EOL marked best-effort |
 | ClickHouse | live-qualified matrix | native protocol |
