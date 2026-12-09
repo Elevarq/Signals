@@ -52,6 +52,7 @@ MATRIX=(
   "postgresql|17|postgres:17|5432"
   "postgresql|18|postgres:18|5432"
   "postgresql|19|postgres:19|5432"
+  "timescaledb|2.x-pg14|timescale/timescaledb:2.19.3-pg14|5432"
   "timescaledb|2.x-pg15|timescale/timescaledb:2.27.2-pg15|5432"
   "timescaledb|2.x-pg16|timescale/timescaledb:2.27.2-pg16|5432"
   "timescaledb|2.x-pg17|timescale/timescaledb:2.27.2-pg17|5432"

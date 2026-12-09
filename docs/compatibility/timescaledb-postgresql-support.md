@@ -26,18 +26,19 @@ From the TimescaleDB release/compatibility matrix (sources below):
 The repo pins **TimescaleDB 2.27.2** (in the 2.23–2.28 band), which therefore
 supports **PG15, PG16, PG17, PG18** and publishes `2.27.2-pg15|pg16|pg17|pg18`.
 
-## Qualification matrix (corrected) — PG15/16/17/18
-`integration-timescaledb` (ci.yml), the G3 producer MATRIX
-(`g3-produce-evidence.sh`), and the reviewer REQUIRED list
-(`reviewer/g3_db_matrix.sh`) all qualify the candidate against **2.27.2-pg15,
--pg16, -pg17, and -pg18**, each asserting the extension installs, its version is
-recorded, and a `timescaledb_*` collector executes (ordinary PostgreSQL can
-never qualify as TimescaleDB).
+## Qualification matrix (corrected) — PG14/15/16/17/18
+`integration-timescaledb` (ci.yml) and the G3 producer MATRIX
+(`g3-produce-evidence.sh`) qualify TimescaleDB against **2.19.3-pg14** (the last
+PG14-supporting line) **and 2.27.2-pg15/-pg16/-pg17/-pg18**, each asserting the
+extension installs, its version is recorded, and a `timescaledb_*` collector
+executes (ordinary PostgreSQL can never qualify as TimescaleDB). The reviewer's
+`g3-expected.json` must add `timescaledb:2.x-pg14` + `2.x-pg18` entries to match
+(coordinated on #912; I do not edit the reviewer's assertions).
 
 ## Explicit exclusions (documented, not silent)
 | PG major | Status | Reason + evidence |
 |---|---|---|
-| **14** | Excluded | **Upstream limitation.** TimescaleDB dropped PG14 at **2.20.0**; the pinned 2.27.2 publishes no `-pg14` image. Signals' collector gate (`MinPGVersion:14`) would permit it, so if a TimescaleDB release that still supports PG14 (≤2.19) is ever qualified, PG14 can be added. Not an implementation gap. |
+| **14** | **Qualified on TimescaleDB 2.19.3** | PG14 is NOT excluded — it is qualified on the **last TimescaleDB line that supports it**. TimescaleDB dropped PG14 at **2.20.0**, so the current 2.27.2 has no `-pg14` image; the matrix therefore qualifies PG14 on `timescale/timescaledb:2.19.3-pg14` (verified-existing tag; 2.17–2.19 support PG14). Signals' collectors are `MinPGVersion:14`, so all 12 apply. |
 | **18** | **Now INCLUDED** (was wrongly omitted) | TimescaleDB **2.23+** supports PG18; 2.27.2 does. This was a missing acceptance combination (our gap), now added. |
 | **19** | Excluded | PostgreSQL 19 is not a supported TimescaleDB target in the evidence. If/when a TimescaleDB release supports PG19 and publishes a `-pg19` image, add it then — do not claim it before it is qualified. |
 
