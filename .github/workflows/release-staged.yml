@@ -67,27 +67,34 @@ jobs:
           tags: ${{ env.IMAGE_NAME }}:${{ inputs.version }}-staging
           provenance: mode=max
           sbom: true
-      - name: SBOM (syft) against the staged digest
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+      - name: Bind + record provenance evidence (source SHA + digest)
         env:
           STAGED: ${{ env.IMAGE_NAME }}@${{ steps.push.outputs.digest }}
           VERSION: ${{ inputs.version }}
+          SRC_SHA: ${{ steps.src.outputs.sha }}
         run: |
           set -euo pipefail
+          # The SBOM + SLSA provenance are buildkit attestations on the image
+          # (sbom: true / provenance: mode=max above), verifiable via
+          # `docker buildx imagetools inspect` / `cosign download sbom` — no
+          # standalone syft needed (mirrors release.yml).
           bash scripts/release-gates/validate-digest.sh "$STAGED" image
-          command -v syft >/dev/null 2>&1 || { echo "syft required"; exit 1; }
-          syft "$STAGED" -o spdx-json > "sbom-${VERSION}.spdx.json"
+          {
+            echo "version=${VERSION}"
+            echo "source_sha=${SRC_SHA}"
+            echo "image_digest=${STAGED}"
+          } > "evidence-${VERSION}.txt"
       - name: Sign the staged digest (cosign keyless)
         env:
           STAGED: ${{ env.IMAGE_NAME }}@${{ steps.push.outputs.digest }}
-        run: |
-          set -euo pipefail
-          command -v cosign >/dev/null 2>&1 || { echo "cosign required"; exit 1; }
-          cosign sign --yes "$STAGED"
+        run: cosign sign --yes "$STAGED"
       - name: Upload binding evidence (source SHA + digest)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: candidate-evidence-${{ inputs.version }}
-          path: sbom-${{ inputs.version }}.spdx.json
+          path: evidence-${{ inputs.version }}.txt
 
   qualify:
     name: Qualify staged digest (G1-G6)
