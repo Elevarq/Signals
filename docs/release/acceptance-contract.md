@@ -96,6 +96,26 @@ document is updated to match it (not the reverse) and any divergence is raised
 with the reviewer before acceptance. Gate IDs here are provisional until that
 reconciliation is recorded.
 
+## Evidence classification (#5)
+
+Capability/claim maturity is reported on SIX distinct levels — do not collapse
+them. **Beta4 has not yet been built, so NO capability is at level 6 (nor truly
+level 5-against-the-digest) yet.**
+
+1. **Specified** — a governing requirement exists.
+2. **Implemented** — code exists.
+3. **Documented** — customer-facing docs describe it.
+4. **Source-tested** — unit/integration tests pass on a source build (ci.yml).
+5. **Artifact acceptance test implemented** — a gate exists that would run it
+   against the immutable candidate digest (authored, not yet executed).
+6. **Artifact acceptance test executed and passed against the exact candidate
+   digest** — achieved only after the Beta4 staged build + G1–G6 run on that
+   digest. **Currently NONE.**
+
+The G1–G6 gates below define levels 5→6; they transition to level 6 only when
+`release-staged.yml` has built the candidate and the gates have passed against
+its exact `@sha256:` digest.
+
 ## The gates
 
 ### G1 — Source lineage & artifact provenance
