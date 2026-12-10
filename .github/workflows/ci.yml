@@ -38,7 +38,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
           cache: true
 
       - name: Download modules
@@ -138,7 +138,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
           cache: true
 
       - name: Download modules
@@ -248,7 +248,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
           cache: true
       - name: Download modules
         run: go mod download
@@ -313,7 +313,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
           cache: true
 
       - name: Download modules
@@ -387,7 +387,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
           cache: true
 
       - name: Download modules
@@ -432,7 +432,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
           cache: true
 
       - name: Download modules
@@ -469,7 +469,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
           cache: true
 
       - name: Download modules
@@ -521,7 +521,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
           cache: true
 
       - name: Download modules
@@ -580,7 +580,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
           cache-dependency-path: go.sum
 
       # #450: lint the GitHub Actions workflows on every PR (previously
