@@ -165,20 +165,49 @@ starts and the readiness decoupling is exercised), with no security override.
 
 ---
 
-### TC-G4DR-10: G4-JKL locates exports by metadata target_name, not filename (boundary)
+### TC-G4DR-10: G4-JKL export matching — behavioural, over the real resolver (normal + regression)
 
 **Rule:** G4DR-R007
 
-**Given:** `provision-jkl.sh` and the product's export naming
-(`<instance>-t<targetID>-<timestamp>.zip`).
+**Given:** representative export ZIPs named `<instance>-t<targetID>-<timestamp>.zip`
+for three targets (2 PostgreSQL + 1 MySQL), with target-ID order differing from
+configuration order, each carrying `metadata.json` (`target_name`/`engine`/
+`target_identity`).
 
-**When:** its export-presence logic is inspected.
+**When:** the ACTUAL production resolver `jkl_resolve_export.py` runs (the same
+function `provision-jkl.sh` invokes).
 
-**Then:** it locates each target's export by the `target_name` inside
-`metadata.json` (via `zip_for_target`), and does NOT assume the target name
-appears in the export filename (no `*<target>*.zip` pattern).
+**Then:** a target-name filename glob matches nothing (the old bug), while the
+resolver resolves every target by metadata `target_name` with the correct engine;
+a missing target export is rejected (exit 2).
 
-**Verified by:** `scripts/release-gates/ci-infra/deploy-resolver-test.sh`
-(static assertion over `provision-jkl.sh`).
+**Verified by:** `scripts/release-gates/ci-infra/jkl-export-match-test.sh` (CI job
+`jkl-export-match-selftest`), exercising the real resolver; plus a static wiring
+assertion in `deploy-resolver-test.sh` that `provision-jkl.sh` calls the shared
+resolver (no reimplementation).
 
 **Expected Result:** Pass.
+
+---
+
+### TC-G4DR-11: duplicate, ambiguous, malformed, stale and engine-mismatch rejection (failure/boundary)
+
+**Rule:** G4DR-R008
+
+**Given:** export sets exhibiting: same target_name + same identity at two
+timestamps; same target_name + different identity; missing `metadata.json`;
+malformed `metadata.json`; wrong engine; a stale + a fresh export; and a
+partial-failure set (one target's export absent).
+
+**When:** the real resolver runs per case.
+
+**Then:** legitimate historical duplicates resolve to the NEWEST (exit 0);
+ambiguous identity is rejected (exit 3); missing/malformed metadata is not
+matched (exit 2); engine mismatch is rejected (exit 4); the stale export never
+wins over the fresh one; and in partial failure the healthy targets resolve while
+the down target is rejected (exit 2).
+
+**Verified by:** `scripts/release-gates/ci-infra/jkl-export-match-test.sh`
+(CI job `jkl-export-match-selftest`), exercising the real resolver.
+
+**Expected Result:** Pass — each negative is an actual non-zero rejection.

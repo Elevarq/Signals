@@ -99,15 +99,17 @@ else
   bad "leg-2 must configure verify-full/verify-ca + sslRootCertFile (#927)"
 fi
 
-# 9) TC-G4DR-10 (#929): G4-JKL must locate exports by metadata target_name, not by
-# the target name in the filename (the product names exports <inst>-t<id>-<ts>.zip).
+# 9) TC-G4DR-10 (#929/#930): G4-JKL must resolve exports via the SHARED production
+# resolver (jkl_resolve_export.py) — not a filename-name pattern, and not a
+# reimplemented equivalent. Behavioural coverage of the resolver itself is the
+# dedicated CI job `jkl-export-match-selftest`; this asserts the gate wires to it.
 jkl="${here}/provision-jkl.sh"
 if grep -Eq -- '\*\$\{?(1|t)\}?\*\.zip' "${jkl}"; then
-  bad "provision-jkl.sh matches exports by target-name-in-filename (#929); match metadata target_name"
-elif grep -q 'zip_for_target' "${jkl}" && grep -q 'target_name' "${jkl}"; then
-  ok "provision-jkl.sh locates exports by metadata target_name, not filename"
+  bad "provision-jkl.sh matches exports by target-name-in-filename (#929); use jkl_resolve_export.py"
+elif grep -q 'jkl_resolve_export.py' "${jkl}" && [ -f "${here}/jkl_resolve_export.py" ]; then
+  ok "provision-jkl.sh resolves exports via the shared jkl_resolve_export.py (no reimplementation)"
 else
-  bad "provision-jkl.sh must locate exports via metadata target_name (#929)"
+  bad "provision-jkl.sh must call the shared jkl_resolve_export.py (#930)"
 fi
 
 echo "DEPLOY-RESOLVER SELFTEST: ${pass} passed, ${fail} failed"

@@ -44,21 +44,15 @@ cleanup() {
 on_exit() { local rc=$?; capture_gate_diagnostics g4-jkl || true; cleanup; exit "${rc}"; }
 trap on_exit EXIT
 
-# #929: the product names scheduled exports `<instance>-t<targetID>-<ts>.zip`
-# (by numeric target ID, not the target name — internal/export/scheduled.go).
-# Locate a target's export by the authoritative `target_name` inside its
-# metadata.json, never by the filename.
-zip_for_target() {
-  local want="$1" z tn
-  for z in "${exportdir}"/*.zip; do
-    [ -e "$z" ] || continue
-    tn="$(unzip -p "$z" metadata.json 2>/dev/null \
-      | grep -oE '"target_name"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 \
-      | sed -E 's/.*:[[:space:]]*"([^"]*)".*/\1/')"
-    if [ "$tn" = "$want" ]; then echo "$z"; return 0; fi
-  done
-  return 1
-}
+# #929/#930: the product names scheduled exports `<instance>-t<targetID>-<ts>.zip`
+# (by numeric target ID, not the target name — internal/export/scheduled.go), so
+# locate a target's export by the authoritative identity INSIDE metadata.json,
+# never by the filename. The resolution + duplicate/ambiguity/engine semantics
+# live in jkl_resolve_export.py — the SAME function the behavioural regression
+# (jkl-export-match-test.sh) exercises, so the gate and its test share one code
+# path (no reimplemented equivalent).
+JKL_RESOLVE="$(dirname "$0")/jkl_resolve_export.py"
+zip_for_target() { python3 "${JKL_RESOLVE}" "${exportdir}" "$1"; }
 have_zip() { zip_for_target "$1" >/dev/null 2>&1; }
 
 docker network create "${net}" >/dev/null
@@ -145,14 +139,16 @@ assert_exports() {
     have_zip mysql-orders && break
     sleep 2
   done
+  local t eng z
   for t in pg-primary pg-reporting mysql-orders; do
-    local z; z="$(zip_for_target "${t}")"
-    [ -n "$z" ] || { echo "G4 JKL[$phase]: FAIL — no export whose metadata target_name=${t}" >&2; return 1; }
-    local eng; eng="$(unzip -p "$z" metadata.json 2>/dev/null | grep -oE '"engine"[^,]*' | head -1)"
-    case "$t" in
-      mysql-orders) echo "$eng" | grep -qi mysql || { echo "G4 JKL[$phase]: FAIL — ${t} export engine != mysql ($eng)" >&2; return 1; } ;;
-      *)            echo "$eng" | grep -qi postgres || { echo "G4 JKL[$phase]: FAIL — ${t} export engine != postgresql ($eng)" >&2; return 1; } ;;
-    esac
+    case "$t" in mysql-orders) eng=mysql ;; *) eng=postgresql ;; esac
+    # Resolve + assert engine in one call to the production resolver: exits
+    # non-zero (with a reason) on no-export / ambiguous-identity / engine-mismatch.
+    if ! z="$(python3 "${JKL_RESOLVE}" "${exportdir}" "${t}" --expect-engine "${eng}")"; then
+      echo "G4 JKL[$phase]: FAIL — ${t} export did not resolve with engine=${eng} (see reason above)" >&2
+      return 1
+    fi
+    echo "G4 JKL[$phase]: ${t} -> $(basename "$z") (engine=${eng})"
   done
   echo "G4 JKL[$phase]: 3 target exports present with correct engine identity"
 }

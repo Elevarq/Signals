@@ -74,9 +74,21 @@ assumption about resource names.
   never by assuming the target name appears in the export FILENAME. The product
   names scheduled exports `<instance>-t<targetID>-<timestamp>.zip` (by numeric
   target ID — `internal/export/scheduled.go`), so a filename pattern of the
-  target name never matches and yields a false "no export" (#929). G4-JKL MUST
-  match on `metadata.json` `target_name`; a filename-name assumption is a harness
-  defect, not product evidence.
+  target name never matches and yields a false "no export" (#929). Resolution is
+  performed by ONE shared production function (`jkl_resolve_export.py`) that both
+  the gate (`provision-jkl.sh`) and its behavioural regression invoke — never a
+  reimplemented equivalent. Verification is BEHAVIOURAL: the regression builds
+  representative export ZIPs and exercises the real resolver, and every negative
+  scenario demonstrates an actual non-zero rejection (#930).
+- **G4DR-R008** — Export resolution distinguishes legitimate historical
+  duplicates from ambiguous evidence. Multiple exports with the SAME `target_name`
+  AND the SAME `target_identity` (host/port/dbname/user), differing only by
+  snapshot timestamp, are legitimate history: the resolver returns the NEWEST, so
+  a stale export never masquerades as the fresh one. Multiple exports with the
+  same `target_name` but DIFFERENT `target_identity` are AMBIGUOUS and MUST be
+  rejected (the name maps to more than one source cluster). A zip with a missing
+  or malformed `metadata.json`, or an engine that does not match the expected
+  engine, MUST NOT satisfy a target assertion.
 
 ## Invariants
 
