@@ -71,11 +71,20 @@ assert_deployment_ready "${NS}" signals "${CANDIDATE_LOCAL_IMAGE}"
 echo "G4 K8s [leg 2/2]: helm upgrade with an UNREACHABLE configured target — must STILL become Ready (#922)"
 # Readiness must be independent of target reachability: configuring a target that
 # can never be reached must not keep the pod out of Ready (the pre-#922 defect
-# would hang here forever). sslmode=disable avoids the prod-TLS gate for the test.
+# would hang here forever). The target config must be DAEMON-VALID so the process
+# starts — otherwise it fail-loud-exits at config validation and never reaches the
+# readiness question (#927). This uses a PRODUCTION-SAFE config — sslmode=verify-full
+# with a CA (the image's own ca-certificates bundle) — NOT a security-policy
+# override. verify-full validates offline (the CA file is only read when a
+# connection is built, which never succeeds here), so the daemon starts and the
+# target is simply unreachable. Verified against the candidate binary at env=prod:
+# /readyz=200 while collection fails-loud on the host. The CA path exists in the
+# image (Dockerfile: apk add ca-certificates).
 helm upgrade signals "${CANDIDATE_CHART_REF}" --version "${CANDIDATE_CHART_VERSION}" \
   --namespace "${NS}" --reuse-values \
   --set target.host=unreachable.invalid.example \
-  --set target.sslmode=disable \
+  --set target.sslmode=verify-full \
+  --set target.sslRootCertFile=/etc/ssl/certs/ca-certificates.crt \
   --wait --timeout 180s
 assert_deployment_ready "${NS}" signals "${CANDIDATE_LOCAL_IMAGE}"
 

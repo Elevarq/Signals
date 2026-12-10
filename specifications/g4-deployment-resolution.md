@@ -57,6 +57,18 @@ assumption about resource names.
 - **G4DR-R005** — Both G4 legs assert rollout completion AND readiness on the
   resolved Deployment. A rollout or readiness failure fails the gate — the
   assertion is never weakened or skipped.
+- **G4DR-R006** — The leg-2 unreachable-target configuration MUST be
+  daemon-valid so the process starts and the readiness decoupling (#922) is
+  actually exercised, using a PRODUCTION-SAFE TLS configuration — NOT a
+  security-policy override (#927). Leg 2 MUST use `sslmode=verify-full` (or
+  `verify-ca`) with `sslRootCertFile` pointing at a CA present in the image
+  (the bundled `ca-certificates`), and MUST NOT set
+  `SIGNALS_ALLOW_INSECURE_PG_TLS` or a weak sslmode. `verify-full` validates
+  offline (the CA is read only when a connection is built, which never succeeds
+  against the unreachable host), so the daemon starts and readiness is proven
+  independent of reachability without weakening the TLS policy. A leg-2 config
+  the daemon rejects at validation, or one that relies on the insecure-TLS
+  override, is a harness defect, not product evidence.
 
 ## Invariants
 
