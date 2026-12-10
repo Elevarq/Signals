@@ -63,7 +63,7 @@ jobs:
       # here it is addressed by its immutable digest; the staging tag is a handle.
       - name: Build + push staged image (multi-arch, SBOM + SLSA provenance)
         id: push
-        uses: docker/build-push-action@4f58ea79222b3b9dc2c8bbdd6debcd730fa81c3f  # v6.9.0
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
         with:
           context: .
           platforms: linux/amd64,linux/arm64
