@@ -99,5 +99,16 @@ else
   bad "leg-2 must configure verify-full/verify-ca + sslRootCertFile (#927)"
 fi
 
+# 9) TC-G4DR-10 (#929): G4-JKL must locate exports by metadata target_name, not by
+# the target name in the filename (the product names exports <inst>-t<id>-<ts>.zip).
+jkl="${here}/provision-jkl.sh"
+if grep -Eq -- '\*\$\{?(1|t)\}?\*\.zip' "${jkl}"; then
+  bad "provision-jkl.sh matches exports by target-name-in-filename (#929); match metadata target_name"
+elif grep -q 'zip_for_target' "${jkl}" && grep -q 'target_name' "${jkl}"; then
+  ok "provision-jkl.sh locates exports by metadata target_name, not filename"
+else
+  bad "provision-jkl.sh must locate exports via metadata target_name (#929)"
+fi
+
 echo "DEPLOY-RESOLVER SELFTEST: ${pass} passed, ${fail} failed"
 [ "${fail}" = 0 ] || exit 1

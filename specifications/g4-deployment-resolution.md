@@ -69,6 +69,14 @@ assumption about resource names.
   independent of reachability without weakening the TLS policy. A leg-2 config
   the daemon rejects at validation, or one that relies on the insecure-TLS
   override, is a harness defect, not product evidence.
+- **G4DR-R007** — A provisioning gate MUST locate a target's scheduled export by
+  the authoritative identity INSIDE the artifact (`metadata.json` `target_name`),
+  never by assuming the target name appears in the export FILENAME. The product
+  names scheduled exports `<instance>-t<targetID>-<timestamp>.zip` (by numeric
+  target ID — `internal/export/scheduled.go`), so a filename pattern of the
+  target name never matches and yields a false "no export" (#929). G4-JKL MUST
+  match on `metadata.json` `target_name`; a filename-name assumption is a harness
+  defect, not product evidence.
 
 ## Invariants
 

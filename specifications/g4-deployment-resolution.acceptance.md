@@ -162,3 +162,23 @@ starts and the readiness decoupling is exercised), with no security override.
 (static assertion over `provision-k8s.sh`).
 
 **Expected Result:** Pass.
+
+---
+
+### TC-G4DR-10: G4-JKL locates exports by metadata target_name, not filename (boundary)
+
+**Rule:** G4DR-R007
+
+**Given:** `provision-jkl.sh` and the product's export naming
+(`<instance>-t<targetID>-<timestamp>.zip`).
+
+**When:** its export-presence logic is inspected.
+
+**Then:** it locates each target's export by the `target_name` inside
+`metadata.json` (via `zip_for_target`), and does NOT assume the target name
+appears in the export filename (no `*<target>*.zip` pattern).
+
+**Verified by:** `scripts/release-gates/ci-infra/deploy-resolver-test.sh`
+(static assertion over `provision-jkl.sh`).
+
+**Expected Result:** Pass.

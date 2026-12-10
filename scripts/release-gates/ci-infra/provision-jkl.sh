@@ -44,7 +44,22 @@ cleanup() {
 on_exit() { local rc=$?; capture_gate_diagnostics g4-jkl || true; cleanup; exit "${rc}"; }
 trap on_exit EXIT
 
-have_zip() { compgen -G "${exportdir}/*$1*.zip" >/dev/null 2>&1; }
+# #929: the product names scheduled exports `<instance>-t<targetID>-<ts>.zip`
+# (by numeric target ID, not the target name — internal/export/scheduled.go).
+# Locate a target's export by the authoritative `target_name` inside its
+# metadata.json, never by the filename.
+zip_for_target() {
+  local want="$1" z tn
+  for z in "${exportdir}"/*.zip; do
+    [ -e "$z" ] || continue
+    tn="$(unzip -p "$z" metadata.json 2>/dev/null \
+      | grep -oE '"target_name"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 \
+      | sed -E 's/.*:[[:space:]]*"([^"]*)".*/\1/')"
+    if [ "$tn" = "$want" ]; then echo "$z"; return 0; fi
+  done
+  return 1
+}
+have_zip() { zip_for_target "$1" >/dev/null 2>&1; }
 
 docker network create "${net}" >/dev/null
 
@@ -131,8 +146,8 @@ assert_exports() {
     sleep 2
   done
   for t in pg-primary pg-reporting mysql-orders; do
-    local z; z="$(find "${exportdir}" -name "*${t}*.zip" 2>/dev/null | head -1)"
-    [ -n "$z" ] || { echo "G4 JKL[$phase]: FAIL — no export for target ${t}" >&2; return 1; }
+    local z; z="$(zip_for_target "${t}")"
+    [ -n "$z" ] || { echo "G4 JKL[$phase]: FAIL — no export whose metadata target_name=${t}" >&2; return 1; }
     local eng; eng="$(unzip -p "$z" metadata.json 2>/dev/null | grep -oE '"engine"[^,]*' | head -1)"
     case "$t" in
       mysql-orders) echo "$eng" | grep -qi mysql || { echo "G4 JKL[$phase]: FAIL — ${t} export engine != mysql ($eng)" >&2; return 1; } ;;
