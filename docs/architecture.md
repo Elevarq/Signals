@@ -49,7 +49,7 @@ flowchart TB
 
 | Component | Responsibility |
 |---|---|
-| **HTTP API** (`internal/api`) | Local control plane on `:8081`. Bearer-token-authenticated for every endpoint (`/status`, `/collect/*`, `/reload`, `/export`, `/metrics`); the unauthenticated probes `GET /livez` (process liveness), `GET /readyz` (store reachable + ≥1 collection cycle), and the back-compat `GET /health` are open. Token compared in constant time. |
+| **HTTP API** (`internal/api`) | Local control plane on `:8081`. Bearer-token-authenticated for every endpoint (`/status`, `/collect/*`, `/reload`, `/export`, `/metrics`); the unauthenticated probes `GET /livez` (process liveness), `GET /readyz` (service readiness: store operational + initialization complete + collector subsystem ready — independent of targets/collection, #922), and the back-compat `GET /health` are open. Token compared in constant time. |
 | **Scheduler + Collector loop** (`internal/collector`) | Drives per-target collection at the configured cadence, resolves the connection credential just-in-time, opens the read-only connection, runs the catalog, and writes results. A per-target circuit breaker isolates a failing target without affecting others. |
 | **Query catalog** (`internal/pgqueries`) | The fixed, in-binary set of read-only diagnostic queries (the only SQL the daemon ever runs). Auditable from source. |
 | **Read-only safety layers** (`internal/safety`, `internal/collector`) | Four independent layers — static SQL linting at startup, per-target role-attribute validation (blocks superuser / replication / bypassrls), a session `READ ONLY` transaction, and transaction-scoped statement/lock/idle timeouts. Detailed in [runtime-safety-model.md](runtime-safety-model.md). |

@@ -1229,3 +1229,22 @@ is #865 (SE-R017), a dependency.
 | INV-RAG-01 | No gate exits 0 without executing assertions against the exact candidate artifact | TestReleaseGate_InstallStorageFailClosed | COVERED | BEHAVIORAL | Hollow-gate prohibition (#898). |
 | CFG-R001 | Config loader rejects unknown/misspelled fields (username/tls/store_path) fail-loud, never silently ignored (JKL install root cause) | TestConfigLoader_RejectsUnknownField, TestConfigLoader_RejectsWrongTLSFields | COVERED | BEHAVIORAL | internal/config/config.go strict KnownFields + per-target known-key check. |
 | INV-CFG-01 | Every examples/ config parses via production config.Load with a supported engine+host per target | TestConfigExamples_ParseUnderProductionLoader | COVERED | BEHAVIORAL | Automated example validation. |
+
+## API health / readiness vs collection health (#442 refined by #922)
+
+| Rule ID | Rule Summary | Test ID(s) | Coverage Status | Evidence Type | Notes |
+|---------|-------------|------------|-----------------|---------------|-------|
+| HLTH-R001 | /livez (and /health alias) report process liveness only | TestLivezEndpoint, TestHealthEndpoint | COVERED | BEHAVIORAL | internal/api/server.go. |
+| HLTH-R002 | /readyz 200 iff store operational + init complete + collector wired; independent of targets/collection/reachability | TestReadyz_ZeroTargetsReady, TestReadyz_ConfiguredTargetsPreCollectionReady, TestReadyz_RestartPersistentStateReady | COVERED | BEHAVIORAL | #922 service-readiness vs collection separation. |
+| HLTH-R003 | /readyz 503 with reason on store_unreachable / initializing / collector_unavailable | TestReadyz_StoreFailureNotReady, TestReadyz_InitializingNotReady | COVERED | BEHAVIORAL | Broken store/init/subsystem keep it not-ready. |
+| HLTH-R004 | Collection health observable via /status (per-target, snapshot_count), not /readyz | TestStatus_ReflectsSuccessfulCollection, TestStatus_ReflectsPerTargetCollectionHealth | COVERED | BEHAVIORAL | Reuses /status; no API expansion. |
+| HLTH-R005 | Qualification asserts successful collection explicitly, separate from readiness | g3-verify.py | COVERED | BEHAVIORAL | G3 mandatory_collectors + snapshot_count; readiness never satisfies collection acceptance. |
+
+## Qualification provisioning diagnostics (#923)
+
+| Rule ID | Rule Summary | Test ID(s) | Coverage Status | Evidence Type | Notes |
+|---------|-------------|------------|-----------------|---------------|-------|
+| RGD-R001 | Each provisioning stage captures diagnostics BEFORE teardown (EXIT trap: capture then cleanup) | gate-diagnostics-test.sh, TestProvisioningScripts_WireDiagnosticsBeforeCleanup | COVERED | BEHAVIORAL | provision-k8s/jkl/storage.sh on_exit. |
+| RGD-R002 | Capture preserves the stage's original exit code | gate-diagnostics-test.sh | COVERED | BEHAVIORAL | CI job gate-diagnostics-selftest. |
+| RGD-R003 | Captured output redacts credentials/tokens/DSNs/signing material | gate-diagnostics-test.sh | COVERED | BEHAVIORAL | redact_secrets in capture-gate-diagnostics.sh. |
+| RGD-R004 | Diagnostic bundle uploaded as a workflow artifact even on failure | release-staged.yml | COVERED | BEHAVIORAL | if: always() upload step, GATE_DIAG_DIR. |

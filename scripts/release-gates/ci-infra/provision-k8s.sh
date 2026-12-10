@@ -28,7 +28,13 @@ need kind; need kubectl; need helm; need docker
 CLUSTER="signals-g4"
 NS="signals-g4"
 cleanup() { kind delete cluster --name "${CLUSTER}" >/dev/null 2>&1 || true; }
-trap cleanup EXIT
+# shellcheck source=scripts/release-gates/ci-infra/capture-gate-diagnostics.sh
+. "$(dirname "$0")/capture-gate-diagnostics.sh"
+# On ANY exit, capture the full diagnostic bundle BEFORE teardown, then restore
+# the original exit code (#923): a failed install (e.g. a pod that never becomes
+# Ready) is diagnosable from the preserved artifacts, never an opaque timeout.
+on_exit() { local rc=$?; capture_gate_diagnostics g4-k8s "${NS}" signals || true; cleanup; exit "${rc}"; }
+trap on_exit EXIT
 
 echo "G4 K8s: create ephemeral kind cluster"
 kind create cluster --name "${CLUSTER}" --wait 120s
@@ -39,7 +45,7 @@ docker pull "${CANDIDATE_IMAGE_DIGEST}"
 docker tag "${CANDIDATE_IMAGE_DIGEST}" "signals-candidate:g4"
 kind load docker-image "signals-candidate:g4" --name "${CLUSTER}"
 
-echo "G4 K8s: helm install the candidate chart (image overridden to the loaded candidate)"
+echo "G4 K8s [leg 1/2]: helm install the candidate chart with ZERO targets (chart default)"
 kubectl create namespace "${NS}" >/dev/null 2>&1 || true
 helm install signals "${CANDIDATE_CHART_REF}" --version "${CANDIDATE_CHART_VERSION}" \
   --namespace "${NS}" \
@@ -48,9 +54,23 @@ helm install signals "${CANDIDATE_CHART_REF}" --version "${CANDIDATE_CHART_VERSI
   --set image.pullPolicy=Never \
   --wait --timeout 180s
 
-echo "G4 K8s: assert the deployment rolled out and is ready"
+echo "G4 K8s [leg 1/2]: assert the zero-target deployment rolled out and is Ready"
 kubectl -n "${NS}" rollout status deploy/signals --timeout 120s
-# Readiness probe must actually report ready (store reachable + >=1 cycle path).
+# Service readiness (#922): a target-less instance MUST become Ready — readiness
+# is store+init+subsystem health, never collection. --wait above already gates on
+# the readiness probe; this is the explicit assertion.
 kubectl -n "${NS}" wait --for=condition=available deploy/signals --timeout 120s
 
-echo "G4 K8s: PASS — real Helm install of ${CANDIDATE_IMAGE_DIGEST} came up and is ready"
+echo "G4 K8s [leg 2/2]: helm upgrade with an UNREACHABLE configured target — must STILL become Ready (#922)"
+# Readiness must be independent of target reachability: configuring a target that
+# can never be reached must not keep the pod out of Ready (the pre-#922 defect
+# would hang here forever). sslmode=disable avoids the prod-TLS gate for the test.
+helm upgrade signals "${CANDIDATE_CHART_REF}" --version "${CANDIDATE_CHART_VERSION}" \
+  --namespace "${NS}" --reuse-values \
+  --set target.host=unreachable.invalid.example \
+  --set target.sslmode=disable \
+  --wait --timeout 180s
+kubectl -n "${NS}" rollout status deploy/signals --timeout 120s
+kubectl -n "${NS}" wait --for=condition=available deploy/signals --timeout 120s
+
+echo "G4 K8s: PASS — real Helm install of ${CANDIDATE_IMAGE_DIGEST} is Ready both target-less and with an unreachable target (readiness decoupled from collection, #922). Collection acceptance is proven independently by G3."

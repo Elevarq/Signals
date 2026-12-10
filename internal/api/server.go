@@ -185,18 +185,22 @@ func handleHealth(deps *Deps) http.HandlerFunc {
 	}
 }
 
-// handleReadyz reports readiness (#442): 200 only when the snapshot
-// store is reachable AND at least one collection cycle has been
-// persisted, otherwise 503. Unlike the always-200 /health and /livez
-// (process liveness), /readyz reflects real health so a wedged store or
-// a daemon that has never completed a cycle is not marked ready and is
-// kept out of the load balancer. It is intentionally NOT gated on the
-// per-target circuit breaker: one unhealthy target must not mark the
-// whole daemon not-ready. Auth-exempt, like /health and /livez.
+// handleReadyz reports SERVICE readiness (#442, refined by #922): 200 when the
+// daemon itself is operable — the internal store is reachable, initialization is
+// complete (the instance identity is established), and the collector subsystem is
+// wired — otherwise 503 with a specific reason. It is deliberately independent of
+// collection: the number of configured targets (including zero), whether any
+// cycle has run yet, and whether a target database is reachable NEVER affect
+// readiness (api-health-endpoints.md HLTH-R002/R003, INV-HLTH-01). Collection
+// health is observed separately via /status. This keeps a correctly-running but
+// idle (e.g. target-less or pre-first-collection) instance Ready — fixing the
+// install-timeout where /readyz never passed — while a wedged store, incomplete
+// init, or an unwired subsystem still keeps it out of the load balancer. Not
+// gated on the per-target circuit breaker. Auth-exempt, like /health and /livez.
 func handleReadyz(deps *Deps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		snapCount, err := deps.DB.CountSnapshots()
-		if err != nil {
+		// Store operational: a real store query must succeed.
+		if _, err := deps.DB.CountSnapshots(); err != nil {
 			slog.Warn("readyz: snapshot store unreachable", "err", err)
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{
 				"status": "unready",
@@ -204,10 +208,23 @@ func handleReadyz(deps *Deps) http.HandlerFunc {
 			})
 			return
 		}
-		if snapCount == 0 {
+		// Initialization complete: the instance identity is established.
+		id, err := deps.DB.GetMeta("instance_id")
+		if err != nil || id == "" {
+			if err != nil {
+				slog.Warn("readyz: instance identity unreadable", "err", err)
+			}
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{
 				"status": "unready",
-				"reason": "no_collection_yet",
+				"reason": "initializing",
+			})
+			return
+		}
+		// Collector subsystem wired and ready to operate.
+		if deps.Collector == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+				"status": "unready",
+				"reason": "collector_unavailable",
 			})
 			return
 		}

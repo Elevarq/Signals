@@ -37,7 +37,12 @@ cleanup() {
   docker network rm "${net}" >/dev/null 2>&1 || true
   rm -rf "${work}" 2>/dev/null || true
 }
-trap cleanup EXIT
+# shellcheck source=scripts/release-gates/ci-infra/capture-gate-diagnostics.sh
+. "$(dirname "$0")/capture-gate-diagnostics.sh"
+# Capture diagnostics (container logs/state, mounts) BEFORE teardown, preserving
+# the original exit code (#923).
+on_exit() { local rc=$?; capture_gate_diagnostics g4-jkl || true; cleanup; exit "${rc}"; }
+trap on_exit EXIT
 
 have_zip() { compgen -G "${exportdir}/*$1*.zip" >/dev/null 2>&1; }
 

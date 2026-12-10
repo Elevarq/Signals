@@ -114,23 +114,26 @@ func TestLivezEndpoint(t *testing.T) {
 	}
 }
 
-// TestReadyzNotReadyBeforeCollection verifies /readyz reports 503 (not the
-// always-200 /health did) before any collection cycle, without auth (#442).
-func TestReadyzNotReadyBeforeCollection(t *testing.T) {
+// TestReadyz_ZeroTargetsReady (TC-HLTH-01, HLTH-R002, #922): a freshly
+// initialized daemon — store operational, instance identity established,
+// collector subsystem wired — is Ready even with zero targets and no collection
+// yet. Readiness is service readiness, not collection health. (Supersedes the
+// pre-#922 contract where a fresh daemon reported 503 no_collection_yet.)
+func TestReadyz_ZeroTargetsReady(t *testing.T) {
 	handler, _ := newReadyzHandler(t)
 
 	req := httptest.NewRequest("GET", "/readyz", nil)
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, req)
-	if w.Code != http.StatusServiceUnavailable {
-		t.Fatalf("GET /readyz (fresh) status = %d, want %d", w.Code, http.StatusServiceUnavailable)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /readyz (fresh, zero targets) = %d, want 200 (ready)", w.Code)
 	}
 	var body map[string]string
 	if err := json.NewDecoder(w.Body).Decode(&body); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if body["reason"] != "no_collection_yet" {
-		t.Errorf("reason = %q, want %q", body["reason"], "no_collection_yet")
+	if body["status"] != "ready" {
+		t.Errorf("status = %q, want %q", body["status"], "ready")
 	}
 }
 
