@@ -45,7 +45,10 @@ jobs:
       - name: Fail closed
         run: |
           echo "::error::release.yml no longer publishes customer artifacts (#899 RSR-R013)."
-          echo "Use release-staged.yml: build once -> qualify the exact digest -> owner-approved promote of all channels."
+          echo "Production publication is authorized ONLY by the qualification decision via"
+          echo "promote-candidate.yml (#936/#931, RQ-R007): build once (release-staged build-stage)"
+          echo "-> qualify the exact immutable digest (qualify-candidate.yml) -> owner-approved,"
+          echo "decision-bound promote of ALL channels (promote-candidate.yml)."
           exit 1
 
   # ── Gate A: Correctness ───────────────────────────────────────────────

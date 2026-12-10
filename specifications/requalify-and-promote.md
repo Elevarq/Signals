@@ -1,0 +1,149 @@
+# Requalification + Promotion Consumption — Behavioral Specification
+
+## Status
+
+ACTIVE
+
+Spec version: 1.0
+Issue: [Elevarq/Signals#936](https://github.com/Elevarq/Signals/issues/936)
+Umbrella: [Elevarq/Signals#931](https://github.com/Elevarq/Signals/issues/931)
+
+## Purpose
+
+Builds on the #935 evidence/decision schema (`qualify-candidate.yml`,
+`evidence-schema.json`) to add #931 requirements 3 and 4-promotion: an
+individual failed gate may be REQUALIFIED against the SAME immutable candidate
+with a subsequently-accepted harness WITHOUT rebuilding; obsolete evidence is
+never silently reused; and promotion of the original immutable artifacts
+CONSUMES the fail-closed decision rather than re-deciding, under explicit owner
+authorization. It reuses the #935 shared scripts and schema; it never relaxes a
+gate's own contract or the aggregate.
+
+## Interfaces
+
+- `scripts/release-gates/qualification/aggregate-decision.py` — extended with
+  `--require-contract GATE=version,...`: evidence whose `gate_contract_version`
+  differs from the required version is rejected as obsolete.
+- `scripts/release-gates/qualification/consume-decision.py` — the promotion-side
+  fail-closed consumer: `evaluate(decision, promote_image, promote_chart,
+  authorization)` authorizes promotion only when the decision is `qualified`,
+  all mandatory gates were satisfied, the decision's candidate identity equals
+  the digests being promoted, and explicit owner authorization is present.
+- `scripts/release-gates/qualification/orchestration-selftest.sh` — the
+  behavioural regression for requalification + promotion consumption.
+
+## Rules
+
+- **RQ-R001** — Per-gate requalification without rebuild. A failed gate may be
+  rerun against the SAME immutable candidate (unchanged image/chart digest,
+  build source SHA, and `artifact_inventory_sha256`) with a subsequently-accepted
+  harness. The new evidence records the new `qualification.harness_sha`, the
+  `gate_contract_version`, the execution `run_id`, and the same
+  `artifact_inventory_sha256`; re-aggregation over the merged evidence set
+  (retained prior-gate evidence + the requalified gate) yields `qualified`
+  without rebuilding. The candidate's identity is never changed by
+  requalification.
+- **RQ-R002** — No silent reuse of obsolete evidence. Prior successful evidence
+  is retained only while the artifact identity, the applicable acceptance
+  requirements, and the harness implementation remain valid. A gate whose
+  acceptance contract changed (a bumped `gate_contract_version`) has its old
+  evidence rejected by `--require-contract`, forcing that gate to be requalified
+  rather than silently trusting an older run. Inventory-sha mismatch (obsolete
+  binding) is likewise rejected (#935 QC-R004).
+- **RQ-R003** — Promotion consumes the decision; it does not re-decide.
+  `consume-decision.py` refuses promotion unless the `qualification-decision` is
+  `qualified` with `all_mandatory_satisfied` true. A missing, rejected, or
+  schema-unsupported decision fails closed.
+- **RQ-R004** — Promotion binds to the SAME immutable artifacts. The image and
+  chart digests being promoted MUST equal the decision's candidate digests; a
+  mismatch is refused. Promotion distributes the exact qualified digests and
+  never rebuilds.
+- **RQ-R005** — Promotion is never automatic. `consume-decision.py` refuses
+  unless explicit owner authorization is present. This is the decision-binding
+  assertion INSIDE the promotion job, which additionally runs under the
+  `production` protected environment and `authorize-publication.sh`; together
+  they require independent artifact acceptance plus an explicit owner go before
+  any publish step. No path promotes automatically.
+- **RQ-R006** — Promotion-side contract verification. The consumer additionally
+  verifies, via `--require-contract GATE=version`, that each required gate's
+  `gate_contract_version` recorded in the decision's per-gate provenance matches
+  the currently-required contract; a mismatch refuses promotion. Promotion is thus
+  bound to evidence produced under the current gate contracts, not merely to a
+  `qualified` verdict.
+- **RQ-R007** — Single mandatory authorization path; no legacy bypass. Promotion
+  of the parallel-architecture candidate goes through exactly one authorization
+  encoding: `consume-decision.py` over the `qualification-decision` (RQ-R003..R006)
+  as a fail-closed prerequisite, under the `production` environment. The legacy
+  evidence-only / `OWNER_APPROVED=true`-literal path MUST NOT be an independent
+  route to publication — it is subordinated to (or replaced by) the decision
+  consumer so no path can publish without the mandatory evidence contract.
+- **RQ-R008** — Complete immutable inventory promoted, no rebuild. Promotion
+  distributes the COMPLETE original inventory from the already-built artifacts:
+  the container image (GHCR retag + optional Docker Hub mirror of the exact
+  digest), the OCI Helm chart (the identical packaged `.tgz`, same bytes → same
+  digest, verified == the qualified chart digest), the binary distributions, the
+  SBOM and SHA-256 checksums (published as GitHub release assets), and the image
+  signature (cosign). It never rebuilds, recompiles, regenerates the SBOM, or
+  repackages the chart; every published artifact is verified to resolve to the
+  exact qualified digest, and the build run distributed is bound to the decision's
+  candidate (`build_run_id`).
+- **RQ-R009** — No alternative production publication path. Across ALL workflows,
+  the qualification decision is the single authoritative release-acceptance
+  contract: `release.yml` production publish is retired (fail-closed
+  `retired-path`), `release-staged.yml`'s `promote` job is retired (fail-closed
+  guard), and no other workflow carries an independent production publish. Only
+  `promote-candidate.yml` (decision-gated) publishes customer artifacts;
+  `release-staged.yml`'s `build-stage` (the candidate builder) and `qualify`
+  remain.
+
+## Promotion workflow wiring (findings 1, 2, 5 — IMPLEMENTED)
+
+Implemented in `.github/workflows/promote-candidate.yml` — the authoritative
+production promotion path for a candidate qualified by `qualify-candidate.yml`:
+
+- It downloads the `qualification-decision-<version>` artifact from the
+  qualify-candidate run (`qualify_run_id`) and runs `consume-decision.py
+  --decision … --promote-image <digest> --promote-chart <digest> --authorization
+  <production-env approval> --require-contract <current>` as the SINGLE fail-closed
+  authorization gate, ordered BEFORE any retag/publish step, under the `production`
+  protected environment (finding 1 + the single authoritative decision contract).
+- There is NO legacy/parallel authorization encoding in this workflow — no
+  `OWNER_APPROVED` literal shortcut and no evidence-only path; the decision
+  consumer is the one gate (finding 2 / RQ-R007).
+- It promotes the EXACT qualified image digest by `imagetools` retag (prereleases
+  never move latest/stable) and verifies the destination resolves to that digest
+  — it never rebuilds.
+- Static acceptance assertions over this workflow's wiring (decision download, the
+  mandatory consumer step ordered before publish, production environment, absence
+  of a legacy bypass, no rebuild) are in `orchestration-selftest.sh` (R5), so the
+  actual workflow wiring — not only the helper libraries — is covered (finding 5).
+
+## Invariants
+
+- **INV-RQ-01** — Requalification changes only which harness produced a gate's
+  evidence; it never changes the candidate's artifact identity.
+- **INV-RQ-02** — The promotion consumer is a pure function of the decision + the
+  digests to promote + the authorization; it authorizes, it does not publish.
+- **INV-RQ-03** — No rule here weakens a gate's own pass/fail contract or the
+  #935 fail-closed aggregate.
+
+## Failure conditions
+
+| Trigger | Response |
+|---|---|
+| Re-aggregate after requalifying a gate, others still valid | `qualified` (no rebuild) |
+| A gate's acceptance contract was bumped; old evidence present | rejected (obsolete; requalify that gate) |
+| Decision is not `qualified` | promotion refused |
+| Digests to promote != decision candidate | promotion refused (identity) |
+| No explicit owner authorization | promotion refused (never automatic) |
+
+## Non-functional requirements
+
+- **Minimal** — reuses the #935 schema + scripts; adds the obsolete-evidence
+  enforcement and the promotion consumer, plus the live workflow wiring (requalify
+  dispatch + promotion job) that consumes them.
+- **No acceptance weakening** — strictly additive fail-closed controls.
+
+## Traceability
+
+See `features/signals/traceability.md` (RQ-R001..R005).

@@ -314,6 +314,19 @@ jobs:
       VERSION: ${{ inputs.version }}
       SRC_SHA: ${{ needs.build-stage.outputs.source_sha }}
     steps:
+      # #936/#931 (RQ-R007): this serial, evidence-based promote path is RETIRED
+      # so the qualification DECISION is the single authoritative release
+      # acceptance contract across all channels. Production publication goes ONLY
+      # through promote-candidate.yml (consume-decision.py over the
+      # qualification-decision, under the production environment). build-stage
+      # (the candidate builder) and qualify remain; only this bypass is closed.
+      - name: Legacy promote retired — use promote-candidate.yml (single decision contract)
+        run: |
+          echo "::error::release-staged.yml's promote is retired (#936/#931, RQ-R007)." >&2
+          echo "Production publication is authorized ONLY by the qualification decision via" >&2
+          echo "promote-candidate.yml. This evidence-based path is disabled to prevent an" >&2
+          echo "authorization bypass. build-stage (builder) + qualify are unaffected." >&2
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
