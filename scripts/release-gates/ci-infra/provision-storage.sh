@@ -43,7 +43,12 @@ cleanup() {
   sudo exportfs -ua 2>/dev/null || true
   docker network rm "${net}" >/dev/null 2>&1 || true
 }
-trap cleanup EXIT
+# shellcheck source=scripts/release-gates/ci-infra/capture-gate-diagnostics.sh
+. "$(dirname "$0")/capture-gate-diagnostics.sh"
+# Capture diagnostics (container logs/state, mounts, df) BEFORE teardown,
+# preserving the original exit code (#923).
+on_exit() { local rc=$?; capture_gate_diagnostics g5-storage || true; cleanup; exit "${rc}"; }
+trap on_exit EXIT
 
 # signals_export_onto: run the candidate Signals as the runtime uid, exporting a
 # REAL snapshot onto $1 (a mounted backend dir), then assert a Signals-written

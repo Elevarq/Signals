@@ -179,6 +179,9 @@ jobs:
       actions: read
     env:
       CANDIDATE_IMAGE_DIGEST: ghcr.io/elevarq/signals@${{ needs.build-stage.outputs.digest }}
+      # #923: provisioning stages capture their diagnostic bundle here BEFORE
+      # teardown; uploaded as an artifact even on failure (see the final step).
+      GATE_DIAG_DIR: ${{ github.workspace }}/gate-diagnostics
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -254,6 +257,16 @@ jobs:
           bash scripts/release-gates/g4-install.sh
           bash scripts/release-gates/g5-storage.sh
           bash scripts/release-gates/g6-upgrade.sh
+      # #923: preserve the provisioning diagnostic bundle as an artifact even when
+      # qualification FAILS (if: always()), so an install/storage failure is
+      # diagnosable without a local repro. Secrets are already redacted at capture.
+      - name: Upload provisioning diagnostics (always)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: gate-diagnostics-${{ inputs.version }}
+          path: ${{ github.workspace }}/gate-diagnostics
+          if-no-files-found: ignore
       # Emit the qualification evidence ONLY after all gates passed: it binds the
       # source SHA + version + exact image digest + all G1-G6 success + the exact
       # artifact inventory built in build-stage. Consumed by promote's
