@@ -1,0 +1,87 @@
+# G4 Deployment Resolution — Behavioral Specification
+
+## Status
+
+ACTIVE
+
+Spec version: 1.0
+Issue: [Elevarq/Signals#925](https://github.com/Elevarq/Signals/issues/925)
+
+## Purpose
+
+The G4 qualification gate (`scripts/release-gates/ci-infra/provision-k8s.sh`)
+must assert that the candidate chart's Deployment rolls out and becomes Ready.
+Before #925 it asserted on a hardcoded `deploy/signals`, but the chart names the
+Deployment `<release>-signals` (`templates/deployment.yaml`:
+`{{ .Release.Name }}-signals`), so for the default release `signals` the real
+object is `signals-signals`. The gate therefore failed with
+`deployments.apps "signals" not found` on an otherwise healthy install (pod
+`1/1 Running`, `/readyz 200`) — a false negative that blocked a good candidate.
+
+This spec makes G4 resolve the Deployment dynamically from the chart's Helm
+instance labels, with explicit single-match, Helm-ownership, and candidate-image
+assertions, so the gate can never again fail (or pass) on an incorrect harness
+assumption about resource names.
+
+## Interfaces
+
+- `scripts/release-gates/ci-infra/resolve-candidate-deployment.sh` — defines:
+  - `resolve_candidate_deployment <ns> <release> <expected_image>` — selects
+    Deployments by `app.kubernetes.io/name=signals,app.kubernetes.io/instance=<release>`,
+    asserts exactly one match owned by the Helm release whose `signals` container
+    runs `<expected_image>`, and prints the resolved name. `kubectl` is invoked
+    via `${KUBECTL:-kubectl}` for testability.
+  - `assert_deployment_ready <ns> <release> <expected_image>` — resolves, then
+    asserts `kubectl rollout status` + `kubectl wait --for=condition=available`
+    on the RESOLVED name.
+- `provision-k8s.sh` sources the helper and calls `assert_deployment_ready` in
+  BOTH G4 legs (zero-target install; unreachable-target upgrade).
+
+## Rules
+
+- **G4DR-R001** — G4 resolves the candidate Deployment by the chart's Helm
+  instance labels (`app.kubernetes.io/name=signals` +
+  `app.kubernetes.io/instance=<release>`), never a hardcoded name. Resolution
+  works for the actual chart-generated name (`<release>-signals`) and for custom
+  release names and chart fullname overrides.
+- **G4DR-R002** — Exactly one Deployment must match the selector. Zero matches
+  or more than one match fail the gate with actionable diagnostics (the selector,
+  namespace, and the matched names); `.items[0]` is never selected blindly.
+- **G4DR-R003** — The resolved Deployment must be owned by the installed Helm
+  release in the target namespace (`app.kubernetes.io/managed-by=Helm` and
+  annotations `meta.helm.sh/release-name=<release>`,
+  `meta.helm.sh/release-namespace=<ns>`); otherwise the gate fails.
+- **G4DR-R004** — The resolved Deployment's `signals` container must run the
+  intended candidate image; a mismatch fails the gate (the gate qualifies the
+  EXACT candidate image, never a stray image that happened to match labels).
+- **G4DR-R005** — Both G4 legs assert rollout completion AND readiness on the
+  resolved Deployment. A rollout or readiness failure fails the gate — the
+  assertion is never weakened or skipped.
+
+## Invariants
+
+- **INV-G4DR-01** — The gate never asserts on a hardcoded Deployment name; the
+  asserted object is always the one resolved from live cluster state by label.
+- **INV-G4DR-02** — Resolution is read-only and changes no cluster state; it is
+  purely an assertion input.
+
+## Failure conditions
+
+| Trigger | Response |
+|---|---|
+| Zero Deployments match the selector | fail with the selector + ns + inspect hint |
+| More than one match | fail, list the matched names, refuse the ambiguous match |
+| Match not owned by the Helm release/ns | fail (managed-by / release-name / release-namespace mismatch) |
+| `signals` container runs a non-candidate image | fail with actual vs expected image |
+| Rollout or readiness does not complete in time | fail (gate stays red) |
+
+## Non-functional requirements
+
+- **Portability** — runs on the CI runner and macOS bash; `kubectl` indirection
+  (`${KUBECTL}`) keeps the resolver unit-testable with no live cluster.
+- **No gate weakening** — purely corrects the asserted object; timeouts, probes,
+  storage, and the two-leg #922 readiness assertions are unchanged.
+
+## Traceability
+
+See `features/signals/traceability.md` (G4DR-R001..R005).

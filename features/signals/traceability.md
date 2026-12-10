@@ -1248,3 +1248,13 @@ is #865 (SE-R017), a dependency.
 | RGD-R002 | Capture preserves the stage's original exit code | gate-diagnostics-test.sh | COVERED | BEHAVIORAL | CI job gate-diagnostics-selftest. |
 | RGD-R003 | Captured output redacts credentials/tokens/DSNs/signing material | gate-diagnostics-test.sh | COVERED | BEHAVIORAL | redact_secrets in capture-gate-diagnostics.sh. |
 | RGD-R004 | Diagnostic bundle uploaded as a workflow artifact even on failure | release-staged.yml | COVERED | BEHAVIORAL | if: always() upload step, GATE_DIAG_DIR. |
+
+## G4 deployment resolution (#925)
+
+| Rule ID | Rule Summary | Test ID(s) | Coverage Status | Evidence Type | Notes |
+|---------|-------------|------------|-----------------|---------------|-------|
+| G4DR-R001 | G4 resolves the Deployment by Helm instance labels (never hardcoded); works for the real name and fullname overrides | deploy-resolver-test.sh | COVERED | BEHAVIORAL | resolve-candidate-deployment.sh; CI job deploy-resolver-selftest + live two-leg G4. |
+| G4DR-R002 | Exactly one match required; zero or multiple fail with actionable diagnostics (no blind items[0]) | deploy-resolver-test.sh | COVERED | BEHAVIORAL | TC-G4DR-03/04. |
+| G4DR-R003 | Resolved Deployment must be owned by the installed Helm release in the namespace | deploy-resolver-test.sh | COVERED | BEHAVIORAL | managed-by=Helm + meta.helm.sh/release-name+namespace; TC-G4DR-05. |
+| G4DR-R004 | Resolved Deployment's signals container must run the intended candidate image | deploy-resolver-test.sh | COVERED | BEHAVIORAL | TC-G4DR-06. |
+| G4DR-R005 | Both G4 legs assert rollout + readiness on the resolved Deployment; failure fails the gate | deploy-resolver-test.sh | COVERED | BEHAVIORAL | assert_deployment_ready; TC-G4DR-07/08; not weakened. |
