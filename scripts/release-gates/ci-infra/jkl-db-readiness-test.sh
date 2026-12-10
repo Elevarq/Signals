@@ -88,27 +88,41 @@ else
   ok  "A1 mysql_server_ready FAILS closed when the real TCP 3306 server never appears (socket alone is not ready)"
 fi
 
-# A2 — the race: the bare socket ping (OLD probe) is alive immediately, yet the
-#      real TCP server only serves from the 3rd poll; readiness must WAIT for it.
-export STUB_SCEN=mysql_race; newstate a2
-# The old probe (bare socket mysqladmin ping) would have returned ready at once:
-if "${DOCKER}" exec -e MYSQL_PWD=pw g4-mysql mysqladmin ping >/dev/null 2>&1; then
-  ok  "A2 the OLD bare-socket mysqladmin ping reports ready immediately (reproduces the race trigger)"
+# A2 — DEFECT 1 (false readiness during temporary MySQL initialization) + the fix.
+#      The bare socket ping (the OLD probe) is alive immediately — answered by the
+#      temp init server — while the REAL server is not yet serving on TCP 3306; the
+#      corrected readiness must REJECT this and wait for the real server.
+export STUB_SCEN=mysql_race
+newstate a2def
+old_ready=1; "${DOCKER}" exec -e MYSQL_PWD=pw g4-mysql mysqladmin ping >/dev/null 2>&1 || old_ready=0
+real_tcp=1; "${DOCKER}" exec -e MYSQL_PWD=pw g4-mysql mysqladmin --protocol=TCP -h127.0.0.1 -P3306 -uroot ping >/dev/null 2>&1 || real_tcp=0
+if [ "${old_ready}" = 1 ] && [ "${real_tcp}" = 0 ]; then
+  ok  "A2 DEFECT-1 reproduced: the OLD socket 'mysqladmin ping' reports READY while the real TCP 3306 server is NOT yet serving (temp init server answers the socket)"
 else
-  bad "A2 stub did not model the socket ping answering early"
+  bad "A2 did not reproduce the false-readiness defect (old_ready=${old_ready} real_tcp=${real_tcp})"
 fi
+newstate a2
 if mysql_server_ready g4-mysql root pw 5 >/dev/null 2>&1 && [ "$(cat "${STUB_STATE}.tcp")" -ge 3 ]; then
-  ok  "A2 mysql_server_ready returns ready only after the real TCP 3306 handshake succeeds (waited for the real server)"
+  ok  "A2 FIX: mysql_server_ready becomes ready ONLY after the real TCP 3306 handshake succeeds (rejects the temp-init false readiness)"
 else
   bad "A2 mysql_server_ready did not gate on the real TCP handshake"
 fi
 
-# A3 — provisioning error must be LOUD (the #934 defect wrapped it in `|| true`).
+# A3 — DEFECT 2 (suppressed account-provisioning failure) + the fix. The raw
+#      provisioning command fails, but the old `|| true` suppresses it to success;
+#      the corrected mysql_provision_ro surfaces the failure (fails loud).
 export STUB_SCEN=mysql_provision_fail; newstate a3
+raw_rc=0; printf 'x' | "${DOCKER}" exec -i -e MYSQL_PWD=pw g4-mysql mysql -uroot >/dev/null 2>&1 || raw_rc=$?
+sup_rc=0; { printf 'x' | "${DOCKER}" exec -i -e MYSQL_PWD=pw g4-mysql mysql -uroot >/dev/null 2>&1 || true; } || sup_rc=$?
+if [ "${raw_rc}" != 0 ] && [ "${sup_rc}" = 0 ]; then
+  ok  "A3 DEFECT-2 reproduced: raw provisioning fails (rc=${raw_rc}) but '|| true' SUPPRESSES it to success (rc=0)"
+else
+  bad "A3 did not reproduce the suppressed-provisioning defect (raw_rc=${raw_rc} sup_rc=${sup_rc})"
+fi
 if mysql_provision_ro g4-mysql root pw signals_ro pw >/dev/null 2>&1; then
   bad "A3 mysql_provision_ro swallowed a provisioning failure"
 else
-  ok  "A3 mysql_provision_ro FAILS loud when provisioning errors (not swallowed)"
+  ok  "A3 FIX: mysql_provision_ro FAILS loud when provisioning errors (not swallowed)"
 fi
 
 # A4 — pre-start guard end to end: verify FAILS before provisioning (the 1045

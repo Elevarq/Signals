@@ -281,10 +281,13 @@ probe as `signals_ro` fails until then); plus, on hosted Linux, a real `mysql:8.
 
 **When:** the ACTUAL functions run (the same ones `provision-jkl.sh` invokes).
 
-**Then:**
-- `mysql_server_ready` FAILS closed when only the socket/temp server answers and
-  the real TCP 3306 server never appears — a bare socket `mysqladmin ping` (the old
-  signal) reports ready immediately, yet readiness waits for the real TCP handshake;
+**Then:** both original defects are REPRODUCED and then rejected by the fix:
+- *Defect 1 (false readiness during temp init):* a bare socket `mysqladmin ping`
+  (the old signal) reports READY while the real TCP 3306 server is not yet serving;
+  `mysql_server_ready` FAILS closed when the real server never appears and becomes
+  ready only after the real TCP 3306 handshake succeeds;
+- *Defect 2 (suppressed provisioning):* the raw provisioning command fails but
+  `|| true` suppresses it to success, whereas `mysql_provision_ro` FAILS loud;
 - `mysql_provision_ro` FAILS loud on a provisioning error (never swallowed — the
   `|| true` defect is gone);
 - `mysql_verify_ro` FAILS before provisioning (the Error 1045 condition) and PASSES
