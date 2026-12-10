@@ -112,5 +112,18 @@ else
   bad "provision-jkl.sh must call the shared jkl_resolve_export.py (#930)"
 fi
 
+# 10) TC-G4DR-13 (#932): provision-jkl.sh chowns exportdir to the signals uid, so
+# the runner cannot delete its contents — any rm that clears exportdir between
+# phases MUST use sudo, else it aborts Permission-denied once JKL reaches the
+# restart/partial-failure phases. (Filesystem-permission behaviour is validated at
+# runtime by the canonical AMD64 G4-JKL run; this is the static invariant.)
+if grep -Eq -- '^[[:space:]]*rm -f "\$\{exportdir\}"' "${jkl}"; then
+  bad "provision-jkl.sh clears the signals-uid-owned exportdir with a bare 'rm' (#932); use 'sudo rm'"
+elif grep -q 'chown .*exportdir' "${jkl}" && grep -q 'sudo rm -f "${exportdir}"' "${jkl}"; then
+  ok "provision-jkl.sh clears the signals-uid-owned exportdir with sudo rm (#932)"
+else
+  ok "provision-jkl.sh does not bare-rm the signals-uid-owned exportdir"
+fi
+
 echo "DEPLOY-RESOLVER SELFTEST: ${pass} passed, ${fail} failed"
 [ "${fail}" = 0 ] || exit 1

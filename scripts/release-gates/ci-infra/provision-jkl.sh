@@ -193,7 +193,9 @@ z1="$(find "${exportdir}" -name '*.zip' | head -1)"
 sudo -u "#${CONSUMER_UID}" test -r "$z1" || { echo "G4 JKL: FAIL — consumer uid cannot read exports" >&2; exit 1; }
 
 echo "G4 JKL: restart Signals; targets persist AND a new cycle produces NEW snapshot_ids"
-rm -f "${exportdir}"/*.zip
+# exportdir is chowned to SIGNALS_UID (so the container can write exports); the
+# runner cannot delete its contents, so clearing between phases needs sudo (#932).
+sudo rm -f "${exportdir}"/*.zip
 docker restart g4-signals >/dev/null
 for _ in $(seq 1 30); do curl -fsS "http://127.0.0.1:38091/livez" >/dev/null 2>&1 && break; sleep 2; done
 sc status | grep -q pg-primary || { echo "G4 JKL: FAIL — targets did not persist across restart" >&2; exit 1; }
@@ -208,7 +210,7 @@ base_pp="$(sid_of pg-primary)"; base_pr="$(sid_of pg-reporting)"; base_mo="$(sid
 
 echo "G4 JKL: partial failure — one target down; healthy advance, down stays stale (SIGNALS-R033)"
 docker rm -f g4-pg2 >/dev/null   # pg-reporting unavailable
-rm -f "${exportdir}"/*.zip
+sudo rm -f "${exportdir}"/*.zip   # #932: exportdir owned by SIGNALS_UID
 sc collect >/dev/null 2>&1 || true
 for _ in $(seq 1 30); do
   have_zip pg-primary && have_zip mysql-orders && break

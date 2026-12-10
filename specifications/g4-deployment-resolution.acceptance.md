@@ -238,3 +238,22 @@ malformed/ambiguous snapshot identity fails closed (exit 7).
 by `provision-jkl.sh` (baseline-then-advance per phase).
 
 **Expected Result:** Pass — freshness never relies on a timestamp.
+
+---
+
+### TC-G4DR-13: JKL clears the signals-uid-owned export dir with sudo (boundary)
+
+**Rule:** G4DR-R010
+
+**Given:** `provision-jkl.sh` chowns `exportdir` to the signals uid.
+
+**When:** its between-phase export-directory clears are inspected.
+
+**Then:** they use `sudo rm` (never a bare `rm`), so the runner can clear the
+signals-uid-owned directory and the restart/partial-failure phases are reachable.
+
+**Verified by:** `scripts/release-gates/ci-infra/deploy-resolver-test.sh` (static
+invariant); filesystem-permission behaviour is validated at runtime by the
+canonical AMD64 G4-JKL run.
+
+**Expected Result:** Pass.

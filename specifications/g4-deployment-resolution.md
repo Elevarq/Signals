@@ -102,6 +102,13 @@ assumption about resource names.
   resolver (`jkl_resolve_export.py --assert-new-since`) the gate and its
   behavioural regression invoke.
 
+- **G4DR-R010** — The G4-JKL harness chowns the shared export directory to the
+  signals uid so the collector container can write exports; the runner therefore
+  cannot delete that directory's contents. Any step that clears the export
+  directory between phases (restart, partial-failure) MUST do so with `sudo`, or
+  the gate aborts `Permission denied` once JKL reaches those phases. This is a
+  harness-execution invariant; it changes no product or chart behaviour (#932).
+
 ## Invariants
 
 - **INV-G4DR-01** — The gate never asserts on a hardcoded Deployment name; the
