@@ -816,8 +816,19 @@ jobs:
       - name: G4-JKL export-match behavioural selftest
         run: bash scripts/release-gates/ci-infra/jkl-export-match-test.sh
 
+  # #932/#933: BEHAVIOURAL regression for the fenced, privileged export-dir cleanup
+  # — exercises the real clear_qualification_exports against a signals-uid-owned dir
+  # (bare rm fails / fenced sudo succeeds) + fence-validation refusals.
+  jkl-clear-exports-selftest:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: G4-JKL export-dir cleanup behavioural selftest
+        run: bash scripts/release-gates/ci-infra/jkl-clear-exports-test.sh
+
   ci-gate:
-    needs: [test, integration-pg, integration-timescaledb, integration-mysql, integration-mariadb, integration-clickhouse, integration-clickhouse-replicated, integration-singlestore, built-image-smoke, security-scan, g3-verifier-negatives, g3-producer-verifier-compat, integration-mysql-replica-lag, gate-diagnostics-selftest, deploy-resolver-selftest, jkl-export-match-selftest]
+    needs: [test, integration-pg, integration-timescaledb, integration-mysql, integration-mariadb, integration-clickhouse, integration-clickhouse-replicated, integration-singlestore, built-image-smoke, security-scan, g3-verifier-negatives, g3-producer-verifier-compat, integration-mysql-replica-lag, gate-diagnostics-selftest, deploy-resolver-selftest, jkl-export-match-selftest, jkl-clear-exports-selftest]
     if: always()
     runs-on: ubuntu-24.04
     steps:
@@ -839,6 +850,7 @@ jobs:
           RESULT_GATEDIAG: ${{ needs.gate-diagnostics-selftest.result }}
           RESULT_DEPLOYRES: ${{ needs.deploy-resolver-selftest.result }}
           RESULT_JKLMATCH: ${{ needs.jkl-export-match-selftest.result }}
+          RESULT_JKLCLEAR: ${{ needs.jkl-clear-exports-selftest.result }}
         run: |
           set -euo pipefail
           echo "test=$RESULT_TEST integration-pg=$RESULT_PG integration-timescaledb=$RESULT_TSDB integration-mysql=$RESULT_MYSQL integration-mariadb=$RESULT_MARIADB integration-clickhouse=$RESULT_CLICKHOUSE integration-clickhouse-replicated=$RESULT_CLICKHOUSE_REPL integration-singlestore=$RESULT_SINGLESTORE built-image-smoke=$RESULT_SMOKE security-scan=$RESULT_SECURITY"
@@ -859,7 +871,8 @@ jobs:
             "integration-mysql-replica-lag:$RESULT_MYSQLREPL" \
             "gate-diagnostics-selftest:$RESULT_GATEDIAG" \
             "deploy-resolver-selftest:$RESULT_DEPLOYRES" \
-            "jkl-export-match-selftest:$RESULT_JKLMATCH"; do
+            "jkl-export-match-selftest:$RESULT_JKLMATCH" \
+            "jkl-clear-exports-selftest:$RESULT_JKLCLEAR"; do
             name="${pair%%:*}"
             res="${pair#*:}"
             if [ "$res" != "success" ]; then

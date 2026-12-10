@@ -112,5 +112,19 @@ else
   bad "provision-jkl.sh must call the shared jkl_resolve_export.py (#930)"
 fi
 
+# 10) TC-G4DR-13 (#932/#933): provision-jkl.sh chowns exportdir to the signals uid,
+# so the runner cannot delete its contents — clearing between phases MUST go through
+# the shared fenced function clear_qualification_exports (NOT a bare rm, NOT an
+# inline sudo rm). Behavioural coverage of the function (fence refusals + the
+# permission defect/fix on hosted Linux) is the CI job jkl-clear-exports-selftest;
+# this asserts the gate wires to the shared function and never bare-rm's the dir.
+if grep -Eq -- '^[[:space:]]*(sudo )?rm (-f )?"\$\{exportdir\}"' "${jkl}"; then
+  bad "provision-jkl.sh clears exportdir with an inline rm (#933); use clear_qualification_exports"
+elif grep -q 'clear_qualification_exports "${exportdir}"' "${jkl}" && [ -f "${here}/jkl-clear-exports.sh" ]; then
+  ok "provision-jkl.sh clears exportdir via the shared fenced clear_qualification_exports (#933)"
+else
+  bad "provision-jkl.sh must clear exportdir via the shared clear_qualification_exports (#933)"
+fi
+
 echo "DEPLOY-RESOLVER SELFTEST: ${pass} passed, ${fail} failed"
 [ "${fail}" = 0 ] || exit 1

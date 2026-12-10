@@ -1,0 +1,48 @@
+name: G4-JKL prequalification (existing candidate, on demand)
+
+# Runs the COMPLETE corrected G4-JKL harness (provision-jkl.sh) against an already
+# built immutable candidate image digest, on a hosted Linux runner — so the full
+# nine-phase flow (first collection, cross-uid export read, restart + config
+# persistence, fresh collections, partial failure, healthy advancement, stale
+# classification, recovery, successful exit) can be exercised WITHOUT rebuilding
+# the product (no candidate dispatch). Diagnostics are uploaded on any outcome.
+# workflow_dispatch only; does not publish or promote anything.
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_digest:
+        description: "Candidate image digest (ghcr.io/elevarq/signals@sha256:...)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  jkl:
+    name: Complete corrected G4-JKL harness vs an existing candidate
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Install acl (setfacl) + cifs/nfs client tools used by the harness
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq acl
+      - name: Log in to GHCR (pull the candidate)
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Run the COMPLETE corrected G4-JKL harness against the candidate
+        env:
+          CANDIDATE_IMAGE_DIGEST: ${{ inputs.image_digest }}
+          GATE_DIAG_DIR: ${{ github.workspace }}/gate-diagnostics
+        run: bash scripts/release-gates/ci-infra/provision-jkl.sh
+      - name: Upload G4-JKL diagnostics (always)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: jkl-prequalify-diagnostics
+          path: ${{ github.workspace }}/gate-diagnostics
+          if-no-files-found: ignore

@@ -238,3 +238,31 @@ malformed/ambiguous snapshot identity fails closed (exit 7).
 by `provision-jkl.sh` (baseline-then-advance per phase).
 
 **Expected Result:** Pass — freshness never relies on a timestamp.
+
+---
+
+### TC-G4DR-13: JKL export-dir cleanup — fenced, shared, behaviourally verified (boundary/failure)
+
+**Rule:** G4DR-R010
+
+**Given:** the shared `clear_qualification_exports` function and a representative
+export directory owned by the signals uid (via `sudo chown`), with export ZIPs.
+
+**When:** the ACTUAL function runs (the same one `provision-jkl.sh` invokes), under
+a different, unprivileged qualification-runner uid.
+
+**Then:** fence-validation refuses an empty / non-absolute / `..` / system-or-`$HOME`
+/ wrong-basename / non-directory path (exit 2, deleting nothing); refuses a
+symlinked export directory AND a symlinked PARENT component (exit 2) with files
+outside the fixture left untouched; and on hosted Linux a bare `rm` by the
+non-owner runner FAILS (the #932 defect) while the fenced
+`clear_qualification_exports` SUCCEEDS (the signals-uid-owned `*.zip` are removed).
+`provision-jkl.sh` clears via this function only — never an inline `rm`.
+
+**Verified by:** `scripts/release-gates/ci-infra/jkl-clear-exports-test.sh` (CI job
+`jkl-clear-exports-selftest`), exercising the real function — fence refusals run
+anywhere; the permission defect/fix runs on hosted Linux + passwordless sudo (an
+explicit SKIP elsewhere). Plus a static wiring assertion in `deploy-resolver-test.sh`.
+
+**Expected Result:** Pass — fence refusals deterministic; on Linux the bare rm
+fails and the fenced cleanup succeeds.
