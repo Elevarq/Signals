@@ -284,3 +284,39 @@ error detail string — even when the connection fails.
 
 **Expected Result:** Pass when credential material is absent from
 every output channel under all failure modes.
+
+---
+
+### TC-DOC-13: C7 export_dest_writable diagnoses shared-storage write access
+
+**Rule:** Normal / invalid — C7 (FC-DOC-08)
+
+**Scenario:** The export-destination diagnostic reports the runtime
+identity and the full handoff lifecycle, self-provisions a missing
+directory world-traversably, warns (not fails) when unconfigured or
+`s3://`, and fails loud with an actionable remedy on a non-writable
+operator directory — the JKL shared-storage write failure.
+
+**Given:**
+- Case A: no `export_dest` configured.
+- Case B: `export_dest` is an `s3://` URI.
+- Case C: `export_dest` is a writable local directory.
+- Case D: `export_dest` is a missing path under a writable parent.
+- Case E: `export_dest` is a path under a non-writable (0500) directory.
+
+**When:**
+- `signalsctl doctor --check=C7` is run (checks run under the daemon's
+  actual uid/gid).
+
+**Then:**
+- A → WARN, detail explains pull-only and names the uid/gid.
+- B → WARN, detail names the object store; filesystem checks skipped.
+- C → OK, detail contains the path, `uid=`/`gid=`, and confirms
+  traverse/create/write/rename/remove; no probe file remains.
+- D → OK, the directory is created `0755` (world-traversable) even
+  under a restrictive umask.
+- E → FAIL, detail names the runtime uid and the chown / `fsGroup`
+  remedy; no PostgreSQL write; no secret in output.
+
+**Expected Result:** Pass when every case produces the stated status
+and actionable, secret-free detail.

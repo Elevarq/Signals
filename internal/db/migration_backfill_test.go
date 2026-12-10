@@ -23,7 +23,7 @@ func TestMigration008_BackfillsSourceIdentityFromTargets(t *testing.T) {
 		t.Fatalf("seed ledger: %v", err)
 	}
 	for _, name := range MigrationFilenames() {
-		if name == "008_snapshot_source_identity.sql" {
+		if name == "009_snapshot_source_identity.sql" {
 			break
 		}
 		data, rerr := migrationsFS.ReadFile(migrationsDir + "/" + name)

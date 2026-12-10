@@ -161,12 +161,9 @@ func TestExportManifestCoversEveryEntryWithMatchingDigest(t *testing.T) {
 
 	// Read manifest.json.
 	var manifest struct {
-		ManifestVersion int    `json:"manifest_version"`
-		Algorithm       string `json:"algorithm"`
-		Files           []struct {
-			Name   string `json:"name"`
-			SHA256 string `json:"sha256"`
-		} `json:"files"`
+		ManifestVersion int               `json:"manifest_version"`
+		Algorithm       string            `json:"algorithm"`
+		Files           map[string]string `json:"files"`
 	}
 	manifestSeen := false
 	entryBytes := map[string][]byte{}
@@ -203,21 +200,21 @@ func TestExportManifestCoversEveryEntryWithMatchingDigest(t *testing.T) {
 	}
 
 	listed := map[string]bool{}
-	for _, entry := range manifest.Files {
-		if entry.Name == "manifest.json" {
+	for name, digest := range manifest.Files {
+		if name == "manifest.json" {
 			t.Error("manifest.json must not list itself")
 		}
-		data, ok := entryBytes[entry.Name]
+		data, ok := entryBytes[name]
 		if !ok {
-			t.Errorf("manifest lists %q which is not in the ZIP", entry.Name)
+			t.Errorf("manifest lists %q which is not in the ZIP", name)
 			continue
 		}
 		want := sha256.Sum256(data)
-		if entry.SHA256 != hex.EncodeToString(want[:]) {
+		if digest != hex.EncodeToString(want[:]) {
 			t.Errorf("manifest sha256 mismatch for %s: manifest=%s actual=%s",
-				entry.Name, entry.SHA256, hex.EncodeToString(want[:]))
+				name, digest, hex.EncodeToString(want[:]))
 		}
-		listed[entry.Name] = true
+		listed[name] = true
 	}
 	for name := range entryBytes {
 		if !listed[name] {

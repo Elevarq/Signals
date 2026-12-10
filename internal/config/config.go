@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"fmt"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -54,14 +55,31 @@ type SignalsConfig struct {
 	// Default 90 days (audit/incident evidence outlives diagnostic data); 0 means
 	// keep forever — an explicit operator opt-out that re-exposes unbounded
 	// growth, so pair it with capacity guidance.
-	AuditRetentionDays               int           `yaml:"audit_retention_days"`
-	LogLevel                         string        `yaml:"log_level"`
-	LogJSON                          bool          `yaml:"log_json"`
-	MaxConcurrentTargets             int           `yaml:"max_concurrent_targets"`
-	TargetTimeout                    time.Duration `yaml:"-"`
-	TargetTimeoutS                   string        `yaml:"target_timeout"`
-	QueryTimeout                     time.Duration `yaml:"-"`
-	QueryTimeoutS                    string        `yaml:"query_timeout"`
+	AuditRetentionDays   int    `yaml:"audit_retention_days"`
+	LogLevel             string `yaml:"log_level"`
+	LogJSON              bool   `yaml:"log_json"`
+	MaxConcurrentTargets int    `yaml:"max_concurrent_targets"`
+	// MaxConcurrentExports bounds how many full-history exports run at once
+	// (#730 / A6). Each export materializes snapshots/runs/decoded rows and the
+	// HTTP path buffers the ZIP, so unbounded concurrency can exceed the shipped
+	// memory limit. Excess requests are rejected with HTTP 429 rather than
+	// queued/buffered. Default 2; 0 (or negative) = unlimited (opt-out).
+	MaxConcurrentExports int           `yaml:"max_concurrent_exports"`
+	TargetTimeout        time.Duration `yaml:"-"`
+	TargetTimeoutS       string        `yaml:"target_timeout"`
+	QueryTimeout         time.Duration `yaml:"-"`
+	QueryTimeoutS        string        `yaml:"query_timeout"`
+	// QueryTimeoutGrace is the margin added to the per-query budget for
+	// the CLIENT-side query context, so the server-side statement_timeout
+	// (set to the per-query budget) always fires first and cancels a slow
+	// query cleanly on a live connection — the savepoint then recovers and
+	// the rest of the target still collects. The client context is a
+	// backstop only (a genuinely wedged connection/network); it must stay
+	// strictly greater than the server bound or an in-flight client cancel
+	// closes the connection and destroys the whole target snapshot
+	// (SIGNALS-R128 / #671). User-settable via `query_timeout_grace`.
+	QueryTimeoutGrace                time.Duration `yaml:"-"`
+	QueryTimeoutGraceS               string        `yaml:"query_timeout_grace"`
 	HighSensitivityCollectorsEnabled bool          `yaml:"high_sensitivity_collectors_enabled"`
 	// CollectArrayRangeHistograms (#128) is the per-collector
 	// opt-in for pg_stats_array_range_v1. Layered ON TOP of
@@ -70,9 +88,17 @@ type SignalsConfig struct {
 	// histogram collector but NOT the per-element array / range
 	// data set this to false while leaving the daemon-wide flag
 	// true. Env: SIGNALS_COLLECT_ARRAY_RANGE_HISTOGRAMS.
-	CollectArrayRangeHistograms bool   `yaml:"collect_array_range_histograms"`
-	MetricsEnabled              bool   `yaml:"metrics_enabled"`
-	MetricsPath                 string `yaml:"metrics_path"`
+	CollectArrayRangeHistograms bool `yaml:"collect_array_range_histograms"`
+	// CollectNormalizedQueryText (#647) is the dedicated, INDEPENDENT
+	// opt-in for bounded server-normalized DIGEST_TEXT structural query
+	// evidence (MySQL-wire family). NOT layered on
+	// HighSensitivityCollectorsEnabled — it is the sole gate for that one
+	// column; enabling either flag never implicitly enables the other.
+	// Secure default false (DIGEST_TEXT stays null, poc.1-compatible).
+	// Env: SIGNALS_COLLECT_NORMALIZED_QUERY_TEXT.
+	CollectNormalizedQueryText bool   `yaml:"collect_normalized_query_text"`
+	MetricsEnabled             bool   `yaml:"metrics_enabled"`
+	MetricsPath                string `yaml:"metrics_path"`
 	// R091: minimum interval between completed snapshots for the
 	// same logical target. Default 60s. Env override
 	// SIGNALS_MIN_SNAPSHOT_INTERVAL accepts the same time-string
@@ -264,6 +290,13 @@ type TargetConfig struct {
 	PgpassFile      string `yaml:"pgpass_file"`
 	Enabled         bool   `yaml:"enabled"`
 
+	// Engine is the target's database engine identity (engine-identity.md,
+	// EID-R001). Empty means PostgreSQL (see EffectiveEngine), preserving
+	// existing configs. A non-empty value must appear in SupportedEngines or
+	// ValidateStrict rejects it (EID-R002); the set grows as each engine's
+	// collection backend lands.
+	Engine string `yaml:"engine"`
+
 	// AuthMethod selects the credential provider for this target
 	// (credential-providers.md, #93). Empty means the default
 	// password provider, preserving existing behavior. Non-empty
@@ -362,8 +395,42 @@ func (t *TargetConfig) UnmarshalYAML(value *yaml.Node) error {
 	if err := value.Decode(&raw); err != nil {
 		return err
 	}
+	// CFG-R001 strict: value.Decode above is NOT KnownFields-aware (that only
+	// applies to the top-level Decoder, and a custom UnmarshalYAML bypasses it),
+	// so reject unknown/misspelled TARGET keys here. A silently-dropped
+	// `username:` (schema `user:`) or `tls:` (schema `sslmode:`) produced the JKL
+	// misleading-success failure. Name the offending key.
+	var keyed map[string]yaml.Node
+	if err := value.Decode(&keyed); err == nil {
+		known := targetConfigYAMLKeys()
+		for k := range keyed {
+			if !known[k] {
+				return fmt.Errorf("unknown target field %q — reject misspelled/unsupported keys "+
+					"(the authoritative schema is features/signals/appendix-b-configuration-schema.md)", k)
+			}
+		}
+	}
 	*t = TargetConfig(raw)
 	return nil
+}
+
+// targetConfigYAMLKeys returns the set of YAML field names a target may carry,
+// derived from the TargetConfig struct tags so it stays in sync as fields are
+// added. Tags of "-" (env-only / computed) are excluded.
+func targetConfigYAMLKeys() map[string]bool {
+	out := map[string]bool{}
+	rt := reflect.TypeOf(TargetConfig{})
+	for i := 0; i < rt.NumField(); i++ {
+		tag := rt.Field(i).Tag.Get("yaml")
+		if tag == "" || tag == "-" {
+			continue
+		}
+		name := strings.Split(tag, ",")[0]
+		if name != "" {
+			out[name] = true
+		}
+	}
+	return out
 }
 
 // SecretType returns the credential source type for display/storage.
@@ -481,6 +548,53 @@ func (t TargetConfig) RequiresCredentialResolver() bool {
 	}
 }
 
+// Engine identity constants (engine-identity.md). All of these engines have a
+// collection backend in this build and are live-qualified in CI
+// (integration-{pg,timescaledb,mysql,mariadb,clickhouse,singlestore}): PostgreSQL
+// (and TimescaleDB) on the pgx path; MySQL, MariaDB, and SingleStore over the
+// shared MySQL wire protocol; ClickHouse over its native protocol. A single
+// instance may collect from a heterogeneous mix simultaneously.
+const (
+	EnginePostgreSQL  = "postgresql"
+	EngineSingleStore = "singlestore"
+	EngineMySQL       = "mysql"
+	EngineMariaDB     = "mariadb"
+	EngineClickHouse  = "clickhouse"
+)
+
+// SupportedEngines enumerates every engine this build can actually collect.
+// The empty value is equivalent to EnginePostgreSQL (see EffectiveEngine) and
+// is always accepted. The set grows as each engine's backend is implemented;
+// a configured engine outside it is rejected by ValidateStrict (EID-R002),
+// never silently downgraded to PostgreSQL.
+var SupportedEngines = []string{EnginePostgreSQL, EngineSingleStore, EngineMySQL, EngineMariaDB, EngineClickHouse}
+
+// EffectiveEngine returns the target's engine, defaulting an empty value to
+// EnginePostgreSQL so existing configs keep their current behavior
+// (EID-R001, INV-EID-01).
+func (t TargetConfig) EffectiveEngine() string {
+	if t.Engine == "" {
+		return EnginePostgreSQL
+	}
+	return t.Engine
+}
+
+// DefaultPortForEngine returns the protocol default port for an engine when a
+// target leaves the port unset (#623, ECONN-R001). MySQL-wire engines (MySQL,
+// MariaDB, SingleStore) share 3306; ClickHouse uses its native-protocol 9000;
+// PostgreSQL (and empty/legacy) stays 5432. An explicitly configured port always
+// wins over this default. Engine is never inferred the other way (ECONN-R004).
+func DefaultPortForEngine(engine string) int {
+	switch engine {
+	case EngineMySQL, EngineMariaDB, EngineSingleStore:
+		return 3306
+	case EngineClickHouse:
+		return 9000
+	default: // postgresql or empty/legacy
+		return 5432
+	}
+}
+
 type APIConfig struct {
 	ListenAddr    string        `yaml:"listen_addr"`
 	ReadTimeout   time.Duration `yaml:"-"`
@@ -523,10 +637,13 @@ func DefaultConfig() Config {
 			LogLevel:             "info",
 			LogJSON:              false,
 			MaxConcurrentTargets: 4,
+			MaxConcurrentExports: 2,
 			TargetTimeout:        60 * time.Second,
 			TargetTimeoutS:       "60s",
 			QueryTimeout:         10 * time.Second,
 			QueryTimeoutS:        "10s",
+			QueryTimeoutGrace:    5 * time.Second,
+			QueryTimeoutGraceS:   "5s",
 			MaxQueryResultBytes:  32 << 20, // 32 MiB (#808)
 			MinSnapshotInterval:  60 * time.Second,
 			MinSnapshotIntervalS: "60s",
@@ -572,8 +689,16 @@ func Load(path string) (Config, error) {
 		if err != nil {
 			return cfg, fmt.Errorf("read config %s: %w", path, err)
 		}
-		if err := yaml.Unmarshal(data, &cfg); err != nil {
-			return cfg, fmt.Errorf("parse config %s: %w", path, err)
+		// Strict decode (CFG-R001): an unknown or misspelled field is a HARD
+		// error, not silently ignored. A silently-ignored `username:` (schema is
+		// `user:`) or `tls:` (schema is `sslmode:`) produced a misleading
+		// "successful" config whose target never connected — the JKL
+		// installation failure class. KnownFields names the offending key.
+		dec := yaml.NewDecoder(strings.NewReader(string(data)))
+		dec.KnownFields(true)
+		if err := dec.Decode(&cfg); err != nil {
+			return cfg, fmt.Errorf("parse config %s: %w — reject unknown/misspelled fields; "+
+				"the authoritative schema is features/signals/appendix-b-configuration-schema.md", path, err)
 		}
 	}
 
@@ -583,6 +708,16 @@ func Load(path string) (Config, error) {
 
 	if err := applyEnvOverrides(&cfg); err != nil {
 		return cfg, err
+	}
+
+	// ECONN-R001: fill an unset port with the engine-aware default for EVERY
+	// target (YAML and env), so the resolved target carries a truthful port and
+	// YAML/env produce equivalent connection settings for equivalent values. An
+	// explicitly configured port (non-zero) is left untouched.
+	for i := range cfg.Targets {
+		if cfg.Targets[i].Port == 0 {
+			cfg.Targets[i].Port = DefaultPortForEngine(cfg.Targets[i].EffectiveEngine())
+		}
 	}
 
 	if err := parseDurations(&cfg); err != nil {
@@ -735,6 +870,11 @@ func applyEnvOverrides(cfg *Config) error {
 	} else if ok {
 		cfg.Signals.CollectArrayRangeHistograms = b
 	}
+	if b, ok, err := parseEnvBool("SIGNALS_COLLECT_NORMALIZED_QUERY_TEXT"); err != nil {
+		return err
+	} else if ok {
+		cfg.Signals.CollectNormalizedQueryText = b
+	}
 	if b, ok, err := parseEnvBool("SIGNALS_METRICS_ENABLED"); err != nil {
 		return err
 	} else if ok {
@@ -812,20 +952,32 @@ func applyEnvOverrides(cfg *Config) error {
 		if name == "" {
 			name = "default"
 		}
-		port := 5432
+		// SCH-R006 (#587): the environment path can express a non-PostgreSQL
+		// engine. An omitted value defaults to PostgreSQL via EffectiveEngine
+		// (backward compatible) — never an implicit SingleStore detection.
+		engine := os.Getenv("SIGNALS_TARGET_ENGINE")
+		// ECONN-R001: engine-aware default port when SIGNALS_TARGET_PORT is unset
+		// (MySQL-wire 3306, ClickHouse 9000, PostgreSQL 5432). Explicit port wins.
+		port := DefaultPortForEngine(engine)
 		if n, ok, err := parseEnvInt("SIGNALS_TARGET_PORT"); err != nil {
 			return err
 		} else if ok {
 			port = n
 		}
+		// ECONN-R002: default the database to `postgres` ONLY for PostgreSQL
+		// (engine empty/omitted or postgresql). A non-PostgreSQL engine connects
+		// server-wide for monitoring (fully-qualified system catalogs) and must
+		// never silently borrow the PostgreSQL `postgres` database. An explicit
+		// SIGNALS_TARGET_DBNAME is always honored (INV-ECONN-02).
 		dbname := os.Getenv("SIGNALS_TARGET_DBNAME")
-		if dbname == "" {
+		if dbname == "" && (engine == "" || engine == EnginePostgreSQL) {
 			dbname = "postgres"
 		}
 		tgt := TargetConfig{
 			Name:            name,
 			Host:            host,
 			Port:            port,
+			Engine:          engine,
 			DBName:          dbname,
 			User:            os.Getenv("SIGNALS_TARGET_USER"),
 			SSLMode:         os.Getenv("SIGNALS_TARGET_SSLMODE"),
@@ -884,6 +1036,14 @@ func ValidateStrict(cfg Config) (warnings []string, err error) {
 	}
 	if cfg.Signals.QueryTimeout <= 0 {
 		hard = append(hard, "signals.query_timeout must be > 0")
+	}
+	// query_timeout_grace is optional: a negative value is a hard error,
+	// but 0 (unset) is accepted and falls back to the built-in default
+	// (collector.WithQueryTimeoutGrace ignores a non-positive value). This
+	// keeps the SIGNALS-R128 backstop margin a tuning knob, not a required
+	// field.
+	if cfg.Signals.QueryTimeoutGrace < 0 {
+		hard = append(hard, "signals.query_timeout_grace must be >= 0")
 	}
 	// #31: SIGNALS_ALLOW_UNSAFE_ROLE bypasses the superuser /
 	// replication / bypassrls role-safety hard-stop — an evaluation-only
@@ -997,14 +1157,33 @@ func ValidateStrict(cfg Config) (warnings []string, err error) {
 		} else {
 			seen[t.Name] = i
 		}
+		// EID-R002: a configured engine must be one this build can collect.
+		// Fail-closed — never silently downgrade an unsupported engine to
+		// PostgreSQL. Empty is fine (EffectiveEngine defaults it).
+		if t.Engine != "" {
+			ok := false
+			for _, e := range SupportedEngines {
+				if t.Engine == e {
+					ok = true
+					break
+				}
+			}
+			if !ok {
+				hard = append(hard, fmt.Sprintf("target[%d] (%s): engine %q is not supported by this build (supported: %s)", i, t.Name, t.Engine, strings.Join(SupportedEngines, ", ")))
+			}
+		}
 		if t.Host == "" {
 			hard = append(hard, fmt.Sprintf("target[%d] (%s): host is required", i, t.Name))
 		}
 		if t.User == "" {
 			hard = append(hard, fmt.Sprintf("target[%d] (%s): user is required", i, t.Name))
 		}
-		if t.DBName == "" {
-			hard = append(hard, fmt.Sprintf("target[%d] (%s): dbname is required", i, t.Name))
+		// ECONN-R003: dbname is required only for PostgreSQL (which needs a
+		// database to connect). Non-PostgreSQL engines connect server-wide for
+		// monitoring (fully-qualified system catalogs), so an empty dbname is
+		// valid — never borrow the PostgreSQL `postgres` default to satisfy this.
+		if t.DBName == "" && t.EffectiveEngine() == EnginePostgreSQL {
+			hard = append(hard, fmt.Sprintf("target[%d] (%s): dbname is required for PostgreSQL", i, t.Name))
 		}
 		secretCount := 0
 		if t.PasswordFile != "" {
@@ -1543,6 +1722,13 @@ func parseDurations(cfg *Config) error {
 			return fmt.Errorf("parse signals.query_timeout %q: %w", cfg.Signals.QueryTimeoutS, err)
 		}
 		cfg.Signals.QueryTimeout = d
+	}
+	if cfg.Signals.QueryTimeoutGraceS != "" {
+		d, err := parseFlexDuration(cfg.Signals.QueryTimeoutGraceS)
+		if err != nil {
+			return fmt.Errorf("parse signals.query_timeout_grace %q: %w", cfg.Signals.QueryTimeoutGraceS, err)
+		}
+		cfg.Signals.QueryTimeoutGrace = d
 	}
 	if cfg.Signals.MinSnapshotIntervalS != "" {
 		d, err := parseFlexDuration(cfg.Signals.MinSnapshotIntervalS)

@@ -1,0 +1,51 @@
+# JKL-representative deployment: ONE Signals instance, THREE targets across TWO
+# engines (2x PostgreSQL + 1x MySQL), each configured independently, exporting
+# to an existing customer-managed shared directory. This file is validated by
+# the production loader (TestConfigExamples_ParseUnderProductionLoader) — it
+# parses with strict field checking and every field below is a real schema key
+# (features/signals/appendix-b-configuration-schema.md).
+signals:
+  poll_interval: 5m
+  # Unattended scheduled export: one snapshot ZIP per target each cycle into the
+  # shared directory, which a separate consumer (e.g. the Analyzer) reads.
+  export_on_collect: true
+  export_dest: /exports
+
+# One instance, multiple heterogeneous targets, each configured independently.
+targets:
+  - name: pg-primary
+    engine: postgresql
+    host: pg1.internal
+    port: 5432
+    dbname: appdb
+    user: signals_ro
+    sslmode: verify-full
+    sslrootcert_file: /etc/signals/ca.crt
+    password_file: /run/secrets/pg_primary_password
+    enabled: true
+  - name: pg-reporting
+    engine: postgresql
+    host: pg2.internal
+    port: 5432
+    dbname: reporting
+    user: signals_ro
+    sslmode: verify-full
+    sslrootcert_file: /etc/signals/ca.crt
+    password_file: /run/secrets/pg_reporting_password
+    enabled: true
+  - name: mysql-orders
+    engine: mysql
+    host: mysql1.internal
+    port: 3306
+    dbname: orders
+    user: signals_ro
+    # MySQL uses the SAME TLS keys as PostgreSQL (sslmode / sslrootcert_file),
+    # NOT tls / tls_root_ca_file.
+    sslmode: verify-full
+    sslrootcert_file: /etc/signals/ca.crt
+    password_file: /run/secrets/mysql_orders_password
+    enabled: true
+
+# Persistent store — registered targets + config + history survive restart/upgrade.
+database:
+  path: /data/signals.db

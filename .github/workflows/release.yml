@@ -1,8 +1,15 @@
 name: Release
 
 on:
-  push:
-    tags: ['v*']
+  # RSR-R013 (#899): the tag-triggered rebuild-and-publish path is RETIRED. The
+  # single authoritative, digest-bound release path is release-staged.yml
+  # (build once -> qualify the exact digest -> owner-approved promote of every
+  # channel). A `v*` tag no longer triggers a rebuild-and-publish here; this
+  # workflow is manual-dispatch only and its publication jobs are hard-gated
+  # closed by the `retired-path` guard below, so no entry point (tag, dispatch,
+  # or rerun) can publish a customer artifact that was not qualified at its
+  # exact digest.
+  workflow_dispatch: {}
 
 # Top-level permissions are read-only. Each job that needs a write
 # privilege declares the minimum scope it needs (publish → packages +
@@ -27,6 +34,20 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
+  # ── RSR-R013: publication from this workflow is retired (fail closed). ──
+  # Every publication job below depends on this guard, so no manual dispatch or
+  # rerun can publish. Customer artifacts ship ONLY via release-staged.yml's
+  # owner-approved, digest-bound promote.
+  retired-path:
+    name: Publication retired — use release-staged.yml
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Fail closed
+        run: |
+          echo "::error::release.yml no longer publishes customer artifacts (#899 RSR-R013)."
+          echo "Use release-staged.yml: build once -> qualify the exact digest -> owner-approved promote of all channels."
+          exit 1
+
   # ── Gate A: Correctness ───────────────────────────────────────────────
   validate:
     name: Validate Release
@@ -228,10 +249,46 @@ jobs:
           fi
           echo "Qualified: ci.yml is green for ${SHA} — release may proceed."
 
+  # Mandatory G1-G6 acceptance (docs/release/acceptance-contract.md). Publication
+  # is blocked unless the Beta4 Acceptance workflow (beta4-acceptance.yml)
+  # concluded success for this EXACT tagged commit. This makes the full
+  # engine/install/storage/upgrade/provenance contract a hard release gate, not
+  # a recovery-only dispatch. NOTE (architectural follow-up for the owner): this
+  # binds to the commit SHA; full binding to the exact immutable DIGEST requires
+  # the staged build -> qualify-against-digest -> promote model (acceptance runs
+  # against the staged digest, and publish promotes ONLY that digest). That
+  # rearchitecture of the build/publish graph is a flagged architectural
+  # decision — see acceptance-contract.md "Permanent enforcement".
+  require-acceptance:
+    name: Require G1-G6 acceptance at tag SHA
+    needs: validate
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Assert beta4-acceptance.yml succeeded for this exact commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          SHA="${GITHUB_SHA}"
+          echo "Verifying G1-G6 acceptance (beta4-acceptance.yml) at ${SHA} ..."
+          conclusion="$(gh api \
+            "repos/${GITHUB_REPOSITORY}/actions/workflows/beta4-acceptance.yml/runs?head_sha=${SHA}&status=completed&per_page=100" \
+            --jq '[.workflow_runs[]] | sort_by(.run_started_at) | last | .conclusion // "missing"')"
+          echo "beta4-acceptance conclusion for ${SHA}: ${conclusion}"
+          if [ "${conclusion}" != "success" ]; then
+            echo "STOP: the mandatory G1-G6 acceptance did not succeed for the tagged commit ${SHA} (got: ${conclusion})."
+            echo "Run beta4-acceptance.yml against the exact candidate digest and get all gates green, then release."
+            exit 1
+          fi
+          echo "Accepted: G1-G6 acceptance is green for ${SHA} — release may proceed."
+
   # ── Gate D + E: Build, Sign & Publish ─────────────────────────────────
   publish:
     name: Publish to GHCR
-    needs: [validate, require-qualification, test, lint, security-scan, built-image-smoke]
+    needs: [retired-path, validate, require-qualification, require-acceptance, test, lint, security-scan, built-image-smoke]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -537,7 +594,7 @@ jobs:
   # ── Go binary artifacts ───────────────────────────────────────────────
   build-binaries:
     name: Build Go Binaries
-    needs: [validate, test, security-scan]
+    needs: [retired-path, validate, test, security-scan]
     runs-on: ubuntu-24.04
     strategy:
       matrix:

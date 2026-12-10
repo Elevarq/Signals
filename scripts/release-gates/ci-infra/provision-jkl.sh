@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+#
+# G4 JKL-representative END-TO-END acceptance (#3). Requirement-linked to the
+# flagship fundamental capabilities (SIGNALS-R033 multi-target, engine-identity,
+# SIGNALS-R036 persistence, SIGNALS-R127 shared export, SAR-R002 cross-uid) and
+# the acceptance-contract G4.
+#
+# Starting from the CANDIDATE image and the CUSTOMER-FACING config example (no
+# internal shortcuts): ONE Signals instance, TWO PostgreSQL targets + ONE MySQL
+# target, each configured independently in signals.yaml, exporting to an
+# existing customer-managed shared directory. Asserts, with real operations:
+#   - authenticated external administration (signalsctl via token, from outside);
+#   - collection from all three targets with the CORRECT per-target engine;
+#   - a valid snapshot export per target to the shared dir;
+#   - a DIFFERENT consumer uid can read the exports;
+#   - restart preserves all targets + config, and a second cycle still exports;
+#   - one target down does not stop the others (SIGNALS-R033 isolation).
+#
+# Env: CANDIDATE_IMAGE_DIGEST (required). Exit 0 = JKL e2e passed.
+
+set -euo pipefail
+
+: "${CANDIDATE_IMAGE_DIGEST:?G4 JKL requires CANDIDATE_IMAGE_DIGEST}"
+bash "$(dirname "$0")/../validate-digest.sh" "${CANDIDATE_IMAGE_DIGEST}" image
+
+net="g4jkl-net"
+work="$(mktemp -d)"
+exportdir="${work}/exports"
+mkdir -p "${exportdir}"
+chmod 0755 "${exportdir}"
+TOKEN="g4-jkl-local-only-token-abcdefghijklmnop"
+SIGNALS_UID=10001
+CONSUMER_UID=1001
+names=(g4-pg1 g4-pg2 g4-mysql g4-signals)
+cleanup() {
+  for n in "${names[@]}"; do docker rm -f "$n" >/dev/null 2>&1 || true; done
+  docker network rm "${net}" >/dev/null 2>&1 || true
+  rm -rf "${work}" 2>/dev/null || true
+}
+trap cleanup EXIT
+
+have_zip() { compgen -G "${exportdir}/*$1*.zip" >/dev/null 2>&1; }
+
+docker network create "${net}" >/dev/null
+
+echo "G4 JKL: start 2x PostgreSQL + 1x MySQL + least-priv monitoring roles"
+docker run -d --name g4-pg1 --network "${net}" -e POSTGRES_PASSWORD=pw postgres:17 >/dev/null
+docker run -d --name g4-pg2 --network "${net}" -e POSTGRES_PASSWORD=pw postgres:16 >/dev/null
+docker run -d --name g4-mysql --network "${net}" -e MYSQL_ROOT_PASSWORD=pw -e MYSQL_DATABASE=orders mysql:8.4 >/dev/null
+for _ in $(seq 1 30); do
+  docker exec g4-pg1 pg_isready -U postgres >/dev/null 2>&1 && \
+  docker exec g4-pg2 pg_isready -U postgres >/dev/null 2>&1 && break; sleep 2
+done
+for _ in $(seq 1 45); do docker exec g4-mysql mysqladmin ping -ppw >/dev/null 2>&1 && break; sleep 2; done
+docker exec g4-pg1 psql -U postgres -c "CREATE ROLE signals_ro LOGIN PASSWORD 'pw'; GRANT pg_monitor TO signals_ro;" >/dev/null 2>&1 || true
+docker exec g4-pg2 psql -U postgres -c "CREATE ROLE signals_ro LOGIN PASSWORD 'pw'; GRANT pg_monitor TO signals_ro;" >/dev/null 2>&1 || true
+docker exec g4-mysql mysql -uroot -ppw -e "CREATE USER 'signals_ro'@'%' IDENTIFIED BY 'pw'; GRANT PROCESS, SELECT ON *.* TO 'signals_ro'@'%';" >/dev/null 2>&1 || true
+
+echo "G4 JKL: render the CUSTOMER-FACING config (examples/signals.jkl.yaml shape) for this network"
+cat > "${work}/signals.yaml" <<YAML
+signals:
+  poll_interval: 30s
+  export_on_collect: true
+  export_dest: /exports
+targets:
+  - name: pg-primary
+    engine: postgresql
+    host: g4-pg1
+    port: 5432
+    dbname: postgres
+    user: signals_ro
+    sslmode: disable
+    password_env: PGPW
+    enabled: true
+  - name: pg-reporting
+    engine: postgresql
+    host: g4-pg2
+    port: 5432
+    dbname: postgres
+    user: signals_ro
+    sslmode: disable
+    password_env: PGPW
+    enabled: true
+  - name: mysql-orders
+    engine: mysql
+    host: g4-mysql
+    port: 3306
+    dbname: orders
+    user: signals_ro
+    sslmode: disable
+    password_env: PGPW
+    enabled: true
+database:
+  path: /data/signals.db
+YAML
+
+run_signals() {
+  docker rm -f g4-signals >/dev/null 2>&1 || true
+  docker run -d --name g4-signals --network "${net}" --user "${SIGNALS_UID}:${SIGNALS_UID}" \
+    -p 38091:8081 \
+    -e SIGNALS_API_TOKEN="${TOKEN}" -e SIGNALS_ENV=dev -e SIGNALS_ALLOW_INSECURE_PG_TLS=true \
+    -e PGPW=pw \
+    -v "${work}/signals.yaml:/etc/signals/signals.yaml:ro" \
+    -v "${exportdir}:/exports" \
+    -v "${work}/data:/data" \
+    "${CANDIDATE_IMAGE_DIGEST}" >/dev/null
+}
+mkdir -p "${work}/data" && sudo chown "${SIGNALS_UID}:${SIGNALS_UID}" "${work}/data" "${exportdir}"
+
+echo "G4 JKL: start ONE Signals instance against the 3-target config"
+run_signals
+for _ in $(seq 1 30); do curl -fsS "http://127.0.0.1:38091/livez" >/dev/null 2>&1 && break; sleep 2; done
+
+echo "G4 JKL: authenticated external administration (signalsctl from another container)"
+sc() { docker run --rm --network "${net}" "${CANDIDATE_IMAGE_DIGEST}" signalsctl --api-addr http://g4-signals:8081 --api-token "${TOKEN}" "$@"; }
+sc status >/dev/null || { echo "G4 JKL: FAIL — external signalsctl admin not reachable" >&2; exit 1; }
+
+echo "G4 JKL: collect from all three targets + verify per-target engine identity"
+sc collect >/dev/null 2>&1 || true
+assert_exports() {
+  local phase="$1"
+  for _ in $(seq 1 30); do
+    have_zip pg-primary && \
+    have_zip pg-reporting && \
+    have_zip mysql-orders && break
+    sleep 2
+  done
+  for t in pg-primary pg-reporting mysql-orders; do
+    local z; z="$(find "${exportdir}" -name "*${t}*.zip" 2>/dev/null | head -1)"
+    [ -n "$z" ] || { echo "G4 JKL[$phase]: FAIL — no export for target ${t}" >&2; return 1; }
+    local eng; eng="$(unzip -p "$z" metadata.json 2>/dev/null | grep -oE '"engine"[^,]*' | head -1)"
+    case "$t" in
+      mysql-orders) echo "$eng" | grep -qi mysql || { echo "G4 JKL[$phase]: FAIL — ${t} export engine != mysql ($eng)" >&2; return 1; } ;;
+      *)            echo "$eng" | grep -qi postgres || { echo "G4 JKL[$phase]: FAIL — ${t} export engine != postgresql ($eng)" >&2; return 1; } ;;
+    esac
+  done
+  echo "G4 JKL[$phase]: 3 target exports present with correct engine identity"
+}
+assert_exports first-cycle
+
+echo "G4 JKL: a DIFFERENT consumer uid can read the exports"
+sudo setfacl -R -m "u:${CONSUMER_UID}:r-x" "${exportdir}"
+z1="$(find "${exportdir}" -name '*.zip' | head -1)"
+sudo -u "#${CONSUMER_UID}" test -r "$z1" || { echo "G4 JKL: FAIL — consumer uid cannot read exports" >&2; exit 1; }
+
+echo "G4 JKL: restart Signals; verify targets + config persist and a new cycle exports"
+rm -f "${exportdir}"/*.zip
+docker restart g4-signals >/dev/null
+for _ in $(seq 1 30); do curl -fsS "http://127.0.0.1:38091/livez" >/dev/null 2>&1 && break; sleep 2; done
+sc status | grep -q pg-primary || { echo "G4 JKL: FAIL — targets did not persist across restart" >&2; exit 1; }
+sc collect >/dev/null 2>&1 || true
+assert_exports after-restart
+
+echo "G4 JKL: partial failure — stop one target, others still collect (SIGNALS-R033)"
+docker rm -f g4-pg2 >/dev/null
+rm -f "${exportdir}"/*.zip
+sc collect >/dev/null 2>&1 || true
+for _ in $(seq 1 30); do
+  have_zip pg-primary && \
+  have_zip mysql-orders && break
+  sleep 2
+done
+have_zip pg-primary \
+  || { echo "G4 JKL: FAIL — a down target blocked collection from healthy targets" >&2; exit 1; }
+
+echo "G4 JKL: PASS — one instance, 2xPG+1xMySQL, independent config, external admin, per-target engine identity, shared export + cross-uid read, restart persistence, scheduled cycle, partial-failure isolation — against ${CANDIDATE_IMAGE_DIGEST}"

@@ -233,10 +233,12 @@ func run() error {
 		collector.WithMaxConcurrentTargets(cfg.Signals.MaxConcurrentTargets),
 		collector.WithTargetTimeout(cfg.Signals.TargetTimeout),
 		collector.WithQueryTimeout(cfg.Signals.QueryTimeout),
+		collector.WithQueryTimeoutGrace(cfg.Signals.QueryTimeoutGrace),
 		collector.WithMinSnapshotInterval(cfg.Signals.MinSnapshotInterval),
 		collector.WithAllowUnsafeRole(cfg.AllowUnsafeRole),
 		collector.WithHighSensitivityCollectors(cfg.Signals.HighSensitivityCollectorsEnabled),
 		collector.WithCollectArrayRangeHistograms(cfg.Signals.CollectArrayRangeHistograms),
+		collector.WithStructuralQueryText(cfg.Signals.CollectNormalizedQueryText),
 		collector.WithMaxQueryResultBytes(cfg.Signals.MaxQueryResultBytes),
 		collector.WithMetrics(metricsReg),
 		collector.WithCircuitManager(circuitMgr),
@@ -270,6 +272,7 @@ func run() error {
 	// restarts (a consumer can pin it). SIGNALS_EXPORT_SIGNING_KEY overrides.
 	exporter.SetSigningKeyDir(filepath.Dir(cfg.Database.Path))
 	exporter.SetHighSensitivityCollectorsEnabled(cfg.Signals.HighSensitivityCollectorsEnabled)
+	exporter.SetStructuralQueryTextEnabled(cfg.Signals.CollectNormalizedQueryText)
 	exporter.SetExportPerCollectorFiles(cfg.Signals.ExportPerCollectorFiles)
 	if cfg.AllowUnsafeRole {
 		// Pass a function that returns the actual bypassed checks at export time,
@@ -427,17 +430,18 @@ func run() error {
 		slog.Info("metrics endpoint enabled", "path", metricsPath)
 	}
 	deps := &api.Deps{
-		DB:                  store,
-		Metrics:             metricsReg,
-		MetricsPath:         metricsPath,
-		Collector:           coll,
-		Exporter:            exporter,
-		Targets:             cfg.Targets,
-		ConfigPath:          *configPath, // R100: needed for POST /reload + SIGHUP handler.
-		RunningEnv:          runningEnv,  // R130/F05: immutable env policy for /reload validation.
-		ControlPlaneTokenFn: signalsControlPlaneTokenFn,
-		TLSCertFile:         cfg.API.TLSCertFile, // R113: daemon-terminated TLS (both-or-neither, validated).
-		TLSKeyFile:          cfg.API.TLSKeyFile,
+		DB:                   store,
+		Metrics:              metricsReg,
+		MetricsPath:          metricsPath,
+		Collector:            coll,
+		Exporter:             exporter,
+		Targets:              cfg.Targets,
+		ConfigPath:           *configPath, // R100: needed for POST /reload + SIGHUP handler.
+		RunningEnv:           runningEnv,  // R130/F05: immutable env policy for /reload validation.
+		ControlPlaneTokenFn:  signalsControlPlaneTokenFn,
+		TLSCertFile:          cfg.API.TLSCertFile, // R113: daemon-terminated TLS (both-or-neither, validated).
+		TLSKeyFile:           cfg.API.TLSKeyFile,
+		MaxConcurrentExports: cfg.Signals.MaxConcurrentExports, // #730 (A6): admission bound.
 	}
 	srv := api.NewServer(cfg.API.ListenAddr, cfg.API.ReadTimeout, cfg.API.WriteTimeout, cfg.API.APIToken, deps)
 

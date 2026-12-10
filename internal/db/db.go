@@ -81,10 +81,25 @@ func PreflightWritable(path string) error {
 // convenience (#882). It still probes ACTUAL writability by creating and
 // removing a temp file (mode-bit inspection is unreliable under mounts/ACLs).
 func PreflightExportDirWritable(dest string) error {
-	if err := os.MkdirAll(dest, 0o700); err != nil {
+	// Whether Signals is self-provisioning the directory (it did not exist) vs.
+	// using an operator-provisioned one. This gates the #882 chmod below so we
+	// never silently widen the permissions of a directory the operator created.
+	_, statErr := os.Stat(dest)
+	selfProvisioned := os.IsNotExist(statErr)
+
+	if err := os.MkdirAll(dest, 0o755); err != nil {
 		return fmt.Errorf("export_dest directory %s could not be created by uid %d: %w — "+
 			"make it writable by the Signals runtime uid %d (docker: `chown %d %s` or a named "+
 			"volume; K8s: fsGroup %d)", dest, os.Getuid(), err, os.Getuid(), os.Getuid(), dest, os.Getuid())
+	}
+	if selfProvisioned {
+		// #882: MkdirAll's mode is masked by the process umask, so a restrictive
+		// umask (e.g. 0077) would leave a self-provisioned dir 0700 and block a
+		// different-UID consumer from traversing to the handoff ZIP. Chmod is not
+		// umask-masked. Only for a dir WE created: a pre-existing operator dir
+		// keeps its mode (the writability probe below is the real gate, so a
+		// genuinely non-writable dir still fails loud with the remedy).
+		_ = os.Chmod(dest, 0o755)
 	}
 
 	info, err := os.Stat(dest)
@@ -270,31 +285,89 @@ func (d *DB) Migrate() error {
 		return entries[i].Name() < entries[j].Name()
 	})
 
+	// Snapshot the ledger once so the forward-apply loop can consult
+	// cross-branch equivalents (R-SCHEMA-08) as well as exact matches.
+	ledger, err := d.ledgerSet()
+	if err != nil {
+		return err
+	}
+
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".sql") {
 			continue
 		}
+		name := entry.Name()
 
-		var applied int
-		err := d.sql.QueryRow("SELECT COUNT(*) FROM schema_migrations WHERE filename = ?", entry.Name()).Scan(&applied)
-		if err != nil {
-			return fmt.Errorf("check migration %s: %w", entry.Name(), err)
-		}
-		if applied > 0 {
+		if _, done := ledger[name]; done {
 			continue
 		}
 
-		data, err := fs.ReadFile(migrationsFS, migrationsDir+"/"+entry.Name())
-		if err != nil {
-			return fmt.Errorf("read migration %s: %w", entry.Name(), err)
+		// R-SCHEMA-08 reconcile: a prior release line already applied this
+		// migration's DDL under a different ordinal (e.g. the production
+		// 007_cycle_outcome_last_error.sql == embedded 008). The columns
+		// already exist, so re-running the DDL would fail with a duplicate
+		// column. Record the embedded filename ledger-only (no DDL) so the
+		// ledger converges to this binary's identity without mutating schema.
+		if priorEquivalentApplied(name, ledger) {
+			slog.Info("reconciling cross-branch migration (ledger-only, DDL already applied under an equivalent)", "file", name)
+			if err := d.recordMigrationReconciled(name); err != nil {
+				return err
+			}
+			ledger[name] = struct{}{}
+			continue
 		}
 
-		slog.Info("applying migration", "file", entry.Name())
-		if err := d.applyMigration(entry.Name(), string(data)); err != nil {
+		data, err := fs.ReadFile(migrationsFS, migrationsDir+"/"+name)
+		if err != nil {
+			return fmt.Errorf("read migration %s: %w", name, err)
+		}
+
+		slog.Info("applying migration", "file", name)
+		if err := d.applyMigration(name, string(data)); err != nil {
 			return err
 		}
+		ledger[name] = struct{}{}
 	}
 
+	return nil
+}
+
+// ledgerSet reads the schema_migrations ledger into a set of recorded
+// filenames. The ledger table is ensured to exist by the caller (Migrate).
+func (d *DB) ledgerSet() (map[string]struct{}, error) {
+	rows, err := d.sql.Query("SELECT filename FROM schema_migrations")
+	if err != nil {
+		return nil, fmt.Errorf("read schema_migrations ledger: %w", err)
+	}
+	defer rows.Close()
+
+	set := map[string]struct{}{}
+	for rows.Next() {
+		var filename string
+		if err := rows.Scan(&filename); err != nil {
+			return nil, fmt.Errorf("scan schema_migrations ledger: %w", err)
+		}
+		set[filename] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate schema_migrations ledger: %w", err)
+	}
+	return set, nil
+}
+
+// recordMigrationReconciled records an embedded migration as applied WITHOUT
+// running its DDL — used only when a cross-branch equivalent already applied the
+// same change (R-SCHEMA-08). The insert is transactional and idempotent
+// (INSERT OR IGNORE on the filename primary key) so an interrupted/re-run
+// upgrade cannot half-record or duplicate it. It never touches the equivalent's
+// historical ledger row (non-destructive, INV-SCHEMA-02/06).
+func (d *DB) recordMigrationReconciled(filename string) error {
+	if _, err := d.sql.Exec(
+		"INSERT OR IGNORE INTO schema_migrations (filename, applied_at) VALUES (?, ?)",
+		filename, time.Now().UTC().Format(time.RFC3339),
+	); err != nil {
+		return fmt.Errorf("reconcile migration %s: %w", filename, err)
+	}
 	return nil
 }
 
@@ -647,14 +720,19 @@ type Snapshot struct {
 	TargetID    int64
 	CollectedAt string
 	PGVersion   string
-	Payload     json.RawMessage
-	SizeBytes   int
-	// Source identity captured at collection time (#716 / F10, R094.1). These
-	// are immutable per snapshot — unlike the mutable `targets` row keyed by
-	// TargetID — so historical evidence keeps its collection-time identity even
-	// after the target name is retargeted to a different database. Empty/zero
-	// on pre-#716 snapshots that predate the backfill (the exporter then falls
-	// back to the current targets row).
+	// Engine is the engine identity that produced this snapshot
+	// (engine-identity.md, EID-R003). Empty normalizes to "postgresql"
+	// on write via snapshotEngine, so the column is never empty and
+	// legacy rows (migration 007 default) read as "postgresql"
+	// (INV-EID-01).
+	Engine    string
+	Payload   json.RawMessage
+	SizeBytes int
+	// Source identity captured at collection time (#716 / F10, R094.1).
+	// Immutable per snapshot — unlike the mutable `targets` row keyed by
+	// TargetID — so historical evidence keeps its collection-time identity
+	// even after the target name is retargeted. Empty on pre-#716 snapshots
+	// (the exporter then falls back to the current targets row).
 	SourceHost string
 	SourcePort int
 	SourceDB   string
@@ -667,12 +745,20 @@ type Snapshot struct {
 	// stamping the current exporter's policy onto older evidence.
 	CollectUnsafeMode      *bool
 	CollectHighSensitivity *bool
+	// Extensions is the immutable collection-time observed extension inventory
+	// (name → version) of the server this snapshot was collected from — the
+	// `SELECT extname, extversion FROM pg_extension` discovery probe (#915,
+	// MKR-R010). Nil/empty on an engine with no extension concept, none
+	// installed, or a legacy snapshot predating the column (persisted as the
+	// empty string, read back as nil — never invented). The exporter surfaces it
+	// as metadata.json's `extensions` object.
+	Extensions map[string]string
 }
 
 // snapshotColumns is the canonical SELECT column order consumed by
 // scanSnapshot. Any snapshot query that feeds scanSnapshot MUST select exactly
 // these columns in this order.
-const snapshotColumns = "id, target_id, collected_at, pg_version, payload, size_bytes, source_host, source_port, source_db, source_user, collect_unsafe_mode, collect_high_sensitivity"
+const snapshotColumns = "id, target_id, collected_at, pg_version, engine, payload, size_bytes, source_host, source_port, source_db, source_user, collect_unsafe_mode, collect_high_sensitivity, extensions"
 
 // rowScanner abstracts *sql.Row and *sql.Rows for snapshot scanning.
 type rowScanner interface {
@@ -695,14 +781,45 @@ func scanSnapshot(sc rowScanner) (Snapshot, error) {
 	var s Snapshot
 	var payload []byte
 	var cu, ch sql.NullBool
-	if err := sc.Scan(&s.ID, &s.TargetID, &s.CollectedAt, &s.PGVersion, &payload, &s.SizeBytes,
-		&s.SourceHost, &s.SourcePort, &s.SourceDB, &s.SourceUser, &cu, &ch); err != nil {
+	var extensions string
+	if err := sc.Scan(&s.ID, &s.TargetID, &s.CollectedAt, &s.PGVersion, &s.Engine, &payload, &s.SizeBytes,
+		&s.SourceHost, &s.SourcePort, &s.SourceDB, &s.SourceUser, &cu, &ch, &extensions); err != nil {
 		return Snapshot{}, err
 	}
 	s.Payload = json.RawMessage(payload)
 	s.CollectUnsafeMode = nbPtr(cu)
 	s.CollectHighSensitivity = nbPtr(ch)
+	s.Extensions = decodeExtensions(extensions)
 	return s, nil
+}
+
+// encodeExtensions serializes the observed extension inventory to the column's
+// TEXT form: the empty string for an absent/empty observation (so legacy rows
+// and extension-less engines store nothing), else a canonical JSON object
+// (#915, MKR-R010).
+func encodeExtensions(m map[string]string) string {
+	if len(m) == 0 {
+		return ""
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+// decodeExtensions reverses encodeExtensions: the empty string (legacy/absent)
+// reads back as nil — never an invented empty-but-present map — so callers can
+// distinguish "no observation recorded" honestly.
+func decodeExtensions(s string) map[string]string {
+	if s == "" {
+		return nil
+	}
+	var m map[string]string
+	if err := json.Unmarshal([]byte(s), &m); err != nil {
+		return nil
+	}
+	return m
 }
 
 // boolToNull maps a tri-state *bool to a nullable SQL bool for insertion.
@@ -713,10 +830,19 @@ func boolToNull(b *bool) sql.NullBool {
 	return sql.NullBool{Bool: *b, Valid: true}
 }
 
+// snapshotEngine normalizes an empty engine to the PostgreSQL default
+// (INV-EID-01) so an empty identity is never persisted or surfaced.
+func snapshotEngine(e string) string {
+	if e == "" {
+		return "postgresql"
+	}
+	return e
+}
+
 func (d *DB) InsertSnapshot(s Snapshot) error {
 	_, err := d.sql.Exec(
-		"INSERT INTO snapshots (id, target_id, collected_at, pg_version, payload, size_bytes, source_host, source_port, source_db, source_user, collect_unsafe_mode, collect_high_sensitivity) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-		s.ID, s.TargetID, s.CollectedAt, s.PGVersion, string(s.Payload), s.SizeBytes, s.SourceHost, s.SourcePort, s.SourceDB, s.SourceUser, boolToNull(s.CollectUnsafeMode), boolToNull(s.CollectHighSensitivity),
+		"INSERT INTO snapshots (id, target_id, collected_at, pg_version, engine, payload, size_bytes, source_host, source_port, source_db, source_user, collect_unsafe_mode, collect_high_sensitivity, extensions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		s.ID, s.TargetID, s.CollectedAt, s.PGVersion, snapshotEngine(s.Engine), string(s.Payload), s.SizeBytes, s.SourceHost, s.SourcePort, s.SourceDB, s.SourceUser, boolToNull(s.CollectUnsafeMode), boolToNull(s.CollectHighSensitivity), encodeExtensions(s.Extensions),
 	)
 	return err
 }
@@ -891,7 +1017,7 @@ func (d *DB) GetSnapshotByID(id string) (*Snapshot, error) {
 // accessible via the `--all` selector for forensic exports.
 func (d *DB) GetLatestSnapshotsPerTarget() ([]Snapshot, error) {
 	const q = `
-		SELECT s.id, s.target_id, s.collected_at, s.pg_version, s.payload, s.size_bytes, s.source_host, s.source_port, s.source_db, s.source_user, s.collect_unsafe_mode, s.collect_high_sensitivity
+		SELECT s.id, s.target_id, s.collected_at, s.pg_version, s.engine, s.payload, s.size_bytes, s.source_host, s.source_port, s.source_db, s.source_user, s.collect_unsafe_mode, s.collect_high_sensitivity, s.extensions
 		FROM snapshots s
 		JOIN targets t ON t.id = s.target_id AND t.enabled = 1
 		JOIN (
@@ -939,7 +1065,7 @@ func (d *DB) GetLatestSnapshotsPerTarget() ([]Snapshot, error) {
 // forensic visibility into corrupt history.
 func (d *DB) GetLatestSnapshotForTarget(targetID int64) (*Snapshot, error) {
 	s, err := scanSnapshot(d.sql.QueryRow(
-		`SELECT s.id, s.target_id, s.collected_at, s.pg_version, s.payload, s.size_bytes, s.source_host, s.source_port, s.source_db, s.source_user, s.collect_unsafe_mode, s.collect_high_sensitivity
+		`SELECT s.id, s.target_id, s.collected_at, s.pg_version, s.engine, s.payload, s.size_bytes, s.source_host, s.source_port, s.source_db, s.source_user, s.collect_unsafe_mode, s.collect_high_sensitivity, s.extensions
 		 FROM snapshots s
 		 JOIN targets t ON t.id = s.target_id AND t.enabled = 1
 		 WHERE s.target_id = ?
@@ -1240,10 +1366,10 @@ func (d *DB) InsertCollectionAtomic(snapshot Snapshot, runs []QueryRun, results 
 	defer tx.Rollback()
 
 	if _, err := tx.Exec(
-		"INSERT INTO snapshots (id, target_id, collected_at, pg_version, payload, size_bytes, source_host, source_port, source_db, source_user, collect_unsafe_mode, collect_high_sensitivity) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-		snapshot.ID, snapshot.TargetID, snapshot.CollectedAt, snapshot.PGVersion, string(snapshot.Payload), snapshot.SizeBytes,
+		"INSERT INTO snapshots (id, target_id, collected_at, pg_version, engine, payload, size_bytes, source_host, source_port, source_db, source_user, collect_unsafe_mode, collect_high_sensitivity, extensions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		snapshot.ID, snapshot.TargetID, snapshot.CollectedAt, snapshot.PGVersion, snapshotEngine(snapshot.Engine), string(snapshot.Payload), snapshot.SizeBytes,
 		snapshot.SourceHost, snapshot.SourcePort, snapshot.SourceDB, snapshot.SourceUser,
-		boolToNull(snapshot.CollectUnsafeMode), boolToNull(snapshot.CollectHighSensitivity),
+		boolToNull(snapshot.CollectUnsafeMode), boolToNull(snapshot.CollectHighSensitivity), encodeExtensions(snapshot.Extensions),
 	); err != nil {
 		return fmt.Errorf("insert snapshot: %w", err)
 	}

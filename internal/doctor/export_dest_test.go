@@ -1,0 +1,108 @@
+// Copyright (c) 2026 Scantr LLC. All rights reserved.
+// Elevarq is a trade name of Scantr LLC.
+// This file is part of Elevarq Signals. Use is governed by the
+// commercial license at LICENSE in the repository root.
+
+package doctor
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+)
+
+// C7 (export_dest_writable) — AC-DOC-07: the export-destination diagnostic
+// reports the effective identity and the full handoff lifecycle, self-provisions
+// a missing directory, and fails loud with an actionable remedy on a
+// non-writable operator directory. It never leaves a probe file behind.
+
+func TestCheckExportDestWritable_Unconfigured(t *testing.T) {
+	r := CheckExportDestWritable("", false)
+	if r.Status != StatusWarn {
+		t.Fatalf("empty dest want WARN, got %s (%q)", r.Status, r.Detail)
+	}
+	if !strings.Contains(r.Detail, "pull-only") {
+		t.Errorf("detail should explain pull-only: %q", r.Detail)
+	}
+}
+
+func TestCheckExportDestWritable_S3(t *testing.T) {
+	r := CheckExportDestWritable("s3://bucket/prefix", true)
+	if r.Status != StatusWarn {
+		t.Fatalf("s3 dest want WARN, got %s", r.Status)
+	}
+	if !strings.Contains(r.Detail, "s3://") {
+		t.Errorf("detail should name the object store: %q", r.Detail)
+	}
+}
+
+func TestCheckExportDestWritable_WritableReportsIdentityAndLifecycle(t *testing.T) {
+	dest := t.TempDir()
+	r := CheckExportDestWritable(dest, false)
+	if r.Status != StatusOK {
+		t.Fatalf("writable dest want OK, got %s (%q)", r.Status, r.Detail)
+	}
+	for _, want := range []string{dest, "uid=", "gid=", "rename"} {
+		if !strings.Contains(r.Detail, want) {
+			t.Errorf("OK detail missing %q: %q", want, r.Detail)
+		}
+	}
+	// No probe file left behind.
+	entries, _ := os.ReadDir(dest)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".signals-doctor-export-") {
+			t.Errorf("probe file left behind: %s", e.Name())
+		}
+	}
+}
+
+func TestCheckExportDestWritable_SelfProvisionsMissingDir(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root defeats permission checks")
+	}
+	old := syscall.Umask(0o077)
+	defer syscall.Umask(old)
+	dest := filepath.Join(t.TempDir(), "nested", "exports")
+	r := CheckExportDestWritable(dest, false)
+	if r.Status != StatusOK {
+		t.Fatalf("self-provisioned dest want OK, got %s (%q)", r.Status, r.Detail)
+	}
+	fi, err := os.Stat(dest)
+	if err != nil {
+		t.Fatalf("dest not created: %v", err)
+	}
+	// World-traversable despite the restrictive umask (consumer must traverse).
+	if fi.Mode().Perm()&0o005 != 0o005 {
+		t.Errorf("self-provisioned dir not world-traversable: %o", fi.Mode().Perm())
+	}
+}
+
+func TestCheckExportDestWritable_NonWritableFailsWithRemedy(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root defeats permission checks")
+	}
+	parent := t.TempDir()
+	ro := filepath.Join(parent, "ro")
+	if err := os.Mkdir(ro, 0o500); err != nil {
+		t.Fatalf("mkdir ro: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(ro, 0o700) })
+	// A child under the read-only dir cannot be created -> fail loud.
+	dest := filepath.Join(ro, "exports")
+	r := CheckExportDestWritable(dest, false)
+	if r.Status != StatusFail {
+		t.Fatalf("non-writable dest want FAIL, got %s (%q)", r.Status, r.Detail)
+	}
+	// Remediation must cover the real shared-storage backends, not only
+	// chown/fsGroup: local group, NFS, SMB/CIFS, and ACLs.
+	for _, want := range []string{"chown", "fsGroup", "NFS", "SMB", "setfacl", "group"} {
+		if !strings.Contains(r.Detail, want) {
+			t.Errorf("FAIL remedy missing %q: %q", want, r.Detail)
+		}
+	}
+	if strings.Contains(r.Detail, "0777") && !strings.Contains(r.Detail, "Never use 0777") {
+		t.Errorf("remedy must not suggest 0777: %q", r.Detail)
+	}
+}

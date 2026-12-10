@@ -1,0 +1,166 @@
+name: Beta4 Acceptance (G1-G6)
+
+# Mandatory release-acceptance contract for v2.0.0-beta.4 and later.
+# docs/release/acceptance-contract.md is authoritative. This workflow is
+# manually dispatched against an immutable candidate (image + chart digests).
+# Customer-facing publication is a SEPARATE, human-approved step — this
+# workflow qualifies a candidate, it does not publish it.
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_digest:
+        description: "Candidate image digest (ghcr.io/elevarq/signals@sha256:...). Empty = dry-run; G3-live/G4/G5 cannot pass."
+        required: false
+        type: string
+      chart_digest:
+        description: "Candidate Helm chart digest. Empty = dry-run."
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  g1-lineage-provenance:
+    name: G1 lineage & provenance
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout (full history for lineage)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: G1 lineage — candidate descends from recovery baseline db45491
+        run: bash scripts/release-gates/check-lineage.sh HEAD
+      - name: Ensure GPG present (release-tag rejection test must run, never skip)
+        run: gpg --version
+      - name: G1 release-tag hygiene (GPG-dependent)
+        run: go test ./tests/ -run 'TestCutRelease' -count=1
+      - name: G1 provenance (SBOM + signature) against the candidate image (fails closed)
+        env:
+          IMAGE_DIGEST: ${{ inputs.image_digest }}
+        run: |
+          set -euo pipefail
+          : "${IMAGE_DIGEST:?G1 provenance requires a candidate image digest — a real release cannot be accepted without SBOM + signature (no echo-pass, #898)}"
+          command -v syft >/dev/null 2>&1 || { echo "syft required for SBOM"; exit 1; }
+          command -v cosign >/dev/null 2>&1 || { echo "cosign required for verify"; exit 1; }
+          syft "$IMAGE_DIGEST" -o spdx-json > sbom.spdx.json
+          cosign verify "$IMAGE_DIGEST" \
+            --certificate-identity-regexp '.*' --certificate-oidc-issuer-regexp '.*'
+
+  g2-correctness:
+    name: G2 correctness (STDD + offline suite)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: STDD traceability gate
+        run: bash scripts/check-traceability.sh
+      - name: STDD spec-lifecycle gate
+        run: bash scripts/check-spec-status.sh
+      - name: STDD acceptance-test reference gate (#896)
+        run: bash scripts/check-acceptance-tests.sh
+      - name: STDD fingerprint gate
+        run: bash scripts/fingerprint.sh --check
+      - name: Offline test suite (race)
+        run: go test -race ./... -count=1
+
+  g3-db-matrix:
+    name: G3 database compatibility matrix
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: G3 compatibility matrix (offline policy + LIVE matrix; fails closed)
+        env:
+          CANDIDATE_IMAGE_DIGEST: ${{ inputs.image_digest }}
+        run: bash scripts/release-gates/g3-matrix.sh
+
+  g4-install:
+    name: G4 installation acceptance
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: G4 clean-room install (reviewer suite, vendored in-repo)
+        env:
+          CANDIDATE_IMAGE_DIGEST: ${{ inputs.image_digest }}
+          CANDIDATE_CHART_DIGEST: ${{ inputs.chart_digest }}
+          G4_REVIEWER_ENTRYPOINT: scripts/release-gates/reviewer/g4_reviewer_entrypoint.sh
+        run: bash scripts/release-gates/g4-install.sh
+
+  g5-storage:
+    name: G5 shared-storage matrix
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: G5 storage/permission matrix (reviewer suite, vendored in-repo)
+        env:
+          CANDIDATE_IMAGE_DIGEST: ${{ inputs.image_digest }}
+          G5_REVIEWER_ENTRYPOINT: scripts/release-gates/reviewer/g5_reviewer_entrypoint.sh
+        run: bash scripts/release-gates/g5-storage.sh
+
+  g6-upgrade:
+    name: G6 upgrade & data preservation
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: G6 populated upgrade acceptance (data-layer)
+        run: bash scripts/release-gates/g6-upgrade.sh
+      - name: G6 container-volume (PVC) upgrade against the candidate image (fails closed)
+        env:
+          CANDIDATE_IMAGE_DIGEST: ${{ inputs.image_digest }}
+          G6_PVC_ENTRYPOINT: ${{ vars.G6_PVC_ENTRYPOINT }}
+        run: |
+          set -euo pipefail
+          : "${CANDIDATE_IMAGE_DIGEST:?G6 PVC variant requires CANDIDATE_IMAGE_DIGEST — upgrade runs against the exact candidate image}"
+          if [ -n "${G6_PVC_ENTRYPOINT:-}" ] && [ -x "${G6_PVC_ENTRYPOINT}" ]; then
+            exec "${G6_PVC_ENTRYPOINT}"
+          fi
+          echo "G6 PVC: NOT WIRED — container-volume upgrade runner absent; failing closed (#898)." >&2
+          exit 1
+
+  gate-summary:
+    name: Acceptance summary (mandatory rejection)
+    runs-on: ubuntu-24.04
+    needs: [g1-lineage-provenance, g2-correctness, g3-db-matrix, g4-install, g5-storage, g6-upgrade]
+    if: always()
+    env:
+      G1: ${{ needs.g1-lineage-provenance.result }}
+      G2: ${{ needs.g2-correctness.result }}
+      G3: ${{ needs.g3-db-matrix.result }}
+      G4: ${{ needs.g4-install.result }}
+      G5: ${{ needs.g5-storage.result }}
+      G6: ${{ needs.g6-upgrade.result }}
+      IMAGE_DIGEST: ${{ inputs.image_digest }}
+      CHART_DIGEST: ${{ inputs.chart_digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Enforce digest binding (#899) AND all gates passed
+        run: |
+          set -euo pipefail
+          # #899: acceptance is NOT a success merely because job conclusions are
+          # green — it must bind to a pinned, well-formed artifact digest. An
+          # empty/malformed/tag digest is an immediate rejection here, even if
+          # every gate job reported success (defence in depth over the per-gate
+          # fail-closed checks).
+          bash scripts/release-gates/validate-digest.sh "$IMAGE_DIGEST" image
+          bash scripts/release-gates/validate-digest.sh "$CHART_DIGEST" chart
+          echo "G1=$G1 G2=$G2 G3=$G3 G4=$G4 G5=$G5 G6=$G6"
+          for r in "$G1" "$G2" "$G3" "$G4" "$G5" "$G6"; do
+            if [ "$r" != "success" ]; then
+              echo "REJECT — a mandatory acceptance gate did not pass." >&2
+              exit 1
+            fi
+          done
+          echo "ACCEPTED — all gates passed AND bound to image=${IMAGE_DIGEST} chart=${CHART_DIGEST}."

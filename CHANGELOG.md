@@ -6,6 +6,36 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.0.0-beta.4] - 2026-12-08
+
+Recovery release. Beta.2 and Beta.3 were published from the PostgreSQL-only
+`main` line and silently dropped the entire multi-engine implementation
+(MySQL, MariaDB, SingleStore, ClickHouse) that shipped in Beta.1 — a release
+engineering failure. **Beta.2 and Beta.3 are defective and withdrawn from
+customer distribution; their tags and artifacts are retained only for incident
+investigation.** Beta.4 consolidates the Beta.1 multi-engine baseline
+(`db45491`) with the approved hardening improvements from the `main` line onto
+a single authoritative branch.
+
+### Added
+
+- Consolidated the multi-engine collection line (PostgreSQL, MySQL, MariaDB,
+  SingleStore, ClickHouse) with the `main`-line hardening work: signed snapshot
+  manifests, guided onboarding (`connect auto`, `add-target`, `print-grant`),
+  boot-time export-destination writability preflight, and the single-snapshot
+  scheduled-export artifact.
+
+### Fixed
+
+- **Export directory is created world-traversable (`0o755`) and snapshot
+  handoff files are forced to `0o644` independent of the process umask**, so a
+  different-UID consuming service can traverse the export directory and read the
+  handoff ZIP without cross-UID ownership configuration (#871, #882).
+- **Signed snapshot manifest brought into conformance with the active
+  snapshot-at-rest-hardening specification** (#864).
+- **Guided connection diagnostics no longer permit lowering TLS below the
+  daemon's enforced policy for cloud/IAM authentication methods** (#881).
+
 ## [2.0.0-beta.3] - 2026-12-08
 
 Onboarding + delivery robustness for self-hosted PostgreSQL: a boot-time
@@ -43,6 +73,14 @@ guided onboarding flow.
   --engine <...>` emits the exact least-privilege monitoring SQL (pg_monitor
   for PostgreSQL; never a superuser); `--target-id` now accepts the target
   name as well as the numeric id.
+  > **Correction (#880):** the single guided-onboarding command is
+  > `signalsctl connect auto` (auto-detects platform + identity, selects the
+  > auth method, resolves the credential, runs the verify-full diagnostic,
+  > validates the role is read-only, and prints a ready-to-use target config
+  > block or the exact grant to apply; `--write <path>` appends it to the
+  > config). `add-target` and `print-grant` are lower-level helpers, not the
+  > guided flow — see the Beta.4 entry and the CLI reference. This note
+  > corrects the onboarding wording above (the cut Beta.2 tag is immutable).
 - **Signed export manifest (#864).** Every export ZIP carries a
   `manifest.json` + detached Ed25519 `manifest.json.sig`, so a snapshot is
   tamper-evident and its origin is verifiable.
@@ -134,6 +172,72 @@ new bounded audit-event retention control.
   a values-only change rolls pods without an image bump.
 - **`Recreate` deployment strategy for the single-writer collector store
   (#718)** prevents two writers overlapping across a rollout.
+## [2.0.0-beta.1] - 2026-11-28
+
+First 2.0 **beta** prerelease, cut from the `poc/multi-engine` integration
+branch (umbrella Elevarq/Analyzer#4406, release tracking #843). It promotes the
+POC line past the `poc.N` series: a refreshed, independently-qualified engine
+version matrix (PostgreSQL 19, MySQL 26.10, MariaDB 13.0/13.1 and 10.6), a
+security dependency bump, and the consolidation of all POC work onto a single
+canonical branch. No collection-contract changes vs `2.0.0-poc.6`; this beta is
+a qualification + hygiene milestone, not a new-capability release.
+
+### Added
+
+- **PostgreSQL 19 qualified (#830, #834).** PG 19 collection is forward-ported
+  and qualified as a pinned live CI leg; every collector reports `success`
+  against the pinned PG 19 image.
+- **MySQL 26.10 (current Innovation) qualified (#831, #837).** Added as its own
+  pinned live leg of `integration-mysql`. Per VSP-R002 this qualifies 26.10
+  only — it implies nothing for any other 26.x Innovation release.
+- **MariaDB 13.0 / 13.1 (current rolling) qualified (#832, #836)** as pinned
+  live legs of `integration-mariadb`, independent of the MySQL matrix
+  (VSP-R006).
+- **MariaDB 10.6 LTS promoted to a qualified pinned CI leg (#838)** under the
+  retain-EOL policy (community server 10.6.28, actively maintained).
+
+### Changed
+
+- **MariaDB 13.0 reclassified from qualified to best-effort (#840).** 13.0 is a
+  superseded rolling release (replaced by 13.1) at community EOL — demoted to
+  best-effort (collected, never rejected; VSP-R004), not dropped. retain-EOL
+  protects long-lived LTS lines, not a transient superseded rolling release.
+- **POC integration consolidated onto `poc/multi-engine` (#833, #842, umbrella
+  Elevarq/Analyzer#4406).** `poc/multi-engine` is now the active 2.0 POC
+  integration branch and the canonical home for all new POC work; the former
+  `poc/singlestore` branch is frozen/retiring (not deleted). `ci.yml` qualifies
+  direct pushes to `poc/multi-engine` (replacing `poc/singlestore` in the push
+  trigger), and the specs that name the active POC branch were repointed.
+
+### Security / hardening
+
+- **Bump `go.opentelemetry.io/otel` suite to v1.47.0 (#835)** to clear
+  GO-2026-6974.
+
+## [2.0.0-poc.6] - 2026-11-08
+
+POC prerelease. Headline: the #640 Tier-2/Tier-3 higher-fidelity Replay
+evidence set for MySQL/MariaDB, plus POC CI qualification coverage and the
+shared hardening batch carried from the 1.x line.
+
+### Added
+
+- **#640 MySQL/MariaDB Tier-2/Tier-3 Replay evidence (i1-i6).** Six new
+  schema-metadata collectors feeding the Analyzer row-estimate / Replay
+  fidelity contract (Analyzer#4142), all read-only and engine-precomputed:
+  per-index `CARDINALITY` (i1), InnoDB per-index-prefix cardinality
+  `n_diff_pfxNN` (i2), MariaDB EITS per-column selectivity
+  `nulls_ratio`/`avg_length`/`avg_frequency` (i3), partition inventory (i4),
+  histogram **shape** metadata (i5), and the foreign-key column graph (i6).
+  Data-value-bearing fields (column min/max, histogram bucket boundaries) are
+  deliberately excluded and deferred behind a future redaction design.
+- **Admission-bounded concurrent exports + request cancellation (#730).**
+
+### Changed
+
+- **`poc/singlestore` is qualified on direct push, not only via PRs (#723).**
+  `ci.yml` now runs the full qualification matrix on pushes to the active POC
+  integration branch.
 - **Release publish is gated on CI qualification at the tag SHA and requires
   chart delivery for completion (#724).**
 
@@ -190,6 +294,131 @@ new bounded audit-event retention control.
   reports 0 reachable vulnerabilities after the bump.
 - Dependency group updates: `go-minor` groups (#664, #646) and GitHub Actions
   minor group (#645).
+- **Apply target collection profiles to every non-PostgreSQL engine (#709).**
+- **Reconcile the production migration ledger so 1.x stores upgrade to 2.0
+  (#710).**
+- **Mid-cycle connection loss degrades to a partial snapshot (#705)** rather
+  than discarding the whole target.
+- ClickHouse replicated-cluster live-qualification fixture (#566).
+
+### Security / hardening (shared with the 1.x line)
+
+- Redact credentials in `pg_settings` + HBA options before persistence (#708);
+  enforce production TLS policy on every config-install path (#711); scope
+  credential caches by full source identity (#714); bind the cloud collector
+  API to the container interface (#719); NetworkPolicy egress covers all target
+  ports + cloud/S3 (#727); honest export sensitivity/provenance (#729); verify
+  pinned kube-linter/conftest release bytes before extraction (#733); audit
+  event log retention (#726); export-integrity + deployment + shutdown fixes
+  (#712/#713/#715/#716/#717/#718/#720/#721/#722/#728/#731/#732); docs
+  (#725/#734).
+
+## [2.0.0-poc.5] - 2026-11-06
+
+### Fixed
+
+- **MySQL/MariaDB OLAP databases no longer collapse into a single
+  Analyzer/Workbench card** (#699). The MySQL and MariaDB catalogs now emit the
+  neutral `server_identity_v1` collector carrying the connected `database_name`
+  (`DATABASE()`, resolved from the target DSN's dbname). The Analyzer keys a
+  database's identity on `server_identity_v1.database_name`; previously only
+  `mysql_identity_v1` / `mariadb_identity_v1` were emitted (with no database
+  name), so two schemas on one server — e.g. a `tpcc` OLTP database and a `tpch`
+  OLAP database — both arrived nameless and merged into one card. This matches
+  the PostgreSQL path (`current_database()`). `performance_schema` statement
+  digests remain server-wide (shared across the cards), but the per-database
+  schema + identity is now distinct.
+
+### Security
+
+- Bumped `golang.org/x/net` 0.61.0 → 0.62.0, clearing the low-severity
+  advisories GO-2026-6860 / GO-2026-6866 flagged by code scanning (#66, #67);
+  `govulncheck` reports 0 reachable vulnerabilities after the bump.
+
+## [2.0.0-poc.4] - 2026-11-04
+
+### Fixed
+
+- **P0: a single slow collector query no longer destroys the entire
+  PostgreSQL target snapshot** (#671, SIGNALS-R128). The server-side
+  `statement_timeout` was set once per transaction to `query_timeout` and
+  ignored each collector's own (smaller) `Timeout`, while the client-side
+  per-query context honoured it. For every collector with
+  `Timeout < query_timeout` the client deadline was therefore strictly shorter
+  than the server timeout, so the client cancelled the in-flight query, pgx
+  closed the connection, the per-query `ROLLBACK TO SAVEPOINT` failed on the
+  dead connection, and `collectTarget` returned a hard error — discarding the
+  whole target snapshot. Under load on a busy database this silently dropped
+  **all** PostgreSQL data on the first collector to exceed its budget. The
+  server `statement_timeout` is now set per query to the per-query budget, and
+  the client context is that budget plus a configurable grace margin
+  (`query_timeout_grace`, default `5s`), so the server's clean,
+  savepoint-recoverable cancellation always wins; the over-budget collector is
+  recorded `failed`/`timeout` and the target plus every other collector
+  persist. Regression-locked by a live-PostgreSQL integration test.
+
+### Added
+
+- **`query_timeout_grace` config knob** (default `5s`): the client-side backstop
+  margin above the per-query budget (SIGNALS-R128). Optional; `0`/unset uses the
+  default.
+
+## [2.0.0-poc.3] - 2026-11-01
+
+### Added
+
+- **MySQL/MariaDB buffer-pool read counters + unconditional deadlock counter**
+  (#656): `mysql_global_status_v1` / `mariadb_global_status_v1` now carry
+  `Innodb_buffer_pool_reads` + `Innodb_buffer_pool_read_requests`, and a new
+  `mysql_innodb_deadlocks_v1` / `mariadb_innodb_deadlocks_v1` collector reads the
+  `lock_deadlocks` InnoDB metric **unconditionally** (no `STATUS='enabled'` /
+  `ENABLED=1` filter) so the row is always present with its enabled-state. These
+  unblock the remaining two Analyzer MySQL/MariaDB rate rules (#3918):
+  `memory.buffer_pool_read_pressure` and `innodb.deadlock_rate`. All counters are
+  cumulative (no producer-side delta — the Analyzer owns the interval), read-only,
+  and carry no sensitive payload. Verified live across MySQL 8.0/8.4/9.7 and
+  MariaDB 10.11/11.4/12.3.
+- **MySQL/MariaDB config-sizing variables collected** (#660): the
+  `mysql_global_variables_v1` / `mariadb_global_variables_v1` IN-lists now carry
+  the server-tuning variables the Analyzer config-sizing advisor family needs —
+  buffer pool, redo log, temp/sort/join buffers, table/thread caches,
+  `innodb_io_capacity`, `binlog_format`, `sync_binlog`, `skip_name_resolve`.
+  Version-tolerant (absent variables return no row), read-only, curated allowlist.
+
+### Changed
+
+- **Per-engine version is truthful in export rows** (#531): non-PostgreSQL
+  engines never report a `pg_version`; each engine stamps its own server version.
+- **Semantic collector qualification enforces a value-assertion lifecycle gate**
+  (#624): a collector reaches qualified status only after its required
+  value-assertions pass, closing the "ran but asserted nothing" gap.
+- **ClickHouse semantic-qual representative is `clickhouse_identity_v1`** (#658):
+  the per-engine semantic-qualification representative collector is pinned to the
+  identity collector.
+- **ClickHouse `clickhouse_parts_v1` is now bounded and aggregated** (#562,
+  CHC-R006): the storage collector emits one row per `(database, table,
+  partition_id)` — `count() AS parts, sum(rows), sum(bytes_on_disk)` — instead of
+  one row per active part. A busy MergeTree can hold millions of active parts, so
+  the previous per-part `SELECT` was unbounded in rows/memory/payload; output
+  cardinality is now bounded to the schema (`≤ 10000`, `ORDER BY parts DESC`) and
+  the parts-per-partition count is the diagnostic merge-pressure signal.
+  **Producer-contract change** for the ClickHouse parts evidence (columns change
+  from `{part_type, rows, bytes_on_disk}` per part to `{partition_id, parts,
+  rows, bytes_on_disk}` per partition); Analyzer consumer coordination tracked in
+  the companion Analyzer issue.
+- **MariaDB statement digests emit `NOT_ASSESSED` when `performance_schema` is
+  OFF** (#665, MDC-R010/R011): the MySQL/MariaDB statement-digest collectors read
+  `performance_schema.events_statements_summary_by_digest`, which is empty while
+  `performance_schema` is OFF (the MariaDB default). A 0-row result was previously
+  recorded as a silent success, indistinguishable from "perf_schema ON but no slow
+  queries". These collectors are now perf_schema-aware: on 0 rows with no error a
+  cheap read-only probe (`SELECT @@performance_schema`) runs, and if perf_schema is
+  OFF the run is recorded as a DEGRADED / NOT_ASSESSED skip (`status=skipped`,
+  `reason=perf_schema_disabled`) instead of a silent empty success. A collector
+  that returned rows is never probed, perf_schema ON with 0 rows stays a legitimate
+  success, and a probe error never downgrades a legitimate outcome. Signals never
+  enables `performance_schema` — that is a server/deploy concern; this change only
+  surfaces the unavailable state.
 
 ### Removed
 
@@ -203,6 +432,68 @@ new bounded audit-event retention control.
   redaction-safe message (FC-MTLS-003). **Migration:** supply an unencrypted
   client key protected by the secret store and filesystem permissions. The
   Helm `target.sslKeyPassphraseFile` value is removed.
+  redaction-safe message (FC-MTLS-003). This is a **breaking change**.
+  **Migration:** supply an unencrypted client key protected by the secret store
+  and filesystem permissions. The Helm `target.sslKeyPassphraseFile` value is
+  removed.
+
+## [2.0.0-poc.2] - 2026-10-26
+
+### Added
+
+- Opt-in, secure-default-OFF **structural query text** capability (#647): the
+  server-normalized `DIGEST_TEXT` for **MySQL and MariaDB** can now be retained
+  as bounded (4096-byte) structural evidence via `collect_normalized_query_text`
+  / `WithStructuralQueryText`, independent of the generic high-sensitivity
+  switch. Literals are never collected (the server normalizes them to `?` before
+  Signals reads the column); a machine-visible `digest_text_truncated` flag
+  marks any capped value so a consumer never treats a truncated statement as
+  complete. Default behaviour is byte-identical to 2.0.0-poc.1 (`DIGEST_TEXT`
+  stays null). Qualified live against MySQL 8.0/8.4/9.7 + MariaDB
+  10.11/11.4/11.8/12.3 (INV-SQT-01: no runtime literal leakage, per version).
+  **SingleStore is explicitly excluded** — its `MV_PLANCACHE.QUERY_TEXT` has
+  unestablished normalization and is never auto-enabled via the MySQL-wire path
+  (protocol compatibility is not security equivalence). Spec:
+  `specifications/structural-query-text.md`. Unblocks Analyzer #15.
+
+## [2.0.0-poc.1] - 2026-10-25
+
+**Multi-engine POC producer boundary — pre-release, NOT production-ready.**
+
+This is a pinned, reproducible pre-release of the completed multi-engine POC so
+the rest of the Elevarq multi-engine POC (Analyzer, integration environments,
+demo stacks) can pin a stable Signals build instead of tracking `poc/singlestore`
+HEAD. It is **not** a claim that Signals 2.0 is production-ready. Built from
+source baseline `971e361` (+ this release metadata only).
+
+### Multi-engine producer (proven in this POC)
+
+- **Five engines** collect → persist → export → reconcile through the one
+  backend-dispatch seam, each version-qualified live in CI:
+  - **PostgreSQL** 14–18 (mature baseline; regression control).
+  - **SingleStore** 9.1.x.
+  - **MySQL** 8.0 / 8.4 LTS / 9.7 LTS.
+  - **MariaDB** 10.11 / 11.4 / 11.8 / 12.3 LTS.
+  - **ClickHouse** 24.8.
+- **Export contract `signals-snapshot.v1`** with engine-keyed reporting;
+  heterogeneous unscoped exports are rejected; engine-aware connection defaults.
+- **Tier-1 Replay evidence** for MySQL/MariaDB (per-column inventory + index
+  inventory with PK identity), semantically asserted across all seven qualified
+  MySQL/MariaDB versions.
+- **Producer conformance corpus** (#530): real production-exporter artifacts for
+  MySQL/MariaDB/ClickHouse consumed through Analyzer's real ingest → dispatch →
+  normalization path (Analyzer #3899); SingleStore real-producer conformance and
+  the PostgreSQL path remain green.
+- TLS verify-ca/verify-full (fail-closed), documented least-privilege grants, and
+  default redaction of query text / locked-key data across engines.
+
+### Known POC limitations (NOT blockers for this artifact)
+
+Deferred production-hardening / fidelity work, explicitly out of scope here:
+#568 (heterogeneous concurrency/reload isolation), #624 (residual semantic
+assertions beyond Tier-1), #562 (deeper/bounded ClickHouse parts evidence),
+#566 (replicated ClickHouse fixture), #531 (internal `pg_version`-column
+cleanup), #640 (Tier-2/Tier-3 Replay fidelity).
 
 ## [1.6.0] - 2026-10-13
 

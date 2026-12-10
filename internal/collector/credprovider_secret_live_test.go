@@ -55,8 +55,20 @@ import (
 // Specification: features/signals/credential-provider-secret-store.md
 // ---------------------------------------------------------------------------
 func TestLive_SecretStorePasswordlessConnect(t *testing.T) {
+	// #910/qualification: when SIGNALS_REQUIRE_SECRET_STORE=1 (set by the staged
+	// qualification job), a missing live backend MUST fail closed (NOT VERIFIED),
+	// never skip-as-pass — a skipped mandatory provider acceptance would otherwise
+	// report PASS with no retrieval/auth/redaction actually exercised.
+	requireLive := os.Getenv("SIGNALS_REQUIRE_SECRET_STORE") == "1"
+	unmet := func(msg string) {
+		t.Helper()
+		if requireLive {
+			t.Fatalf("SIGNALS_REQUIRE_SECRET_STORE=1 but %s — NOT VERIFIED (the secret-store provider acceptance did not execute)", msg)
+		}
+		t.Skip(msg + " — skipping live secret_store smoke")
+	}
 	if os.Getenv("SIGNALS_INTEGRATION_LIVE") != "1" {
-		t.Skip("SIGNALS_INTEGRATION_LIVE != 1 — skipping live secret_store smoke")
+		unmet("SIGNALS_INTEGRATION_LIVE != 1")
 	}
 	ref := os.Getenv("SIGNALS_TEST_SECRET_REF")
 	host := os.Getenv("SIGNALS_TEST_SECRET_HOST")
@@ -64,7 +76,7 @@ func TestLive_SecretStorePasswordlessConnect(t *testing.T) {
 	user := os.Getenv("SIGNALS_TEST_SECRET_USER")
 	caFile := os.Getenv("SIGNALS_TEST_SECRET_SSLROOTCERT")
 	if ref == "" || host == "" || dbname == "" || user == "" || caFile == "" {
-		t.Skip("SIGNALS_TEST_SECRET_REF/HOST/DBNAME/USER/SSLROOTCERT not all set — skipping live secret_store smoke")
+		unmet("SIGNALS_TEST_SECRET_REF/HOST/DBNAME/USER/SSLROOTCERT not all set")
 	}
 	port := 5432
 	if p := os.Getenv("SIGNALS_TEST_SECRET_PORT"); p != "" {

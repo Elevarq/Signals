@@ -177,6 +177,13 @@ run_fingerprint() {
   fi
 }
 
+run_acceptance_tests() {
+  if ! bash "${SCRIPT_DIR}/check-acceptance-tests.sh"; then
+    log_fail "acceptance-test reference gate failed (dangling acceptance test:) (#896)"
+    return 1
+  fi
+}
+
 # #160: secrets / vuln / lint are local-fast security gates. CI keeps
 # the full-history gitleaks run + SBOM + Grype + Scorecard in
 # scheduled/release workflows so push-time stays cheap.
@@ -321,6 +328,7 @@ run_all() {
   run_imagebuilder
   run_traceability
   run_spec_status
+  run_acceptance_tests
   run_fingerprint
   run_security
   echo ""
@@ -341,6 +349,7 @@ case "${1:-all}" in
   imagebuilder) run_imagebuilder ;;
   traceability) run_traceability ;;
   spec-status)  run_spec_status ;;
+  acceptance-tests) run_acceptance_tests ;;
   fingerprint)  run_fingerprint ;;
   secrets)  run_secrets ;;
   vuln)     run_vuln ;;

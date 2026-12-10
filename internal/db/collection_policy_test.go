@@ -23,7 +23,7 @@ func TestMigration009_DoesNotInventLegacyPolicy(t *testing.T) {
 		t.Fatalf("seed ledger: %v", err)
 	}
 	for _, name := range MigrationFilenames() {
-		if name == "009_snapshot_collection_policy.sql" {
+		if name == "010_snapshot_collection_policy.sql" {
 			break
 		}
 		data, rerr := migrationsFS.ReadFile(migrationsDir + "/" + name)

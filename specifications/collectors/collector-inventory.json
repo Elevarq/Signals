@@ -1,421 +1,1095 @@
 {
   "collectors": [
     {
-      "category": "server",
-      "name": "bgwriter_stats_v1"
+      "category": "resources",
+      "engine": "clickhouse",
+      "name": "clickhouse_asynchronous_metrics_v1"
     },
     {
-      "category": "tables",
-      "name": "bloat_estimate_v1"
+      "category": "topology",
+      "engine": "clickhouse",
+      "name": "clickhouse_clusters_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "clickhouse",
+      "name": "clickhouse_databases_v1"
+    },
+    {
+      "category": "resources",
+      "engine": "clickhouse",
+      "name": "clickhouse_events_v1"
+    },
+    {
+      "category": "server",
+      "engine": "clickhouse",
+      "name": "clickhouse_identity_v1"
+    },
+    {
+      "category": "resources",
+      "engine": "clickhouse",
+      "name": "clickhouse_merges_v1"
+    },
+    {
+      "category": "resources",
+      "engine": "clickhouse",
+      "name": "clickhouse_metrics_v1"
+    },
+    {
+      "category": "resources",
+      "engine": "clickhouse",
+      "name": "clickhouse_mutations_v1"
+    },
+    {
+      "category": "storage",
+      "engine": "clickhouse",
+      "name": "clickhouse_parts_v1"
+    },
+    {
+      "category": "workload",
+      "engine": "clickhouse",
+      "high_sensitivity": true,
+      "name": "clickhouse_query_log_v1",
+      "sensitive_columns": [
+        "query"
+      ]
+    },
+    {
+      "category": "workload",
+      "engine": "clickhouse",
+      "high_sensitivity": true,
+      "name": "clickhouse_query_thread_log_v1",
+      "sensitive_columns": [
+        "query"
+      ]
+    },
+    {
+      "category": "topology",
+      "engine": "clickhouse",
+      "name": "clickhouse_replicas_v1"
+    },
+    {
+      "category": "config",
+      "engine": "clickhouse",
+      "name": "clickhouse_settings_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "clickhouse",
+      "name": "clickhouse_tables_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "mariadb",
+      "name": "mariadb_column_histograms_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "mariadb",
+      "name": "mariadb_column_stats_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "mariadb",
+      "name": "mariadb_columns_v1"
+    },
+    {
+      "category": "server",
+      "engine": "mariadb",
+      "name": "mariadb_engines_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "mariadb",
+      "name": "mariadb_foreign_keys_v1"
+    },
+    {
+      "category": "topology",
+      "engine": "mariadb",
+      "name": "mariadb_galera_status_v1"
+    },
+    {
+      "category": "resources",
+      "engine": "mariadb",
+      "name": "mariadb_global_status_v1"
+    },
+    {
+      "category": "config",
+      "engine": "mariadb",
+      "name": "mariadb_global_variables_v1"
+    },
+    {
+      "category": "server",
+      "engine": "mariadb",
+      "name": "mariadb_identity_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "mariadb",
+      "name": "mariadb_index_inventory_v1"
+    },
+    {
+      "category": "resources",
+      "engine": "mariadb",
+      "name": "mariadb_innodb_deadlocks_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "mariadb",
+      "name": "mariadb_innodb_index_stats_v1"
     },
     {
       "category": "activity",
-      "name": "blocking_locks_v1"
-    },
-    {
-      "category": "server",
-      "name": "checkpointer_stats_v1"
-    },
-    {
-      "category": "server",
-      "name": "cluster_identity_v1"
+      "engine": "mariadb",
+      "name": "mariadb_innodb_lock_waits_v1"
     },
     {
       "category": "activity",
-      "name": "connection_utilization_v1"
+      "engine": "mariadb",
+      "high_sensitivity": true,
+      "name": "mariadb_innodb_locks_v1",
+      "sensitive_columns": [
+        "lock_data"
+      ]
     },
     {
-      "category": "server",
-      "name": "database_sizes_v1"
+      "category": "resources",
+      "engine": "mariadb",
+      "name": "mariadb_innodb_metrics_v1"
+    },
+    {
+      "category": "activity",
+      "engine": "mariadb",
+      "high_sensitivity": true,
+      "name": "mariadb_innodb_transactions_v1",
+      "sensitive_columns": [
+        "trx_query"
+      ]
+    },
+    {
+      "category": "activity",
+      "engine": "mariadb",
+      "name": "mariadb_metadata_locks_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "mariadb",
+      "name": "mariadb_partitions_v1"
+    },
+    {
+      "category": "activity",
+      "engine": "mariadb",
+      "high_sensitivity": true,
+      "name": "mariadb_processlist_v1",
+      "sensitive_columns": [
+        "INFO"
+      ]
+    },
+    {
+      "category": "topology",
+      "engine": "mariadb",
+      "name": "mariadb_replication_status_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "mariadb",
+      "name": "mariadb_schemata_v1"
+    },
+    {
+      "category": "workload",
+      "engine": "mariadb",
+      "high_sensitivity": true,
+      "name": "mariadb_statement_digests_v1",
+      "perf_schema_gated": true,
+      "sensitive_columns": [
+        "DIGEST_TEXT"
+      ],
+      "structural_column": "DIGEST_TEXT"
+    },
+    {
+      "category": "schema",
+      "engine": "mariadb",
+      "name": "mariadb_table_statistics_v1"
     },
     {
       "category": "security",
-      "name": "default_privileges_v1"
-    },
-    {
-      "category": "server",
-      "name": "extension_inventory_v1"
-    },
-    {
-      "category": "schema",
-      "name": "fdw_foreign_tables_v1"
-    },
-    {
-      "category": "schema",
-      "name": "fdw_servers_v1"
-    },
-    {
-      "category": "schema",
-      "name": "fdw_user_mappings_v1"
-    },
-    {
-      "category": "schema",
-      "name": "fdw_wrappers_v1"
-    },
-    {
-      "category": "activity",
-      "name": "idle_in_txn_offenders_v1"
-    },
-    {
-      "category": "indexes",
-      "name": "index_bloat_estimate_v1"
-    },
-    {
-      "category": "indexes",
-      "name": "index_health_summary_v1"
-    },
-    {
-      "category": "indexes",
-      "name": "index_health_summary_v2"
-    },
-    {
-      "category": "tables",
-      "name": "largest_relations_v1"
+      "engine": "mariadb",
+      "name": "mariadb_user_accounts_v1"
     },
     {
       "category": "security",
-      "name": "login_roles_v1"
+      "engine": "mariadb",
+      "name": "mariadb_user_privileges_v1"
+    },
+    {
+      "category": "server",
+      "engine": "mariadb",
+      "name": "server_identity_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "mysql",
+      "name": "mysql_column_histograms_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "mysql",
+      "name": "mysql_columns_v1"
     },
     {
       "category": "activity",
-      "name": "long_running_txns_v1"
+      "engine": "mysql",
+      "name": "mysql_data_lock_waits_v1"
+    },
+    {
+      "category": "activity",
+      "engine": "mysql",
+      "high_sensitivity": true,
+      "name": "mysql_data_locks_v1",
+      "sensitive_columns": [
+        "LOCK_DATA"
+      ]
+    },
+    {
+      "category": "server",
+      "engine": "mysql",
+      "name": "mysql_engines_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "mysql",
+      "name": "mysql_foreign_keys_v1"
+    },
+    {
+      "category": "resources",
+      "engine": "mysql",
+      "name": "mysql_global_status_v1"
+    },
+    {
+      "category": "config",
+      "engine": "mysql",
+      "name": "mysql_global_variables_v1"
+    },
+    {
+      "category": "topology",
+      "engine": "mysql",
+      "name": "mysql_group_replication_members_v1"
+    },
+    {
+      "category": "server",
+      "engine": "mysql",
+      "name": "mysql_identity_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "mysql",
+      "name": "mysql_index_inventory_v1"
+    },
+    {
+      "category": "resources",
+      "engine": "mysql",
+      "name": "mysql_innodb_deadlocks_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "mysql",
+      "name": "mysql_innodb_index_stats_v1"
+    },
+    {
+      "category": "resources",
+      "engine": "mysql",
+      "name": "mysql_innodb_metrics_v1"
+    },
+    {
+      "category": "activity",
+      "engine": "mysql",
+      "high_sensitivity": true,
+      "name": "mysql_innodb_transactions_v1",
+      "sensitive_columns": [
+        "trx_query"
+      ]
+    },
+    {
+      "category": "activity",
+      "engine": "mysql",
+      "name": "mysql_metadata_locks_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "mysql",
+      "name": "mysql_partitions_v1"
+    },
+    {
+      "category": "activity",
+      "engine": "mysql",
+      "high_sensitivity": true,
+      "name": "mysql_processlist_v1",
+      "sensitive_columns": [
+        "INFO"
+      ]
+    },
+    {
+      "category": "topology",
+      "engine": "mysql",
+      "name": "mysql_replica_applier_status_v1"
+    },
+    {
+      "category": "topology",
+      "engine": "mysql",
+      "name": "mysql_replica_lag_v1"
+    },
+    {
+      "category": "topology",
+      "engine": "mysql",
+      "name": "mysql_replication_status_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "mysql",
+      "name": "mysql_schemata_v1"
+    },
+    {
+      "category": "workload",
+      "engine": "mysql",
+      "high_sensitivity": true,
+      "name": "mysql_statement_digests_v1",
+      "perf_schema_gated": true,
+      "sensitive_columns": [
+        "DIGEST_TEXT"
+      ],
+      "structural_column": "DIGEST_TEXT"
+    },
+    {
+      "category": "schema",
+      "engine": "mysql",
+      "name": "mysql_table_statistics_v1"
     },
     {
       "category": "security",
-      "name": "object_privileges_v1"
-    },
-    {
-      "category": "schema",
-      "name": "pg_aggregates_v1"
-    },
-    {
-      "category": "schema",
-      "name": "pg_attribute_storage_v1"
-    },
-    {
-      "category": "schema",
-      "name": "pg_casts_v1"
-    },
-    {
-      "category": "schema",
-      "name": "pg_class_storage_v1"
-    },
-    {
-      "category": "schema",
-      "name": "pg_collations_v1"
-    },
-    {
-      "category": "schema",
-      "name": "pg_columns_v1"
-    },
-    {
-      "category": "schema",
-      "name": "pg_constraints_v1"
-    },
-    {
-      "category": "server",
-      "name": "pg_db_role_settings_v1"
-    },
-    {
-      "category": "schema",
-      "name": "pg_functions_definitions_v1"
-    },
-    {
-      "category": "schema",
-      "name": "pg_functions_v1"
-    },
-    {
-      "category": "server",
-      "name": "pg_hba_file_rules_v1"
-    },
-    {
-      "category": "schema",
-      "name": "pg_identity_columns_v1"
-    },
-    {
-      "category": "schema",
-      "name": "pg_indexes_v1"
-    },
-    {
-      "category": "activity",
-      "name": "pg_locks_summary_v1"
-    },
-    {
-      "category": "schema",
-      "name": "pg_matviews_definitions_v1"
-    },
-    {
-      "category": "schema",
-      "name": "pg_matviews_v1"
-    },
-    {
-      "category": "schema",
-      "name": "pg_operators_v1"
-    },
-    {
-      "category": "schema",
-      "name": "pg_partitions_v1"
-    },
-    {
-      "category": "schema",
-      "name": "pg_policies_v1"
-    },
-    {
-      "category": "wraparound",
-      "name": "pg_prepared_xacts_v1"
-    },
-    {
-      "category": "schema",
-      "name": "pg_proc_config_v1"
+      "engine": "mysql",
+      "name": "mysql_user_accounts_v1"
     },
     {
       "category": "security",
-      "name": "pg_role_capabilities_v1"
-    },
-    {
-      "category": "schema",
-      "name": "pg_rules_v1"
-    },
-    {
-      "category": "schema",
-      "name": "pg_schemas_v1"
-    },
-    {
-      "category": "schema",
-      "name": "pg_sequences_v1"
+      "engine": "mysql",
+      "name": "mysql_user_privileges_v1"
     },
     {
       "category": "server",
-      "name": "pg_settings_v1"
-    },
-    {
-      "category": "activity",
-      "name": "pg_stat_activity_summary_v1"
-    },
-    {
-      "category": "activity",
-      "name": "pg_stat_activity_v1"
-    },
-    {
-      "category": "database",
-      "name": "pg_stat_database_v1"
-    },
-    {
-      "category": "io",
-      "name": "pg_stat_io_v1"
-    },
-    {
-      "category": "progress",
-      "name": "pg_stat_progress_analyze_v1"
-    },
-    {
-      "category": "progress",
-      "name": "pg_stat_progress_basebackup_v1"
-    },
-    {
-      "category": "progress",
-      "name": "pg_stat_progress_cluster_v1"
-    },
-    {
-      "category": "progress",
-      "name": "pg_stat_progress_copy_v1"
-    },
-    {
-      "category": "progress",
-      "name": "pg_stat_progress_create_index_v1"
-    },
-    {
-      "category": "progress",
-      "name": "pg_stat_progress_vacuum_v1"
-    },
-    {
-      "category": "replication",
-      "name": "pg_stat_replication_slots_v1"
-    },
-    {
-      "category": "extensions",
-      "name": "pg_stat_statements_v1"
-    },
-    {
-      "category": "functions",
-      "name": "pg_stat_user_functions_v1"
-    },
-    {
-      "category": "indexes",
-      "name": "pg_stat_user_indexes_v1"
-    },
-    {
-      "category": "tables",
-      "name": "pg_stat_user_tables_v1"
-    },
-    {
-      "category": "server",
-      "name": "pg_stat_wal_v1"
-    },
-    {
-      "category": "io",
-      "name": "pg_statio_user_indexes_v1"
-    },
-    {
-      "category": "io",
-      "name": "pg_statio_user_tables_v1"
-    },
-    {
-      "category": "schema",
-      "name": "pg_statistic_ext_data_mcv_v1"
-    },
-    {
-      "category": "schema",
-      "name": "pg_statistic_ext_data_v1"
-    },
-    {
-      "category": "schema",
-      "name": "pg_statistic_ext_v1"
-    },
-    {
-      "category": "schema",
-      "name": "pg_stats_array_range_v1"
-    },
-    {
-      "category": "schema",
-      "name": "pg_stats_extended_v1"
-    },
-    {
-      "category": "schema",
-      "name": "pg_stats_v1"
-    },
-    {
-      "category": "server",
-      "name": "pg_tablespaces_v1"
-    },
-    {
-      "category": "schema",
-      "name": "pg_text_search_v1"
-    },
-    {
-      "category": "schema",
-      "name": "pg_triggers_definitions_v1"
-    },
-    {
-      "category": "schema",
-      "name": "pg_triggers_v1"
-    },
-    {
-      "category": "schema",
-      "name": "pg_types_v1"
-    },
-    {
-      "category": "schema",
-      "name": "pg_vector_columns_v1"
-    },
-    {
-      "category": "server",
-      "name": "pg_version_v1"
-    },
-    {
-      "category": "schema",
-      "name": "pg_views_definitions_v1"
-    },
-    {
-      "category": "schema",
-      "name": "pg_views_v1"
-    },
-    {
-      "category": "extensions",
-      "name": "pgss_capacity_v1"
-    },
-    {
-      "category": "extensions",
-      "name": "pgss_reset_check_v1"
-    },
-    {
-      "category": "tables",
-      "name": "planner_stats_staleness_v1"
-    },
-    {
-      "category": "replication",
-      "name": "replication_slots_risk_v1"
-    },
-    {
-      "category": "replication",
-      "name": "replication_status_v1"
-    },
-    {
-      "category": "server",
+      "engine": "mysql",
       "name": "server_identity_v1"
     },
     {
       "category": "server",
+      "engine": "postgresql",
+      "name": "bgwriter_stats_v1"
+    },
+    {
+      "category": "tables",
+      "engine": "postgresql",
+      "name": "bloat_estimate_v1"
+    },
+    {
+      "category": "activity",
+      "engine": "postgresql",
+      "high_sensitivity": true,
+      "name": "blocking_locks_v1",
+      "sensitive_columns": [
+        "blocked_query",
+        "blocking_query"
+      ]
+    },
+    {
+      "category": "server",
+      "engine": "postgresql",
+      "min_server_version": 17,
+      "name": "checkpointer_stats_v1"
+    },
+    {
+      "category": "server",
+      "engine": "postgresql",
+      "name": "cluster_identity_v1"
+    },
+    {
+      "category": "activity",
+      "engine": "postgresql",
+      "name": "connection_utilization_v1"
+    },
+    {
+      "category": "server",
+      "engine": "postgresql",
+      "name": "database_sizes_v1"
+    },
+    {
+      "category": "security",
+      "engine": "postgresql",
+      "name": "default_privileges_v1"
+    },
+    {
+      "category": "server",
+      "engine": "postgresql",
+      "name": "extension_inventory_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "postgresql",
+      "name": "fdw_foreign_tables_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "postgresql",
+      "name": "fdw_servers_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "postgresql",
+      "name": "fdw_user_mappings_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "postgresql",
+      "name": "fdw_wrappers_v1"
+    },
+    {
+      "category": "activity",
+      "engine": "postgresql",
+      "high_sensitivity": true,
+      "name": "idle_in_txn_offenders_v1",
+      "sensitive_columns": [
+        "query_snippet"
+      ]
+    },
+    {
+      "category": "indexes",
+      "engine": "postgresql",
+      "name": "index_bloat_estimate_v1"
+    },
+    {
+      "category": "indexes",
+      "engine": "postgresql",
+      "name": "index_health_summary_v1"
+    },
+    {
+      "category": "indexes",
+      "engine": "postgresql",
+      "name": "index_health_summary_v2"
+    },
+    {
+      "category": "tables",
+      "engine": "postgresql",
+      "name": "largest_relations_v1"
+    },
+    {
+      "category": "security",
+      "engine": "postgresql",
+      "name": "login_roles_v1"
+    },
+    {
+      "category": "activity",
+      "engine": "postgresql",
+      "high_sensitivity": true,
+      "name": "long_running_txns_v1",
+      "sensitive_columns": [
+        "query_snippet"
+      ]
+    },
+    {
+      "category": "security",
+      "engine": "postgresql",
+      "name": "object_privileges_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "postgresql",
+      "name": "pg_aggregates_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "postgresql",
+      "min_server_version": 14,
+      "name": "pg_attribute_storage_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "postgresql",
+      "name": "pg_casts_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "postgresql",
+      "name": "pg_class_storage_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "postgresql",
+      "name": "pg_collations_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "postgresql",
+      "name": "pg_columns_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "postgresql",
+      "name": "pg_constraints_v1"
+    },
+    {
+      "category": "server",
+      "engine": "postgresql",
+      "name": "pg_db_role_settings_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "postgresql",
+      "high_sensitivity": true,
+      "min_server_version": 11,
+      "name": "pg_functions_definitions_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "postgresql",
+      "min_server_version": 11,
+      "name": "pg_functions_v1"
+    },
+    {
+      "category": "server",
+      "engine": "postgresql",
+      "min_server_version": 10,
+      "name": "pg_hba_file_rules_v1",
+      "privileged_view_degrade": true
+    },
+    {
+      "category": "schema",
+      "engine": "postgresql",
+      "min_server_version": 10,
+      "name": "pg_identity_columns_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "postgresql",
+      "name": "pg_indexes_v1"
+    },
+    {
+      "category": "activity",
+      "engine": "postgresql",
+      "name": "pg_locks_summary_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "postgresql",
+      "high_sensitivity": true,
+      "name": "pg_matviews_definitions_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "postgresql",
+      "name": "pg_matviews_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "postgresql",
+      "name": "pg_operators_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "postgresql",
+      "name": "pg_partitions_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "postgresql",
+      "high_sensitivity": true,
+      "name": "pg_policies_v1"
+    },
+    {
+      "category": "wraparound",
+      "engine": "postgresql",
+      "min_server_version": 10,
+      "name": "pg_prepared_xacts_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "postgresql",
+      "name": "pg_proc_config_v1"
+    },
+    {
+      "category": "security",
+      "engine": "postgresql",
+      "name": "pg_role_capabilities_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "postgresql",
+      "high_sensitivity": true,
+      "name": "pg_rules_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "postgresql",
+      "name": "pg_schemas_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "postgresql",
+      "name": "pg_sequences_v1"
+    },
+    {
+      "category": "server",
+      "engine": "postgresql",
+      "name": "pg_settings_v1"
+    },
+    {
+      "category": "activity",
+      "engine": "postgresql",
+      "name": "pg_stat_activity_summary_v1"
+    },
+    {
+      "category": "activity",
+      "engine": "postgresql",
+      "name": "pg_stat_activity_v1"
+    },
+    {
+      "category": "database",
+      "engine": "postgresql",
+      "name": "pg_stat_database_v1"
+    },
+    {
+      "category": "io",
+      "engine": "postgresql",
+      "min_server_version": 16,
+      "name": "pg_stat_io_v1"
+    },
+    {
+      "category": "progress",
+      "engine": "postgresql",
+      "min_server_version": 14,
+      "name": "pg_stat_progress_analyze_v1"
+    },
+    {
+      "category": "progress",
+      "engine": "postgresql",
+      "min_server_version": 14,
+      "name": "pg_stat_progress_basebackup_v1"
+    },
+    {
+      "category": "progress",
+      "engine": "postgresql",
+      "min_server_version": 14,
+      "name": "pg_stat_progress_cluster_v1"
+    },
+    {
+      "category": "progress",
+      "engine": "postgresql",
+      "min_server_version": 14,
+      "name": "pg_stat_progress_copy_v1"
+    },
+    {
+      "category": "progress",
+      "engine": "postgresql",
+      "min_server_version": 14,
+      "name": "pg_stat_progress_create_index_v1"
+    },
+    {
+      "category": "progress",
+      "engine": "postgresql",
+      "min_server_version": 14,
+      "name": "pg_stat_progress_vacuum_v1"
+    },
+    {
+      "category": "replication",
+      "engine": "postgresql",
+      "min_server_version": 14,
+      "name": "pg_stat_replication_slots_v1"
+    },
+    {
+      "category": "extensions",
+      "engine": "postgresql",
+      "name": "pg_stat_statements_v1",
+      "requires_extension": "pg_stat_statements"
+    },
+    {
+      "category": "functions",
+      "engine": "postgresql",
+      "name": "pg_stat_user_functions_v1"
+    },
+    {
+      "category": "indexes",
+      "engine": "postgresql",
+      "name": "pg_stat_user_indexes_v1"
+    },
+    {
+      "category": "tables",
+      "engine": "postgresql",
+      "name": "pg_stat_user_tables_v1"
+    },
+    {
+      "category": "server",
+      "engine": "postgresql",
+      "min_server_version": 14,
+      "name": "pg_stat_wal_v1"
+    },
+    {
+      "category": "io",
+      "engine": "postgresql",
+      "name": "pg_statio_user_indexes_v1"
+    },
+    {
+      "category": "io",
+      "engine": "postgresql",
+      "name": "pg_statio_user_tables_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "postgresql",
+      "high_sensitivity": true,
+      "min_server_version": 14,
+      "name": "pg_statistic_ext_data_mcv_v1",
+      "owner_only_degrade": true
+    },
+    {
+      "category": "schema",
+      "engine": "postgresql",
+      "min_server_version": 14,
+      "name": "pg_statistic_ext_data_v1",
+      "owner_only_degrade": true
+    },
+    {
+      "category": "schema",
+      "engine": "postgresql",
+      "name": "pg_statistic_ext_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "postgresql",
+      "high_sensitivity": true,
+      "min_server_version": 14,
+      "name": "pg_stats_array_range_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "postgresql",
+      "high_sensitivity": true,
+      "name": "pg_stats_extended_v1"
+    },
+    {
+      "category": "schema",
+      "column_privilege_degrade_reason": "privilege_column_filtered",
+      "engine": "postgresql",
+      "name": "pg_stats_v1"
+    },
+    {
+      "category": "server",
+      "engine": "postgresql",
+      "name": "pg_tablespaces_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "postgresql",
+      "name": "pg_text_search_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "postgresql",
+      "high_sensitivity": true,
+      "name": "pg_triggers_definitions_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "postgresql",
+      "name": "pg_triggers_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "postgresql",
+      "name": "pg_types_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "postgresql",
+      "min_server_version": 14,
+      "name": "pg_vector_columns_v1",
+      "requires_extension": "vector"
+    },
+    {
+      "category": "server",
+      "engine": "postgresql",
+      "name": "pg_version_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "postgresql",
+      "high_sensitivity": true,
+      "name": "pg_views_definitions_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "postgresql",
+      "name": "pg_views_v1"
+    },
+    {
+      "category": "extensions",
+      "engine": "postgresql",
+      "min_server_version": 14,
+      "name": "pgss_capacity_v1",
+      "requires_extension": "pg_stat_statements"
+    },
+    {
+      "category": "extensions",
+      "engine": "postgresql",
+      "min_server_version": 14,
+      "name": "pgss_reset_check_v1",
+      "requires_extension": "pg_stat_statements"
+    },
+    {
+      "category": "tables",
+      "engine": "postgresql",
+      "name": "planner_stats_staleness_v1"
+    },
+    {
+      "category": "replication",
+      "engine": "postgresql",
+      "name": "replication_slots_risk_v1"
+    },
+    {
+      "category": "replication",
+      "engine": "postgresql",
+      "name": "replication_status_v1"
+    },
+    {
+      "category": "server",
+      "engine": "postgresql",
+      "name": "server_identity_v1"
+    },
+    {
+      "category": "server",
+      "engine": "postgresql",
       "name": "temp_io_pressure_v1"
     },
     {
       "category": "timescaledb",
-      "name": "timescaledb_chunk_summary_v1"
+      "engine": "postgresql",
+      "min_server_version": 14,
+      "name": "timescaledb_chunk_summary_v1",
+      "requires_extension": "timescaledb",
+      "requires_extension_min_version": "2.14"
     },
     {
       "category": "timescaledb",
-      "name": "timescaledb_chunks_v1"
+      "engine": "postgresql",
+      "min_server_version": 14,
+      "name": "timescaledb_chunks_v1",
+      "requires_extension": "timescaledb",
+      "requires_extension_min_version": "2.14"
     },
     {
       "category": "timescaledb",
-      "name": "timescaledb_compression_settings_v1"
+      "engine": "postgresql",
+      "min_server_version": 14,
+      "name": "timescaledb_compression_settings_v1",
+      "requires_extension": "timescaledb",
+      "requires_extension_min_version": "2.14"
     },
     {
       "category": "timescaledb",
-      "name": "timescaledb_compression_stats_v1"
+      "engine": "postgresql",
+      "min_server_version": 14,
+      "name": "timescaledb_compression_stats_v1",
+      "requires_extension": "timescaledb",
+      "requires_extension_min_version": "2.14"
     },
     {
       "category": "timescaledb",
-      "name": "timescaledb_continuous_aggregates_v1"
+      "engine": "postgresql",
+      "high_sensitivity": true,
+      "min_server_version": 14,
+      "name": "timescaledb_continuous_aggregates_v1",
+      "requires_extension": "timescaledb",
+      "requires_extension_min_version": "2.14",
+      "sensitive_columns": [
+        "view_definition"
+      ]
     },
     {
       "category": "timescaledb",
-      "name": "timescaledb_dimensions_v1"
+      "engine": "postgresql",
+      "min_server_version": 14,
+      "name": "timescaledb_dimensions_v1",
+      "requires_extension": "timescaledb",
+      "requires_extension_min_version": "2.14"
     },
     {
       "category": "timescaledb",
-      "name": "timescaledb_extension_v1"
+      "engine": "postgresql",
+      "min_server_version": 14,
+      "name": "timescaledb_extension_v1",
+      "requires_extension": "timescaledb"
     },
     {
       "category": "timescaledb",
-      "name": "timescaledb_hypertable_sizes_v1"
+      "engine": "postgresql",
+      "min_server_version": 14,
+      "name": "timescaledb_hypertable_sizes_v1",
+      "requires_extension": "timescaledb",
+      "requires_extension_min_version": "2.14"
     },
     {
       "category": "timescaledb",
-      "name": "timescaledb_hypertables_v1"
+      "engine": "postgresql",
+      "min_server_version": 14,
+      "name": "timescaledb_hypertables_v1",
+      "requires_extension": "timescaledb",
+      "requires_extension_min_version": "2.14"
     },
     {
       "category": "timescaledb",
-      "name": "timescaledb_job_errors_v1"
+      "engine": "postgresql",
+      "high_sensitivity": true,
+      "min_server_version": 14,
+      "name": "timescaledb_job_errors_v1",
+      "requires_extension": "timescaledb",
+      "requires_extension_min_version": "2.14",
+      "sensitive_columns": [
+        "err_message"
+      ]
     },
     {
       "category": "timescaledb",
-      "name": "timescaledb_job_stats_v1"
+      "engine": "postgresql",
+      "min_server_version": 14,
+      "name": "timescaledb_job_stats_v1",
+      "requires_extension": "timescaledb",
+      "requires_extension_min_version": "2.14"
     },
     {
       "category": "timescaledb",
-      "name": "timescaledb_jobs_v1"
+      "engine": "postgresql",
+      "min_server_version": 14,
+      "name": "timescaledb_jobs_v1",
+      "requires_extension": "timescaledb",
+      "requires_extension_min_version": "2.14"
     },
     {
       "category": "tables",
+      "engine": "postgresql",
       "name": "vacuum_health_v1"
     },
     {
       "category": "server",
+      "engine": "postgresql",
       "name": "wal_archiving_v1"
     },
     {
       "category": "wraparound",
-      "name": "wraparound_blockers_v1"
+      "engine": "postgresql",
+      "high_sensitivity": true,
+      "min_server_version": 10,
+      "name": "wraparound_blockers_v1",
+      "sensitive_columns": [
+        "query_snippet"
+      ]
     },
     {
       "category": "wraparound",
+      "engine": "postgresql",
+      "min_server_version": 10,
       "name": "wraparound_db_level_v1"
     },
     {
       "category": "wraparound",
+      "engine": "postgresql",
+      "min_server_version": 10,
       "name": "wraparound_rel_level_v1"
+    },
+    {
+      "category": "resources",
+      "engine": "singlestore",
+      "name": "singlestore_activities_v1"
+    },
+    {
+      "category": "topology",
+      "engine": "singlestore",
+      "name": "singlestore_aggregators_v1"
+    },
+    {
+      "category": "topology",
+      "elevated_privilege": "CLUSTER",
+      "engine": "singlestore",
+      "name": "singlestore_cluster_status_v1"
+    },
+    {
+      "category": "resources",
+      "engine": "singlestore",
+      "name": "singlestore_distributed_partitions_v1"
+    },
+    {
+      "category": "config",
+      "engine": "singlestore",
+      "name": "singlestore_global_variables_v1"
+    },
+    {
+      "category": "server",
+      "engine": "singlestore",
+      "name": "singlestore_identity_v1"
+    },
+    {
+      "category": "topology",
+      "engine": "singlestore",
+      "name": "singlestore_leaves_v1"
+    },
+    {
+      "category": "activity",
+      "elevated_privilege": "CLUSTER",
+      "engine": "singlestore",
+      "name": "singlestore_mv_events_v1"
+    },
+    {
+      "category": "topology",
+      "engine": "singlestore",
+      "name": "singlestore_nodes_v1"
+    },
+    {
+      "category": "workload",
+      "engine": "singlestore",
+      "high_sensitivity": true,
+      "name": "singlestore_pipelines_v1",
+      "sensitive_columns": [
+        "CONFIG_JSON"
+      ]
+    },
+    {
+      "category": "workload",
+      "engine": "singlestore",
+      "high_sensitivity": true,
+      "name": "singlestore_plancache_v1",
+      "sensitive_columns": [
+        "QUERY_TEXT"
+      ]
+    },
+    {
+      "category": "activity",
+      "engine": "singlestore",
+      "high_sensitivity": true,
+      "name": "singlestore_processlist_v1",
+      "sensitive_columns": [
+        "INFO"
+      ]
+    },
+    {
+      "category": "resources",
+      "engine": "singlestore",
+      "name": "singlestore_sysinfo_disk_v1"
+    },
+    {
+      "category": "resources",
+      "engine": "singlestore",
+      "name": "singlestore_sysinfo_memory_v1"
+    },
+    {
+      "category": "schema",
+      "engine": "singlestore",
+      "name": "singlestore_table_statistics_v1"
     }
   ],
-  "contract_version": 1
+  "contract_version": 2
 }

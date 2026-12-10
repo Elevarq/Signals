@@ -145,6 +145,17 @@ FAIL dev-broken   password_resolve   password_env "DEV_DB_PW" is not set
   emitted (INV-CONN-02). The same `auth_method` selection governs the
   doctor `role_safe` (C4) and `collector_prerequisites` (C5)
   connectivity checks.
+- **INV-CONN-06 (explicit per-engine capability — #722 / F16, POC)**:
+  The connect test and the doctor `role_safe`/`collector_prerequisites`
+  checks speak the **PostgreSQL** protocol (pgx) and run PostgreSQL
+  catalog queries. A target whose `EffectiveEngine()` is **not**
+  `postgresql` (MySQL / MariaDB / SingleStore / ClickHouse) is reported
+  as **explicitly unsupported** — connect test: a result with
+  `category = unsupported_engine` naming the engine; doctor C4/C5: a
+  `warn` skip explaining the check is PostgreSQL-only — rather than run
+  through pgx against the wrong wire protocol, which would emit a
+  misleading TLS / auth / startup failure. The wire/native engines are
+  exercised by their own live qualification, not this diagnostic.
 
 ## Failure Conditions
 

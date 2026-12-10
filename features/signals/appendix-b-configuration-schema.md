@@ -42,9 +42,16 @@ signals:
   log_level: info            # debug, info, warn, error
   log_json: false            # Output logs as JSON
   max_concurrent_targets: 4  # Max targets collected in parallel
+  max_concurrent_exports: 2  # Max concurrent full-history exports (#730); excess -> HTTP 429; 0 = unlimited
   max_query_result_bytes: 33554432  # (#808) Cap a single run's encoded query_results payload (default 32 MiB); over-cap run -> skipped/result_too_large with no payload so the snapshot stays ingestible; <=0 disables
   target_timeout: 60s        # Per-target collection time budget
-  query_timeout: 10s         # Per-query execution timeout
+  query_timeout: 10s         # Per-query execution timeout (server-side
+                              # statement_timeout, per SIGNALS-R128)
+  query_timeout_grace: 5s    # Client-side backstop margin above the
+                              # per-query budget; keeps the server
+                              # statement_timeout winning so a slow query
+                              # never closes the connection (SIGNALS-R128).
+                              # Optional; 0/unset uses the 5s default.
   high_sensitivity_collectors_enabled: true   # Default: true (collect-
                               # everything default). High-sensitivity
                               # collectors run by default; set to
@@ -88,6 +95,48 @@ signals:
                               # flat <prefix>/<file>, so a consumer can bound
                               # its LIST to recent dates. Object keys stay
                               # unique + immutable. Default false (flat).
+  export_s3_region: ""        # S3 only (#472). Region for the s3:// export
+                              # destination; empty uses the pod's ambient region.
+  export_s3_kms_key_id: ""    # S3 only (#472). KMS key for SSE-KMS; empty uses
+                              # SSE-S3 (AES256).
+  export_retention_days: 0    # (#385) Prune scheduled-export files older than N
+                              # days per target after each cycle; 0 = unbounded.
+  export_max_files: 0         # (#385) Keep at most N scheduled-export files per
+                              # target (newest); 0 = unbounded.
+  min_snapshot_interval: 60s  # (R091) Minimum interval between completed
+                              # snapshots for the same logical target; 0/negative
+                              # is rejected (FC-10).
+  collect_array_range_histograms: true  # (#128) Per-collector opt-in for
+                              # pg_stats_array_range_v1; layered ON TOP of
+                              # high_sensitivity_collectors_enabled (both must be
+                              # true). Set false to keep standard MCV/histogram
+                              # data but not the per-element array/range set.
+  collect_normalized_query_text: false  # (#647) INDEPENDENT opt-in for bounded
+                              # server-normalized DIGEST_TEXT structural query
+                              # text (MySQL-wire). NOT layered on
+                              # high_sensitivity_collectors_enabled. Secure
+                              # default false (DIGEST_TEXT stays null).
+  mode: standalone            # (R083) "standalone" (default) or "managed".
+                              # "managed" activates the control-plane token check.
+  control_plane_token_file: "" # (R083) Managed mode: path to the control-plane
+                              # token file. Mutually usable with the env form.
+  control_plane_token_env: ""  # (R083) Managed mode: name of the env var holding
+                              # the control-plane token.
+
+  # (R099) Structured per-class retention; mutually exclusive with the flat
+  # retention_days above (FC-21). When set, retention_days is ignored.
+  retention:
+    short_days: 7             # Retention for short-lived (high-churn) classes.
+    medium_days: 30           # Retention for medium-lived classes.
+    long_days: 365            # Retention for long-lived (identity/config) classes.
+
+  # (R097) Per-target circuit breaker: a target that fails repeatedly is paused
+  # and re-probed on a capped-exponential cooldown so one bad target neither
+  # stalls the cycle nor hammers a down server.
+  circuit:
+    fail_threshold: 3         # Consecutive failures before the target opens (is paused).
+    open_cooldown: 5m         # Initial cooldown before re-probing an open target.
+    max_open_cooldown: 1h     # Cap on the capped-exponential cooldown backoff; 0 = package default (1h).
 
 # PostgreSQL targets (one or more)
 targets:
@@ -97,8 +146,17 @@ targets:
     dbname: <string>         # Required. Database name.
     user: <string>           # Required. PostgreSQL username.
     enabled: <boolean>       # Optional. Default: true.
-    sslmode: <string>        # Optional. PostgreSQL sslmode value.
-    sslrootcert_file: <path> # Optional. Path to CA certificate.
+    sslmode: <string>        # Optional. PostgreSQL-style sslmode, applied to
+                             #   every engine (PostgreSQL, MySQL/MariaDB/
+                             #   SingleStore, ClickHouse). SECURITY: `require`
+                             #   ENCRYPTS but does NOT verify server identity
+                             #   (MITM-susceptible) — for production use
+                             #   `verify-full` (or `verify-ca`) with
+                             #   sslrootcert_file. `prod` rejects require/weak
+                             #   modes for all engines (see §TLS semantics in
+                             #   docs/release/auth-secret-integration-inventory.md).
+    sslrootcert_file: <path> # Optional. Path to CA certificate. Required for
+                             #   verify-ca / verify-full.
 
     # Credential provider (credential-providers.md #93). Optional.
     # Default (empty) = password. Token methods (aws_rds_iam,
@@ -130,6 +188,13 @@ targets:
                              #   long a fetched secret is reused between
                              #   reconnects. 0 / omitted → re-fetch on every
                              #   reconnect (rotation picked up immediately).
+    sslcert: <path>          # Required for auth_method: mtls. PEM client
+                             #   certificate presented to the server. Pairs with
+                             #   sslkey; use with sslmode: verify-full +
+                             #   sslrootcert_file. Ignored by other auth methods.
+    sslkey: <path>           # Required for auth_method: mtls. PEM client private
+                             #   key for sslcert. Mount read-only, 0600; never
+                             #   inline. Ignored by other auth methods.
 
     # Credential source (at most one). MUST be empty when auth_method is
     # a token method (aws_rds_iam / azure_entra / gcp_cloudsql_iam) or
@@ -138,6 +203,13 @@ targets:
     password_file: <path>    # Read password from file (newline-trimmed)
     password_env: <string>   # Read password from this env var's value
     pgpass_file: <path>      # Read password from pgpass-format file
+
+    # Per-target collector selection (optional). Chooses which collectors run
+    # for this target; the engine/version gating still applies on top.
+    collectors:
+      profile: <string>      # Named collector profile for this target; empty = default set.
+      include: [<id>, ...]   # Explicit allow-list of collector ids (overrides the profile).
+      exclude: [<id>, ...]   # Collector ids to drop from the selected set.
 
 # Local storage
 database:
@@ -175,6 +247,7 @@ fields:
 | `SIGNALS_LOG_LEVEL` | `signals.log_level` | `info` | |
 | `SIGNALS_LOG_JSON` | `signals.log_json` | `false` | |
 | `SIGNALS_MAX_CONCURRENT_TARGETS` | `signals.max_concurrent_targets` | `4` | |
+| — | `signals.max_concurrent_exports` | `2` | Max concurrent exports (#730); excess -> HTTP 429; 0 = unlimited |
 | `SIGNALS_TARGET_TIMEOUT` | `signals.target_timeout` | `60s` | |
 | `SIGNALS_QUERY_TIMEOUT` | `signals.query_timeout` | `10s` | |
 | `SIGNALS_HIGH_SENSITIVITY_COLLECTORS_ENABLED` | `signals.high_sensitivity_collectors_enabled` | `true` | Default-on (collect-everything default, R075 revised). Set to `false` to opt out — redact-path collectors run with `SensitiveColumns` nulled, skip-path collectors are skipped. |

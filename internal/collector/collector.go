@@ -72,6 +72,7 @@ type Collector struct {
 	maxConcurrentTargets int           // set-at-construction.
 	targetTimeout        time.Duration // set-at-construction.
 	queryTimeout         time.Duration // set-at-construction.
+	queryTimeoutGrace    time.Duration // set-at-construction; SIGNALS-R128.
 	// minSnapshotInterval is the per-target floor between
 	// completed snapshots (R091). Zero means "rule not configured"
 	// — should never reach the collector at runtime; the config
@@ -83,6 +84,11 @@ type Collector struct {
 	// #128: per-collector opt-in for pg_stats_array_range_v1.
 	// Layered on top of highSensitivityEnabled.
 	collectArrayRangeHistograms bool // set-at-construction.
+	// #647: dedicated, independent opt-in for bounded normalized
+	// DIGEST_TEXT structural query evidence. NOT layered on
+	// highSensitivityEnabled — it is the sole gate for that one column
+	// (structural-query-text.md SQT-R001/R002). Secure default OFF.
+	collectNormalizedQueryText bool // set-at-construction.
 	// maxQueryResultBytes bounds a single run's encoded query_results
 	// payload (#808); 0 disables the cap. set-at-construction.
 	maxQueryResultBytes int
@@ -112,6 +118,21 @@ type Collector struct {
 	// production path assigns the concrete resolver, which satisfies the
 	// interface.
 	credResolver CredentialResolver
+
+	// ssConnect opens the SingleStore engine's DB/network surface for a target
+	// (#593, ECD-R003). Defaults to openSingleStore (a real MySQL-wire
+	// connection built from the normal TargetConfig + resolved credentials); a
+	// production-boundary test injects a fake at this one boundary via
+	// WithSingleStoreConnectorForTest, leaving dispatch/session/identity/
+	// orchestration/mapping/persistence/export to run for real above it.
+	ssConnect ssConnector
+
+	// chConnect opens the ClickHouse engine's DB/network surface for a target.
+	// Defaults to openClickHouse (a real native-protocol connection); a
+	// production-boundary test injects a fake via WithClickHouseConnectorForTest,
+	// leaving dispatch/session/identity/mapping/persistence/export to run for
+	// real above it.
+	chConnect chConnector
 
 	// circuit is the per-target state machine (R097). Always
 	// non-nil after New — defaults to a manager with the
@@ -193,6 +214,7 @@ func New(store *db.DB, targets []config.TargetConfig, interval time.Duration, re
 		maxConcurrentTargets: 4,
 		targetTimeout:        60 * time.Second,
 		queryTimeout:         10 * time.Second,
+		queryTimeoutGrace:    5 * time.Second,            // SIGNALS-R128; overridable via WithQueryTimeoutGrace
 		minSnapshotInterval:  DefaultMinSnapshotInterval, // R091; overridable via WithMinSnapshotInterval
 		pools:                make(map[string]pooledConn),
 		collectNowCh:         make(chan CollectRequest, 1),
@@ -210,6 +232,17 @@ func New(store *db.DB, targets []config.TargetConfig, interval time.Duration, re
 	}
 	for _, opt := range opts {
 		opt(c)
+	}
+
+	// #593: default the SingleStore connector to the production MySQL-wire
+	// opener unless a test injected one. Set after options so the override wins.
+	if c.ssConnect == nil {
+		c.ssConnect = c.openSingleStore
+	}
+	// Default the ClickHouse connector to the production native opener unless a
+	// test injected one.
+	if c.chConnect == nil {
+		c.chConnect = c.openClickHouse
 	}
 
 	// Wire the circuit manager's onChange callback after options
@@ -289,11 +322,52 @@ func WithCredentialResolverForTest(r CredentialResolver) CollectorOption {
 	}
 }
 
+// WithSingleStoreConnectorForTest overrides the SingleStore DB/network
+// connector (#593, ECD-R003). A production-boundary test injects a fake that
+// replaces ONLY the actual MySQL-wire query execution (scalar identity probe +
+// row runner); engine dispatch, session selection, identity validation,
+// collector orchestration, result mapping, persistence, and export all run for
+// real above it. There is no such override on the production path.
+func WithSingleStoreConnectorForTest(fn ssConnector) CollectorOption {
+	return func(c *Collector) {
+		if fn != nil {
+			c.ssConnect = fn
+		}
+	}
+}
+
+// WithClickHouseConnectorForTest overrides the ClickHouse DB/network connector.
+// A production-boundary test injects a fake that replaces ONLY the native query
+// execution (scalar identity probe + row runner); dispatch, session selection,
+// identity validation, collector orchestration, mapping, persistence, and export
+// all run for real above it. No such override on the production path.
+func WithClickHouseConnectorForTest(fn chConnector) CollectorOption {
+	return func(c *Collector) {
+		if fn != nil {
+			c.chConnect = fn
+		}
+	}
+}
+
 // WithQueryTimeout sets the per-query timeout.
 func WithQueryTimeout(d time.Duration) CollectorOption {
 	return func(c *Collector) {
 		if d > 0 {
 			c.queryTimeout = d
+		}
+	}
+}
+
+// WithQueryTimeoutGrace sets the client-side grace margin added to the
+// per-query budget (SIGNALS-R128 / #671). The server-side statement_timeout
+// is set to the per-query budget; the client query context is that budget
+// plus this grace, so the server's clean, savepoint-recoverable cancellation
+// always wins the race and a slow query never closes the connection out from
+// under the per-query savepoint recovery.
+func WithQueryTimeoutGrace(d time.Duration) CollectorOption {
+	return func(c *Collector) {
+		if d > 0 {
+			c.queryTimeoutGrace = d
 		}
 	}
 }
@@ -344,6 +418,17 @@ func WithHighSensitivityCollectors(enabled bool) CollectorOption {
 func WithCollectArrayRangeHistograms(enabled bool) CollectorOption {
 	return func(c *Collector) {
 		c.collectArrayRangeHistograms = enabled
+	}
+}
+
+// WithStructuralQueryText enables the bounded normalized DIGEST_TEXT
+// structural-query capability (#647). INDEPENDENT of
+// WithHighSensitivityCollectors — enabling one never implicitly enables
+// the other; this is the sole gate that lets the normalized DIGEST_TEXT
+// survive redaction. Off by default (secure default, SQT-R001/INV-SQT-02).
+func WithStructuralQueryText(enabled bool) CollectorOption {
+	return func(c *Collector) {
+		c.collectNormalizedQueryText = enabled
 	}
 }
 
@@ -564,6 +649,10 @@ type pooledConn struct {
 // non-connection field, forcing a test-time decision rather than a
 // silent omission from the reload comparison.
 type connIdentity struct {
+	// Backend selection: the engine determines which driver/backend dials
+	// the target (PostgreSQL via pgx vs the MySQL-wire engines), so a change
+	// to it must recreate the pool (engine-identity.md, EID-R001).
+	Engine string
 	// Dialing
 	Host    string
 	Port    int
@@ -592,6 +681,7 @@ type connIdentity struct {
 // connectionIdentity derives the connIdentity of a target.
 func connectionIdentity(t config.TargetConfig) connIdentity {
 	return connIdentity{
+		Engine:                       t.EffectiveEngine(),
 		Host:                         t.Host,
 		Port:                         t.Port,
 		DBName:                       t.DBName,
@@ -1058,12 +1148,16 @@ func (c *Collector) warnOnce(target, query, kind string) bool {
 	return true
 }
 
-// cycleStatus classifies a completed collection cycle (R108). A non-nil
-// err is "failed"; otherwise any failed collector or any
-// budget-exhausted skip makes the cycle "partial"; else "success".
-func cycleStatus(err error, failed, budgetExhausted int) string {
+// cycleStatus classifies a completed collection cycle (R108, MKR-R005). A
+// non-nil err is "failed". A cycle that ATTEMPTED at least one collector but
+// recorded ZERO successes is "failed" (MKR-R005: it produced no data). Any
+// other cycle with a failed collector or a budget-exhausted skip is "partial".
+// A cycle with no attempts (nothing due) or an all-success cycle is "success".
+func cycleStatus(err error, success, failed, budgetExhausted int) string {
 	switch {
 	case err != nil:
+		return "failed"
+	case success == 0 && (failed > 0 || budgetExhausted > 0):
 		return "failed"
 	case failed > 0 || budgetExhausted > 0:
 		return "partial"
@@ -1182,10 +1276,14 @@ func (c *Collector) collectTarget(ctx context.Context, tgt config.TargetConfig, 
 		}
 		// R108: a budget-exhausted skip makes the cycle partial, same as
 		// a failed collector — the cycle did not complete its full due set.
+		// MKR-R005: a cycle that attempted collectors but recorded zero
+		// successes is failed (it produced no data), so pass the success
+		// count too.
 		// #705: connection_lost skips make the cycle partial exactly like
-		// budget_exhausted — the remaining collectors did not run, so the
-		// cycle is not a clean success.
-		status := cycleStatus(err, failed, skippedByReason[reasonBudgetExhausted]+skippedByReason[reasonConnectionLost])
+		// budget_exhausted — remaining collectors did not run, so the cycle is
+		// not a clean success even if the query that lost the conn itself
+		// counted elsewhere.
+		status := cycleStatus(err, success, failed, skippedByReason[reasonBudgetExhausted]+skippedByReason[reasonConnectionLost])
 		duration := time.Since(cycleStart)
 		completedAttrs := []any{
 			"target", tgt.Name,
@@ -1228,6 +1326,13 @@ func (c *Collector) collectTarget(ctx context.Context, tgt config.TargetConfig, 
 		outcomeMessage := ""
 		if status == "failed" {
 			outcomeCategory = classifyCollectionFailure(err)
+			// MKR-R005: a zero-success cycle can be failed with err == nil
+			// (collectors are individually captured, so no cycle-level error).
+			// classifyCollectionFailure(nil) is empty — give it a bounded
+			// category so the persisted outcome and metric are not blank.
+			if outcomeCategory == "" {
+				outcomeCategory = "no_successful_collectors"
+			}
 			outcomeReason = string(classifyFailureReason(err))
 			outcomeMessage = redactFailureMessage(err)
 		}
@@ -1239,7 +1344,7 @@ func (c *Collector) collectTarget(ctx context.Context, tgt config.TargetConfig, 
 		c.metrics.ObserveCollection(tgt.Name, status, duration.Seconds())
 		c.metrics.AddCollectorOutcomes(tgt.Name, success, failedByReason, skippedByReason)
 		if status == "failed" {
-			c.metrics.ObserveCollectionFailure(tgt.Name, classifyCollectionFailure(err))
+			c.metrics.ObserveCollectionFailure(tgt.Name, outcomeCategory)
 		} else {
 			c.metrics.SetLastSuccessfulCollection(tgt.Name, float64(time.Now().Unix()))
 		}
@@ -1255,6 +1360,32 @@ func (c *Collector) collectTarget(ctx context.Context, tgt config.TargetConfig, 
 			c.circuit.RecordSuccess(tgt.Name)
 		}
 	}()
+
+	// Engine dispatch (ECD-R002) is BACKEND-DRIVEN, not per-engine: every
+	// MySQL-wire engine (SingleStore, MySQL, …) is served by the one shared
+	// wire session (which picks its catalog via CatalogFor, ECD-R008), never
+	// pgx (INV-ECD-01), behind the SAME common lifecycle — the deferred
+	// outcome/metrics/circuit handling above runs via the snapID+runs+err here.
+	// Adding a wire engine adds no branch below.
+	switch SelectBackend(tgt) {
+	case BackendMySQLWire:
+		snapID, runs, err = c.collectMySQLWire(ctx, tgt)
+		return err
+	case BackendClickHouse:
+		snapID, runs, err = c.collectClickHouse(ctx, tgt)
+		return err
+	case BackendPostgreSQL:
+		if tgt.EffectiveEngine() != config.EnginePostgreSQL {
+			// A recognized non-PostgreSQL engine with no wire backend in this
+			// build (e.g. mariadb). Config validation rejects these at load
+			// (EID-R002); this is defense-in-depth so such a target can never
+			// be routed to pgx (INV-ECD-01 / ECD-R006). Skip, do not fail.
+			slog.Info("skipping target: engine has no collection backend in this build",
+				"target", tgt.Name, "engine", tgt.EffectiveEngine())
+			return nil
+		}
+		// PostgreSQL: fall through to the pgx path below.
+	}
 
 	pool, err := c.getPool(ctx, tgt)
 	if err != nil {
@@ -1448,7 +1579,9 @@ func (c *Collector) collectTarget(ctx context.Context, tgt config.TargetConfig, 
 			break
 		}
 
-		// Per-query timeout: min(queryTimeout, q.Timeout, remaining target budget).
+		// Per-query budget: min(queryTimeout, q.Timeout, remaining target
+		// budget). This is the SERVER-side bound (statement_timeout, set
+		// below) — authoritative and savepoint-recoverable.
 		qTimeout := c.queryTimeout
 		if q.Timeout > 0 && q.Timeout < qTimeout {
 			qTimeout = q.Timeout
@@ -1460,8 +1593,37 @@ func (c *Collector) collectTarget(ctx context.Context, tgt config.TargetConfig, 
 			}
 		}
 
-		qCtx, qCancel := context.WithTimeout(ctx, qTimeout)
+		// SIGNALS-R128 (#671): the CLIENT query context is a BACKSTOP only —
+		// the per-query budget PLUS a grace margin, strictly greater than the
+		// server-side statement_timeout set below. A client-side context
+		// deadline that fires during an in-flight query cancels it client-side
+		// and CLOSES the connection; the per-query ROLLBACK TO SAVEPOINT then
+		// fails on a dead connection and the WHOLE target snapshot is
+		// discarded. Giving the server bound (qTimeout) priority over the
+		// client bound (qTimeout+grace) means a slow query is cancelled
+		// server-side (clean SQLSTATE 57014) on a LIVE connection, the
+		// savepoint recovers the transaction, and the rest of the target still
+		// collects. The client ctx fires only for a genuinely wedged
+		// connection/network.
+		qCtx, qCancel := context.WithTimeout(ctx, qTimeout+c.queryTimeoutGrace)
 		start := time.Now()
+
+		// Set the SERVER statement_timeout to THIS query's budget. Before #671
+		// statement_timeout was set once per transaction to queryTimeout and
+		// ignored each collector's own (smaller) Timeout, so the client bound
+		// was strictly shorter than the server bound and always cancelled
+		// in-flight — closing the connection. Set it per query, BEFORE the
+		// savepoint so a ROLLBACK TO SAVEPOINT cannot revert it; the next
+		// iteration re-applies it. Floor at 1ms: statement_timeout=0 means NO
+		// timeout in PostgreSQL, which would disable the bound entirely.
+		stMS := qTimeout.Milliseconds()
+		if stMS < 1 {
+			stMS = 1
+		}
+		if _, stErr := tx.Exec(ctx, fmt.Sprintf("SET LOCAL statement_timeout = %d", stMS)); stErr != nil {
+			qCancel()
+			return fmt.Errorf("set per-query statement_timeout for %s: %w (timeout safety cannot be enforced; aborting cycle)", tgt.Name, stErr)
+		}
 
 		// Use a savepoint so a single query failure does not abort
 		// the entire READ ONLY transaction (PostgreSQL marks the
@@ -1794,12 +1956,20 @@ func (c *Collector) collectTarget(ctx context.Context, tgt config.TargetConfig, 
 		TargetID:    targetID,
 		CollectedAt: collectedAt,
 		PGVersion:   data.Version,
-		Payload:     json.RawMessage(payload),
-		SizeBytes:   len(payload),
+		// EID-R003: stamp the target's effective engine on the snapshot.
+		// This is the PostgreSQL path, so it resolves to "postgresql".
+		Engine:    tgt.EffectiveEngine(),
+		Payload:   json.RawMessage(payload),
+		SizeBytes: len(payload),
+		// #915 / MKR-R010: capture the collection-time observed extension
+		// inventory (name → version) from the discovery probe, so the signed
+		// export can attest the server's extensions (e.g. timescaledb) from the
+		// snapshot itself. PostgreSQL path only; the MySQL-wire and ClickHouse
+		// paths have no extension concept and leave this nil (→ empty object).
+		Extensions: disc.ExtensionVersions,
 		// #716 / R094.1: capture the source identity at collection time so this
 		// snapshot keeps its collection-time identity even if the target name is
-		// later retargeted to a different database. Taken from the target config,
-		// not a mutable targets-row lookup. No auth material.
+		// later retargeted. From the target config, not a mutable targets lookup.
 		SourceHost: tgt.Host,
 		SourcePort: tgt.Port,
 		SourceDB:   tgt.DBName,

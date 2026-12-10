@@ -9,3 +9,11 @@ deploy/helm/ @fheikens
 
 # Specifications (STDD knowledge layer)
 features/ @fheikens
+
+# Release acceptance contract + gates — independently protected from the
+# candidate codebase (docs/release/acceptance-contract.md anti-self-weakening):
+# a change here must be approved separately from the PR that changes behaviour,
+# so a candidate cannot relax the gate that would catch it.
+docs/release/acceptance-contract.md @fheikens
+scripts/release-gates/ @fheikens
+.github/workflows/beta4-acceptance.yml @fheikens

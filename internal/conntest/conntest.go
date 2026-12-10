@@ -52,6 +52,12 @@ const (
 	CategoryRole            Category = "role"
 	CategoryPasswordResolve Category = "password_resolve"
 	CategoryConfig          Category = "config"
+	// CategoryUnsupportedEngine (#722 / F16, POC): the config-based connect
+	// test is PostgreSQL-protocol; a non-PostgreSQL engine target is reported
+	// explicitly unsupported rather than diagnosed with a misleading PG/auth
+	// failure. The wire/native engines are exercised by their own live
+	// qualification, not this diagnostic.
+	CategoryUnsupportedEngine Category = "unsupported_engine"
 )
 
 // Result is one connection attempt's outcome.
@@ -431,6 +437,17 @@ func Run(ctx context.Context, configPath, targetName string, adhoc map[string]st
 // credential through the shared resolver; password-by-reference stays on the
 // static DSN path, whose resolution errors are non-secret and actionable.
 func testConfigTarget(ctx context.Context, tgt config.TargetConfig, res collector.CredentialResolver, opts Options) Result {
+	// #722 / F16 (POC): the connect test speaks the PostgreSQL protocol. A
+	// non-PostgreSQL engine target (MySQL/MariaDB/SingleStore/ClickHouse) is
+	// reported as EXPLICITLY unsupported — not run through pgx, which would
+	// produce a misleading TLS/auth/startup failure for the wrong protocol.
+	if engine := tgt.EffectiveEngine(); engine != config.EnginePostgreSQL {
+		return Result{
+			Target: tgt.Name, Host: tgt.Host, Port: tgt.Port, DBName: tgt.DBName, Username: tgt.User,
+			Category: CategoryUnsupportedEngine,
+			Detail:   fmt.Sprintf("connect test is not supported for engine %q (PostgreSQL only); the %s backend is exercised by its own live qualification", engine, engine),
+		}
+	}
 	if tgt.RequiresCredentialResolver() {
 		return TestConnectionWithResolver(ctx, tgt, res, opts)
 	}

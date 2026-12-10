@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+#
+# G5 shared-storage provisioning + ACTUAL Signals export operations (#2/#3/#4).
+#
+# For each backend (local bind, NFS, SMB/CIFS) this stands up a REAL server,
+# mounts it, then runs the CANDIDATE Signals image (as the runtime uid, against a
+# live PostgreSQL target) to perform an ACTUAL scheduled export onto the backend
+# — not a generic `printf`. It asserts: Signals wrote a snapshot ZIP as the
+# runtime uid under a hostile umask, the ZIP is mode 0644, and a DIFFERENT-uid
+# consumer reads it (shared group + POSIX ACL). G5_NFS_SMB_WIRED is set by the
+# caller ONLY after the NFS and SMB real-export assertions pass here.
+#
+# #4: if kernel nfsd is unavailable on the hosted runner, falls back to userspace
+# nfs-ganesha. NFS is never silently skipped — if neither works it fails loud.
+#
+# Env: CANDIDATE_IMAGE_DIGEST (required), SIGNALS_UID (10001), CONSUMER_UID (1001).
+# Exit 0 = bind + NFS + SMB all exercised a real Signals export with passing
+#          assertions; non-zero otherwise.
+
+set -euo pipefail
+
+: "${CANDIDATE_IMAGE_DIGEST:?G5 requires CANDIDATE_IMAGE_DIGEST}"
+bash "$(dirname "$0")/../validate-digest.sh" "${CANDIDATE_IMAGE_DIGEST}" image
+SIGNALS_UID="${SIGNALS_UID:-10001}"
+CONSUMER_UID="${CONSUMER_UID:-1001}"
+SHARED_GID="${SHARED_GID:-20001}"
+TOKEN="g5-local-only-token-abcdefghijklmnopqrstuv"
+net="g5net"
+
+sudo apt-get update -qq
+sudo apt-get install -y -qq nfs-common cifs-utils acl samba >/dev/null
+
+docker network create "${net}" >/dev/null 2>&1 || true
+docker run -d --name g5-pg --network "${net}" -e POSTGRES_PASSWORD=pw postgres:17 >/dev/null
+for _ in $(seq 1 30); do docker exec g5-pg pg_isready -U postgres >/dev/null 2>&1 && break; sleep 2; done
+
+sudo groupadd -g "${SHARED_GID}" signalsshare 2>/dev/null || true
+
+cleanup() {
+  docker rm -f g5-pg >/dev/null 2>&1 || true
+  docker rm -f g5-ganesha >/dev/null 2>&1 || true
+  sudo umount /mnt/g5-nfs /mnt/g5-smb 2>/dev/null || true
+  sudo exportfs -ua 2>/dev/null || true
+  docker network rm "${net}" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+# signals_export_onto: run the candidate Signals as the runtime uid, exporting a
+# REAL snapshot onto $1 (a mounted backend dir), then assert a Signals-written
+# ZIP appears (0644) and the consumer uid can read it. $2 = backend name,
+# $3 = umask to impose.
+signals_export_onto() {
+  local dir="$1" name="$2" umsk="$3" cname="g5sig-${2}"
+  sudo chown "${SIGNALS_UID}:${SHARED_GID}" "${dir}"
+  sudo chmod 0750 "${dir}"                     # pre-existing, NOT world-writable, not 777
+  docker rm -f "${cname}" >/dev/null 2>&1 || true
+  echo "G5[${name}]: candidate Signals exports a REAL snapshot onto ${name} (uid ${SIGNALS_UID}, umask ${umsk})"
+  docker run -d --name "${cname}" --network "${net}" --user "${SIGNALS_UID}:${SHARED_GID}" \
+    -e SIGNALS_API_TOKEN="${TOKEN}" -e SIGNALS_LISTEN_ADDR="0.0.0.0:8081" \
+    -e SIGNALS_ENV=dev -e SIGNALS_ALLOW_INSECURE_PG_TLS=true \
+    -e SIGNALS_EXPORT_DEST="/inbox" -e SIGNALS_EXPORT_ON_COLLECT=true \
+    -e UMASK="${umsk}" \
+    -v "${dir}:/inbox" "${CANDIDATE_IMAGE_DIGEST}" >/dev/null 2>&1 || true
+  sleep 4
+  # Register the PG target + trigger a collect so Signals produces a real export.
+  docker exec "${cname}" signalsctl --api-token "${TOKEN}" add-target \
+    "postgres://postgres:pw@g5-pg:5432/postgres?sslmode=disable" >/dev/null 2>&1 || true
+  docker exec "${cname}" signalsctl --api-token "${TOKEN}" collect >/dev/null 2>&1 || true
+  # Wait for a Signals-written ZIP (the #882 preflight + scheduled export path).
+  local wrote=0
+  for _ in $(seq 1 20); do
+    wrote="$(sudo ls -1 "${dir}"/*.zip 2>/dev/null | grep -c . || echo 0)"
+    [ "${wrote}" -gt 0 ] && break; sleep 2
+  done
+  if [ "${wrote}" -eq 0 ]; then
+    echo "G5[${name}]: FAIL — Signals produced no export onto the ${name} backend" >&2
+    docker logs "${cname}" 2>&1 | grep -iE 'export|writ|permission|uid|nfs|smb' | tail -5 >&2 || true
+    docker rm -f "${cname}" >/dev/null 2>&1 || true
+    return 1
+  fi
+  local zip; zip="$(sudo ls -1 "${dir}"/*.zip | head -1)"
+  local mode; mode="$(sudo stat -c '%a' "${zip}")"
+  [ "${mode}" = "644" ] || { echo "G5[${name}]: FAIL — Signals export mode ${mode}, want 644" >&2; return 1; }
+  sudo setfacl -m "u:${CONSUMER_UID}:r-x" "${dir}"
+  sudo setfacl -m "u:${CONSUMER_UID}:r--" "${zip}"
+  sudo -u "#${CONSUMER_UID}" test -r "${zip}" \
+    || { echo "G5[${name}]: FAIL — consumer uid ${CONSUMER_UID} cannot read the Signals export" >&2; return 1; }
+  docker rm -f "${cname}" >/dev/null 2>&1 || true
+  echo "G5[${name}]: PASS — real Signals export written + consumer-read (uid ${SIGNALS_UID} umask ${umsk})"
+}
+
+echo "=== G5.bind (umask 022 and 077) ==="
+b="$(mktemp -d)"; signals_export_onto "${b}" bind 022
+b2="$(mktemp -d)"; signals_export_onto "${b2}" bind 077
+
+echo "=== G5.nfs (kernel nfsd, else userspace nfs-ganesha; #4) ==="
+sudo apt-get install -y -qq nfs-kernel-server >/dev/null || true
+nfs_root="$(mktemp -d)"; sudo chown "${SIGNALS_UID}:${SHARED_GID}" "${nfs_root}"; mkdir -p /mnt/g5-nfs
+nfs_ok=0
+if sudo modprobe nfsd 2>/dev/null && sudo systemctl start nfs-kernel-server 2>/dev/null; then
+  echo "${nfs_root} localhost(rw,sync,no_subtree_check,all_squash,anonuid=${SIGNALS_UID},anongid=${SHARED_GID})" | sudo tee /etc/exports.d/g5.exports >/dev/null
+  sudo exportfs -ra && sudo mount -t nfs -o vers=4 localhost:"${nfs_root}" /mnt/g5-nfs && nfs_ok=1
+fi
+if [ "${nfs_ok}" = 0 ]; then
+  echo "G5: kernel nfsd unavailable on this runner — falling back to userspace nfs-ganesha (#4)"
+  # nfs-ganesha is a USERSPACE NFS server (no kernel nfsd module), installed from
+  # the distro package — so it works where kernel nfsd cannot load. VFS FSAL
+  # exports the local dir; the client mounts localhost:2049.
+  if sudo apt-get install -y -qq nfs-ganesha nfs-ganesha-vfs >/dev/null 2>&1; then
+    sudo mkdir -p /etc/ganesha
+    sudo tee /etc/ganesha/ganesha.conf >/dev/null <<GANESHA
+NFS_CORE_PARAM { Protocols = 4; }
+EXPORT {
+  Export_Id = 1;
+  Path = ${nfs_root};
+  Pseudo = /export;
+  Access_Type = RW;
+  Squash = All_Squash;
+  Anonymous_Uid = ${SIGNALS_UID};
+  Anonymous_Gid = ${SHARED_GID};
+  FSAL { Name = VFS; }
+}
+GANESHA
+    sudo ganesha.nfsd -f /etc/ganesha/ganesha.conf -L /tmp/ganesha.log 2>/dev/null || true
+    sleep 5
+    sudo mount -t nfs -o vers=4,port=2049 127.0.0.1:/export /mnt/g5-nfs && nfs_ok=1 || true
+  fi
+fi
+[ "${nfs_ok}" = 1 ] || { echo "G5: FAIL — neither kernel NFS nor nfs-ganesha could serve NFS on this runner; a self-hosted runner / external NFS is required. NFS is NOT skipped." >&2; exit 3; }
+signals_export_onto /mnt/g5-nfs nfs 077
+
+echo "=== G5.smb (Samba) ==="
+smb_root="$(mktemp -d)"; sudo chown "${SIGNALS_UID}:${SHARED_GID}" "${smb_root}"; mkdir -p /mnt/g5-smb
+(echo "smbpass"; echo "smbpass") | sudo smbpasswd -s -a root >/dev/null 2>&1 || true
+sudo tee -a /etc/samba/smb.conf >/dev/null <<SMB
+[g5share]
+   path = ${smb_root}
+   writable = yes
+   guest ok = no
+SMB
+sudo systemctl restart smbd
+sudo mount -t cifs //localhost/g5share /mnt/g5-smb \
+  -o "username=root,password=smbpass,uid=${SIGNALS_UID},gid=${SHARED_GID},file_mode=0644,dir_mode=0755"
+signals_export_onto /mnt/g5-smb smb 077
+
+echo "G5: PASS — real Signals exports on bind + NFS + SMB, umask 022/077, different-uid consumer read via group+ACL, no 0777/root/privileged-container-for-signals"

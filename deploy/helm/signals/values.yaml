@@ -2,7 +2,7 @@
 
 image:
   repository: ghcr.io/elevarq/signals
-  tag: "1.9.0"
+  tag: "2.0.0-beta.4"
   pullPolicy: IfNotPresent
 
 # PostgreSQL target configuration. Rendered into the mounted
@@ -87,6 +87,10 @@ targets: []
 collector:
   pollInterval: 5m
   retentionDays: 30
+  # Max concurrent full-history exports (#730). Excess requests get HTTP 429
+  # instead of piling up history + buffered ZIPs past the pod memory limit.
+  # Default 2; 0 = unlimited (opt-out — size the memory limit accordingly).
+  maxConcurrentExports: 2
   # Audit-event (`events` table) retention, DISTINCT from the diagnostic
   # retentionDays above (#726). Collection events are pruned older than this
   # many days so the audit log cannot grow unbounded over the daemon's

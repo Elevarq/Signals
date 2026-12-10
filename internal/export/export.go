@@ -3,6 +3,7 @@ package export
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -11,13 +12,14 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"regexp"
 	"sort"
 	"strconv"
 	"time"
 
 	"github.com/elevarq/signals/internal/collector"
+	"github.com/elevarq/signals/internal/config"
 	"github.com/elevarq/signals/internal/db"
-	"github.com/elevarq/signals/internal/pgqueries"
 	"github.com/elevarq/signals/internal/safety"
 	"github.com/elevarq/signals/snapshot"
 )
@@ -33,6 +35,38 @@ var ErrSnapshotNotFound = errors.New("snapshot not found")
 // selectors that name disjoint scopes — currently `All` and
 // `SnapshotID` together. Translated to HTTP 400 by the API layer.
 var ErrConflictingSelectors = errors.New("conflicting export selectors: --all and --snapshot-id are mutually exclusive")
+
+// ErrHeterogeneousScope is returned when an unscoped export's resolved scope
+// spans more than one database engine (#622, MERC-R009/INV-MERC-04). A report
+// must truthfully represent ONE engine, so a mixed scope is rejected rather
+// than emitted under a single (false) engine identity. The caller must scope
+// the export to one target (`--target-id`) or one snapshot (`--snapshot-id`).
+// Translated to HTTP 400 by the API layer.
+var ErrHeterogeneousScope = errors.New("heterogeneous export scope: snapshots span multiple engines; scope the export to one target (--target-id) or one snapshot (--snapshot-id)")
+
+// metadataContractVersion identifies the engine-identity metadata contract in
+// metadata.json (#915, MKR-R011). Version 1 is the version at which
+// server_version + extensions were added. A historical export that predates them
+// reads as contract version 0 (fields absent).
+const metadataContractVersion = 1
+
+// pgVersionBanner extracts the numeric server version from a PostgreSQL
+// version() banner, e.g. "PostgreSQL 16.4 on x86_64-pc-linux-gnu, …" → "16.4".
+var pgVersionBanner = regexp.MustCompile(`PostgreSQL\s+(\d+(?:\.\d+)?)`)
+
+// normalizeServerVersion returns the observed server version in the engine's
+// conventional numeric form (MKR-R009). PostgreSQL's pg_version carrier is the
+// full version() banner, so the numeric "major.minor" is extracted from it; all
+// other engines already record a numeric-prefixed version string, which is
+// returned unchanged. An unparseable/empty input yields the raw value (or "").
+func normalizeServerVersion(engine, raw string) string {
+	if engine == "postgresql" {
+		if m := pgVersionBanner.FindStringSubmatch(raw); m != nil {
+			return m[1]
+		}
+	}
+	return raw
+}
 
 // Collection-status markers embedded in metadata.json (SIGNALS-R125 /
 // INV-SIGNALS-25). They let a consumer machine-detect emptiness or
@@ -165,6 +199,7 @@ type Builder struct {
 	unsafeReasonsFunc                func() []string
 	collectorStatus                  *collector.CollectorStatusFile
 	highSensitivityCollectorsEnabled bool
+	collectNormalizedQueryText       bool // #647 structural-query opt-in state
 	perCollectorFiles                bool
 	// sg resolves the Ed25519 export-signing key once, lazily (#864,
 	// SAR-R005). Set by SetSigningKeyDir; nil until then. The daemon wires
@@ -244,6 +279,14 @@ func (b *Builder) SetHighSensitivityCollectorsEnabled(enabled bool) {
 	b.highSensitivityCollectorsEnabled = enabled
 }
 
+// SetStructuralQueryTextEnabled records the #647 structural-query opt-in
+// state in export metadata so a consumer can distinguish a redacted
+// (disabled) snapshot from an enabled one, and does not collapse the
+// capability states into a plain empty success (SQT-R006 / INV-SQT-05).
+func (b *Builder) SetStructuralQueryTextEnabled(enabled bool) {
+	b.collectNormalizedQueryText = enabled
+}
+
 // SetExportPerCollectorFiles enables R080's per-collector view. When on,
 // the export ZIP gains a `per-collector/<query_id>.json` directory with
 // the latest run for each collector regrouped from the canonical
@@ -287,9 +330,21 @@ const ManifestSigName = "manifest.json.sig"
 
 // ManifestVersion is the schema version of manifest.json. v2 (#864) adds
 // the signing fields — an embedded Ed25519 public_key and a companion
-// manifest.json.sig — on top of the v1 per-file sha256 digest list, which
-// is unchanged so a digests-only consumer still reads it.
-const ManifestVersion = 2
+// manifest.json.sig.
+//
+// Version history (manifest_version is independent of the snapshot format):
+//   - v1: per-file sha256 digest list (`files` as an ARRAY of {name,sha256}),
+//     no signature.
+//   - v2: v1 + Ed25519 signature (public_key, signature_alg, manifest.json.sig).
+//     Shipped in v2.0.0-beta.2 / beta.3 (now withdrawn as defective). `files`
+//     was still an ARRAY — non-conformant with SAR-R003.
+//   - v3: #864 conformance — `files` is a MAP of entry name to hex sha256
+//     (SAR-R003), plus the required signals_version and generated_at fields.
+//     An explicit version bump (not a silent redefinition of v2) because beta.2/
+//     beta.3 released v2 with the array shape. The Analyzer ingest contract does
+//     NOT consume manifest.json (it keys off metadata.json + the NDJSON control
+//     set), so this shape change is not part of the cross-product ingest surface.
+const ManifestVersion = 3
 
 // hashingZip wraps a *zip.Writer and tees every entry's bytes through a
 // SHA-256 hasher, so a manifest.json listing each file's digest can be
@@ -324,13 +379,14 @@ func (h *hashingZip) Create(name string) (io.Writer, error) {
 // (never through the hasher — a manifest cannot digest itself or its
 // signature) and must be the last two entries created.
 func (h *hashingZip) writeManifest(sg *signer) error {
-	type entry struct {
-		Name   string `json:"name"`
-		SHA256 string `json:"sha256"`
-	}
-	files := make([]entry, 0, len(h.order))
+	// #864: SAR-R003 defines manifest.files as a MAP of entry name to its
+	// lowercase-hex SHA-256 digest, not an array of {name,sha256} objects. Emit
+	// the map so the artifact conforms to the active specification. encoding/json
+	// sorts map keys, so the serialized (and therefore signed) bytes stay
+	// deterministic.
+	files := make(map[string]string, len(h.order))
 	for _, name := range h.order {
-		files = append(files, entry{Name: name, SHA256: hex.EncodeToString(h.hashes[name].Sum(nil))})
+		files[name] = hex.EncodeToString(h.hashes[name].Sum(nil))
 	}
 
 	// Serialize to a buffer first so the bytes signed are EXACTLY the
@@ -340,6 +396,8 @@ func (h *hashingZip) writeManifest(sg *signer) error {
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(map[string]any{
 		"manifest_version": ManifestVersion,
+		"signals_version":  safety.Version,
+		"generated_at":     time.Now().UTC().Format(time.RFC3339),
 		"algorithm":        "sha256",
 		"public_key":       sg.publicHex(),
 		"signature_alg":    "ed25519",
@@ -365,7 +423,21 @@ func (h *hashingZip) writeManifest(sg *signer) error {
 	return err
 }
 
+// WriteTo writes the export ZIP with a background context (no cancellation).
+// Retained for callers (tests, signalsctl) that do not thread a request
+// context; the HTTP path uses WriteToCtx so a cancelled/timed-out request
+// aborts the export and frees resources (#730 / A6).
 func (b *Builder) WriteTo(w io.Writer, opts Options) error {
+	return b.WriteToCtx(context.Background(), w, opts)
+}
+
+// WriteToCtx is WriteTo with request-context cancellation (#730 / A6). The
+// context is checked at each materialization phase boundary (and inside the
+// large per-snapshot / per-run writers), so a cancelled or timed-out export
+// stops promptly instead of materializing the full history into memory. On
+// cancellation it returns ctx.Err() and the deferred Close discards the
+// partial archive.
+func (b *Builder) WriteToCtx(ctx context.Context, w io.Writer, opts Options) error {
 	// R110: hold the export read lock for the whole sequence of store
 	// reads below. Retention DELETEs (`DeleteSnapshotsOlderThan`,
 	// `DeleteQueryRunsOlderThanByClass`) take the exclusive lock, so a
@@ -377,6 +449,10 @@ func (b *Builder) WriteTo(w io.Writer, opts Options) error {
 	// internally consistent.
 	release := b.store.LockExports()
 	defer release()
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	// Resolve the snapshot scope once, up front, into a per-call value.
 	// Every writer below reads from this local scope so the six files
@@ -425,18 +501,27 @@ func (b *Builder) WriteTo(w io.Writer, opts Options) error {
 		return fmt.Errorf("write collector_status.json: %w", err)
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := b.writeSnapshots(hz, opts, scope); err != nil {
 		return fmt.Errorf("write snapshots.ndjson: %w", err)
 	}
 
-	if err := b.writeQueryCatalog(hz); err != nil {
+	if err := b.writeQueryCatalog(hz, scope); err != nil {
 		return fmt.Errorf("write query_catalog.json: %w", err)
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := b.writeQueryRuns(hz, scope); err != nil {
 		return fmt.Errorf("write query_runs.ndjson: %w", err)
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := b.writeQueryResults(hz, scope); err != nil {
 		return fmt.Errorf("write query_results.ndjson: %w", err)
 	}
@@ -571,6 +656,17 @@ func (b *Builder) resolveScope(opts Options) (*exportScope, error) {
 		scope.snapshotIDs[s.ID] = true
 	}
 
+	// #622 (MERC-R009/INV-MERC-04): a report must truthfully represent ONE
+	// engine. Explicit TargetID/SnapshotID scopes are inherently single-target
+	// (one engine), but an unscoped default/--all scope can aggregate snapshots
+	// from multiple targets. If the resolved scope spans >1 engine, reject it —
+	// metadata/catalog identity is derived from the first snapshot (engineOf),
+	// so emitting a mixed scope would make a false single-engine claim. A
+	// homogeneous scope (incl legacy PostgreSQL / single-target) passes.
+	if err := scope.assertSingleEngine(); err != nil {
+		return nil, err
+	}
+
 	// Selector scopes draw their run set from the resolved snapshots;
 	// the default scope already set runSet at the run level above.
 	if scope.runScope == "snapshot" {
@@ -587,6 +683,32 @@ func (b *Builder) resolveScope(opts Options) (*exportScope, error) {
 	return scope, nil
 }
 
+// assertSingleEngine enforces #622 (MERC-R009/INV-MERC-04): the resolved scope's
+// snapshots must all belong to ONE engine. An empty/legacy snapshot engine
+// normalizes to PostgreSQL (the same rule engineOf uses), so a homogeneous
+// PostgreSQL store mixing "" and "postgresql" tags is still one engine. A scope
+// spanning >1 distinct engine is rejected with ErrHeterogeneousScope naming the
+// engines, so a mixed export can never claim a single (false) engine identity.
+func (scope *exportScope) assertSingleEngine() error {
+	engines := map[string]bool{}
+	for i := range scope.snapshots {
+		e := scope.snapshots[i].Engine
+		if e == "" {
+			e = config.EnginePostgreSQL
+		}
+		engines[e] = true
+	}
+	if len(engines) <= 1 {
+		return nil
+	}
+	names := make([]string, 0, len(engines))
+	for e := range engines {
+		names = append(names, e)
+	}
+	sort.Strings(names)
+	return fmt.Errorf("%w (found: %v)", ErrHeterogeneousScope, names)
+}
+
 func (b *Builder) writeMetadata(zw zipCreator, opts Options, scope *exportScope) error {
 	f, err := zw.Create("metadata.json")
 	if err != nil {
@@ -594,7 +716,41 @@ func (b *Builder) writeMetadata(zw zipCreator, opts Options, scope *exportScope)
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
+	// EID-R004 / INV-EID-01: declare the engine identity of the collection,
+	// sourced from the scoped snapshot; empty/legacy normalizes to postgresql.
+	engine := "postgresql"
+	if len(scope.snapshots) > 0 && scope.snapshots[0].Engine != "" {
+		engine = scope.snapshots[0].Engine
+	}
+	// MKR-R008 (#531): for a non-PostgreSQL export, expose the collected server
+	// version under an engine-neutral `engine_version` key so `pg_version` is
+	// not the generic version carrier. A PostgreSQL export does NOT gain this
+	// field — its output stays byte-identical (INV-MKR-02), and `pg_version`
+	// remains its carrier in snapshots/query_runs (renaming it would rewrite
+	// valid PostgreSQL archives — out of scope).
+	var engineVersion string
+	if engine != "postgresql" && len(scope.snapshots) > 0 {
+		engineVersion = scope.snapshots[0].PGVersion
+	}
+	// #915 / MKR-R009/R010/R011: the observed engine-identity block, sourced from
+	// the scoped snapshot's immutable collection-time observation. server_version
+	// is engine-neutral and present for all engines (normalized to the numeric
+	// form for PostgreSQL, whose pg_version carrier is the full version() banner);
+	// extensions is the observed installed-extension inventory (empty object when
+	// unobserved / none / engine has no extension concept — never invented).
+	serverVersion := ""
+	extensions := map[string]string{}
+	if len(scope.snapshots) > 0 {
+		serverVersion = normalizeServerVersion(engine, scope.snapshots[0].PGVersion)
+		for name, ver := range scope.snapshots[0].Extensions {
+			extensions[name] = ver
+		}
+	}
 	data := map[string]any{
+		"engine":                          engine,
+		"server_version":                  serverVersion,
+		"extensions":                      extensions,
+		"metadata_contract_version":       metadataContractVersion,
 		"schema_version":                  snapshot.SchemaVersion,
 		"collector_status_schema_version": CollectorStatusSchemaVersion,
 		"instance_id":                     b.instanceID,
@@ -603,6 +759,7 @@ func (b *Builder) writeMetadata(zw zipCreator, opts Options, scope *exportScope)
 		"collector_commit":                safety.Commit,
 		"generated_at":                    now,
 		"collected_at":                    now, // legacy alias
+		"collect_normalized_query_text":   b.collectNormalizedQueryText,
 		// #729 / CTP: these two keys describe the CURRENT EXPORT PROCESS policy
 		// (the builder's flags), retained for backward compatibility and used by
 		// the forensic unsafe-reasons block below. They are NOT a claim about the
@@ -643,6 +800,9 @@ func (b *Builder) writeMetadata(zw zipCreator, opts Options, scope *exportScope)
 		// default-scope endpoint refuses the two non-ok cases (R125);
 		// the forensic --all scope is permissive but carries the marker.
 		"collection_status": b.collectionStatus(scope),
+	}
+	if engineVersion != "" {
+		data["engine_version"] = engineVersion
 	}
 	if opts.TargetID > 0 {
 		if name, err := b.store.GetTargetName(opts.TargetID); err == nil && name != "" {
@@ -770,20 +930,32 @@ func (b *Builder) applyFreshness(statuses []collector.CollectorStatus, runs []db
 	}
 	now := time.Now().UTC()
 
+	// MKR-R001: enumerate the EXPORT'S engine catalog through the single seam,
+	// never pgqueries unconditionally. byID maps collector id -> reporting view.
+	cat := catalogFor(engineOf(scope))
+	byID := make(map[string]reportCollector, len(cat))
+	for _, c := range cat {
+		byID[c.ID] = c
+	}
+
 	for i := range statuses {
-		qd := pgqueries.ByID(statuses[i].ID)
-		if qd == nil {
+		qd, ok := byID[statuses[i].ID]
+		if !ok {
 			continue
 		}
-		statuses[i].Cadence = qd.Cadence.String()
-		if statuses[i].Status == "skipped" || statuses[i].CollectedAt == "" {
+		statuses[i].Cadence = qd.CadenceString
+		// Skip freshness for gated/not-run entries and for engines with no
+		// cadence concept (CadenceString == ""; SingleStore). A PostgreSQL
+		// collector with a zero cadence still renders "0s", so its prior
+		// fresh/stale behavior is preserved (byte-identical).
+		if statuses[i].Status == "skipped" || statuses[i].CollectedAt == "" || qd.CadenceString == "" {
 			continue
 		}
 		ts, err := time.Parse(time.RFC3339, statuses[i].CollectedAt)
 		if err != nil {
 			continue
 		}
-		if now.Sub(ts) <= 2*time.Duration(qd.Cadence) {
+		if now.Sub(ts) <= 2*qd.Cadence {
 			statuses[i].Freshness = "fresh"
 		} else {
 			statuses[i].Freshness = "stale"
@@ -809,7 +981,9 @@ func (b *Builder) applyFreshness(statuses []collector.CollectorStatus, runs []db
 		m[r.QueryID] = true
 	}
 	for _, present := range presentByTarget {
-		for _, q := range pgqueries.All() {
+		// MKR-R001: never_run entries come from the EXPORT'S engine catalog, so
+		// a SingleStore export never gains PostgreSQL collectors as never_run.
+		for _, q := range cat {
 			if present[q.ID] {
 				continue
 			}
@@ -818,7 +992,7 @@ func (b *Builder) applyFreshness(statuses []collector.CollectorStatus, runs []db
 				Attempted: false,
 				Status:    "never_run",
 				Freshness: "never_run",
-				Cadence:   q.Cadence.String(),
+				Cadence:   q.CadenceString,
 			})
 		}
 	}
@@ -833,7 +1007,7 @@ func (b *Builder) resolveTargetName(targetID int64) string {
 	return name
 }
 
-func (b *Builder) writeQueryCatalog(zw zipCreator) error {
+func (b *Builder) writeQueryCatalog(zw zipCreator, scope *exportScope) error {
 	f, err := zw.Create("query_catalog.json")
 	if err != nil {
 		return err
@@ -843,7 +1017,27 @@ func (b *Builder) writeQueryCatalog(zw zipCreator) error {
 	if err != nil {
 		return err
 	}
-	return json.NewEncoder(f).Encode(catalog)
+
+	// MKR-R002: a mixed (PostgreSQL + SingleStore) store's query_catalog table
+	// carries both engines' collectors. Keep only those belonging to the
+	// export's engine, enumerated through the single seam. For a PostgreSQL
+	// export every stored row is a pgqueries collector, so nothing is dropped
+	// and the exact original value (including a nil/"null" empty catalog) is
+	// re-encoded — byte-identical (INV-MKR-02).
+	allowed := make(map[string]bool)
+	for _, c := range catalogFor(engineOf(scope)) {
+		allowed[c.ID] = true
+	}
+	var filtered []db.QueryCatalogRow
+	for _, row := range catalog {
+		if allowed[row.QueryID] {
+			filtered = append(filtered, row)
+		}
+	}
+	if len(filtered) == len(catalog) {
+		return json.NewEncoder(f).Encode(catalog)
+	}
+	return json.NewEncoder(f).Encode(filtered)
 }
 
 // writeQueryRuns emits one NDJSON row per query_run whose
@@ -866,7 +1060,6 @@ func (b *Builder) writeQueryRuns(zw zipCreator, scope *exportScope) error {
 			"snapshot_id":  r.SnapshotID,
 			"query_id":     r.QueryID,
 			"collected_at": r.CollectedAt,
-			"pg_version":   r.PGVersion,
 			"duration_ms":  r.DurationMS,
 			"row_count":    r.RowCount,
 			"error":        r.Error,
@@ -877,6 +1070,7 @@ func (b *Builder) writeQueryRuns(zw zipCreator, scope *exportScope) error {
 			"status": r.Status,
 			"reason": r.Reason,
 		}
+		setExportVersionFields(row, engineOf(scope), r.PGVersion)
 		if err := enc.Encode(row); err != nil {
 			return err
 		}
@@ -1058,9 +1252,9 @@ func (b *Builder) writeSnapshots(zw zipCreator, opts Options, scope *exportScope
 			"id":           s.ID,
 			"target_id":    s.TargetID,
 			"collected_at": s.CollectedAt,
-			"pg_version":   s.PGVersion,
 			"payload":      json.RawMessage(s.Payload),
 		}
+		setExportVersionFields(row, engineOf(scope), s.PGVersion)
 		// #729 / CTP: the policy in effect WHEN THIS snapshot was collected,
 		// so a consumer attributes sensitivity/unsafe provenance per cycle and
 		// not from the current exporter. Tri-state: true/false when recorded,
@@ -1172,10 +1366,10 @@ func (b *Builder) writePerCollectorFiles(zw zipCreator, opts Options, scope *exp
 			"target_id":    r.TargetID,
 			"query_id":     r.QueryID,
 			"collected_at": r.CollectedAt,
-			"pg_version":   r.PGVersion,
 			"duration_ms":  r.DurationMS,
 			"row_count":    r.RowCount,
 		}
+		setExportVersionFields(entry, engineOf(scope), r.PGVersion)
 
 		// Status: explicit if recorded; fall back to error-derived for
 		// pre-migration rows. Mirrors collector.BuildStatusFromRuns.

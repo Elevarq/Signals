@@ -41,11 +41,11 @@
 
 services:
   signals:
-    image: signals:latest
-    # If the image is not yet built locally, uncomment:
-    # build:
-    #   context: ..
-    #   dockerfile: Dockerfile
+    # Canonical customer image: an immutable, published release tag. Never a
+    # floating tag (:latest) and never a local source build — a customer does
+    # not need the repository, a compiler, or any manual image modification.
+    image: ghcr.io/elevarq/signals:2.0.0-beta.4
+    pull_policy: always
 
     environment:
       SIGNALS_ENV: prod
@@ -86,11 +86,16 @@ services:
       # - ./secrets/ca.crt:/etc/signals/ca.crt:ro
 
     ports:
-      # Bind to host loopback only — the API must not be public.
-      # The container-side bind is 0.0.0.0:8081 (set above via
-      # SIGNALS_LISTEN_ADDR) so this port mapping has a daemon
-      # to forward to. From outside the host the API is unreachable.
+      # Secure default: publish to host loopback ONLY — the token-authenticated
+      # admin API is not exposed to the network. The container-side bind is
+      # 0.0.0.0:8081 (Dockerfile default; also set above) so this mapping has a
+      # daemon to forward to. From outside the host the API is unreachable.
       - "127.0.0.1:8081:8081"
+      # To reach signalsctl from ANOTHER AUTHORIZED MACHINE, do NOT publish on
+      # 0.0.0.0. Publish on the specific host interface the authorized machine
+      # reaches and keep the API token secret, e.g.:
+      #   - "10.0.0.5:8081:8081"
+      # or (preferred) leave loopback-only and tunnel: `ssh -L 8081:127.0.0.1:8081 host`.
 
     restart: unless-stopped
 

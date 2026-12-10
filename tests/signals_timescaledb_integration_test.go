@@ -62,6 +62,12 @@ func liveDiscover(ctx context.Context, t *testing.T, pool *pgxpool.Pool) pgqueri
 func TestIntegration_TimescaleDBFamilyEligibleAndExecutes(t *testing.T) {
 	dsn := os.Getenv("SIGNALS_TEST_TSDB_DSN")
 	if dsn == "" {
+		// #895/#898: in the CI qualification leg SIGNALS_REQUIRE_TSDB=1 makes a
+		// missing DSN a hard FAILURE, never a silent skip — so TimescaleDB can
+		// never be quietly dropped from the matrix (mirrors SIGNALS_REQUIRE_PG).
+		if os.Getenv("SIGNALS_REQUIRE_TSDB") != "" {
+			t.Fatal("SIGNALS_REQUIRE_TSDB set but SIGNALS_TEST_TSDB_DSN is empty — TimescaleDB qualification must run, not skip")
+		}
 		t.Skip("SIGNALS_TEST_TSDB_DSN not set — skipping TimescaleDB integration test")
 	}
 

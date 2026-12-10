@@ -27,9 +27,10 @@ func TestCheckConfigValid_OKOnGoodConfig(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
 	contents := `signals:
-  store_path: /tmp/signals
   poll_interval: 5m
   min_snapshot_interval: 60s
+database:
+  path: /tmp/signals/signals.db
 targets:
   - name: t1
     host: 127.0.0.1
@@ -310,7 +311,7 @@ func TestCheckRoleSafe_WarnWhenUpstreamFailed(t *testing.T) {
 // --- SupportedCheckIDs ------------------------------------------------------
 
 func TestSupportedCheckIDs_StableSet(t *testing.T) {
-	want := map[string]bool{"C1": true, "C2": true, "C3": true, "C4": true, "C5": true, "C6": true}
+	want := map[string]bool{"C1": true, "C2": true, "C3": true, "C4": true, "C5": true, "C6": true, "C7": true}
 	if len(SupportedCheckIDs) != len(want) {
 		t.Fatalf("SupportedCheckIDs length: got %d, want %d", len(SupportedCheckIDs), len(want))
 	}
@@ -631,5 +632,22 @@ func TestCheckRoleSafe_MTLSTargetUsesResolverPath(t *testing.T) {
 	}
 	if !strings.Contains(r.Detail, "resolve credential") && !strings.Contains(r.Detail, "cert") && !strings.Contains(r.Detail, "mtls") {
 		t.Errorf("mtls C4 detail does not reflect credential resolution via the resolver: %q", r.Detail)
+	}
+}
+
+// #722 / F16 (POC): the PostgreSQL-only C4 role_safe check reports a
+// non-PostgreSQL engine target as explicitly unsupported (WARN), not a PG
+// connection failure.
+func TestCheckRoleSafe_NonPGEngineUnsupported(t *testing.T) {
+	tgt := config.TargetConfig{
+		Name: "my", Host: "h.invalid", Port: 3306, DBName: "db", User: "u",
+		Engine: config.EngineMySQL, Enabled: true,
+	}
+	r := CheckRoleSafe(context.Background(), tgt, true)
+	if r.Status != StatusWarn {
+		t.Fatalf("want warn for a non-PG target, got %s (%q)", r.Status, r.Detail)
+	}
+	if !strings.Contains(r.Detail, "PostgreSQL-only") || !strings.Contains(r.Detail, "mysql") {
+		t.Errorf("detail should explain the engine is unsupported: %q", r.Detail)
 	}
 }

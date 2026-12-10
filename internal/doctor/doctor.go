@@ -98,7 +98,7 @@ const SchemaVersion = "1"
 
 // SupportedCheckIDs lists every check ID the doctor knows about. The
 // CLI uses this for `--check` validation (FC-DOC-05 / FC-13).
-var SupportedCheckIDs = []string{"C1", "C2", "C3", "C4", "C5", "C6"}
+var SupportedCheckIDs = []string{"C1", "C2", "C3", "C4", "C5", "C6", "C7"}
 
 const targetReachableTimeout = 3 * time.Second
 
@@ -235,6 +235,16 @@ func CheckRoleSafe(ctx context.Context, tgt config.TargetConfig, reachable bool)
 		return result
 	}
 
+	// #722 / F16 (POC): the role-safety check runs PostgreSQL catalog queries.
+	// A non-PostgreSQL engine target is explicitly unsupported here, not run
+	// through pgx against the wrong protocol.
+	if engine := tgt.EffectiveEngine(); engine != config.EnginePostgreSQL {
+		result.Status = StatusWarn
+		result.Detail = fmt.Sprintf("skipped (role_safe is PostgreSQL-only; engine %q is not supported by this check)", engine)
+		result.Duration = time.Since(start)
+		return result
+	}
+
 	// #722 / F16: connect through the SAME credential resolver collection uses
 	// (dispatching on auth_method) so a cloud-IAM / vault / mTLS target is
 	// diagnosed with its real credential, not a password-only DSN that would
@@ -328,6 +338,16 @@ func CheckCollectorPrerequisites(ctx context.Context, tgt config.TargetConfig, r
 	if !reachable {
 		result.Status = StatusWarn
 		result.Detail = "skipped (target_reachable / role_safe failed)"
+		result.Duration = time.Since(start)
+		return result
+	}
+
+	// #722 / F16 (POC): collector-prerequisite classification is PostgreSQL
+	// version/extension specific. A non-PostgreSQL engine target is explicitly
+	// unsupported by this check.
+	if engine := tgt.EffectiveEngine(); engine != config.EnginePostgreSQL {
+		result.Status = StatusWarn
+		result.Detail = fmt.Sprintf("skipped (collector_prerequisites is PostgreSQL-only; engine %q is not supported by this check)", engine)
 		result.Duration = time.Since(start)
 		return result
 	}
@@ -531,6 +551,21 @@ func Run(ctx context.Context, configPath string, selectedIDs []string) (Report, 
 			}
 		}
 		report.Checks = append(report.Checks, CheckStoreWritable(cfg.Database.Path))
+	}
+
+	// C7: export_dest_writable (daemon-level, like C2). Diagnoses the
+	// scheduled-export destination under the runtime identity — the JKL
+	// shared-storage write failure. Independent of the per-target connection.
+	if selected["C7"] {
+		if !cfgLoaded {
+			if loaded, loadErr := config.Load(configPath); loadErr == nil {
+				cfg = loaded
+				cfgLoaded = true
+			} else {
+				cfg = config.DefaultConfig()
+			}
+		}
+		report.Checks = append(report.Checks, CheckExportDestWritable(cfg.Signals.ExportDest, cfg.Signals.ExportDestIsS3()))
 	}
 
 	// Per-target checks need a config. If C1 failed we still produce

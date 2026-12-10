@@ -9,6 +9,21 @@ import (
 	"github.com/elevarq/signals/internal/config"
 )
 
+// #887: an unreadable/absent credential file fails loud with an actionable
+// message that names the path and the container uid (not a bare OS error), so a
+// 0600 file owned by another uid points the operator straight at the fix.
+func TestReadPasswordFileActionableError(t *testing.T) {
+	_, err := readPasswordFile("/nonexistent/g3-signals-password")
+	if err == nil {
+		t.Fatal("readPasswordFile on a missing file must error")
+	}
+	for _, want := range []string{"password_file", "/nonexistent/g3-signals-password", "uid"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q must contain %q (actionable: path + uid)", err.Error(), want)
+		}
+	}
+}
+
 // TC-SIG-126 — R111: diagnostic DSN values are libpq-quoted; no field
 // value (including a resolved password) can introduce, override, or
 // remove another connection parameter (INV-SIGNALS-21).

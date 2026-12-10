@@ -185,6 +185,19 @@ func Run(ctx context.Context, opts Options, deps Deps) (Outcome, error) {
 		method = det.Method
 	}
 
+	// #881 defect fix: guided diagnostics MUST NOT permit TLS below the
+	// daemon's enforced floor. The daemon hard-requires sslmode=verify-full for
+	// every credential-resolver method (aws_rds_iam, azure_entra,
+	// gcp_cloudsql_iam, secret_store, mtls — ValidateProdTLS). A guided run that
+	// connected with a weaker --sslmode would "succeed" here and then be
+	// rejected at daemon startup, so enforce the same floor at diagnosis time
+	// for the effective (overridden or detected) method.
+	if (config.TargetConfig{AuthMethod: method}).RequiresCredentialResolver() && sslMode != "verify-full" {
+		return Outcome{}, &UsageError{Msg: fmt.Sprintf(
+			"auth_method %q requires sslmode=verify-full (got %q); cloud/IAM/vault/mTLS methods cannot lower TLS below the daemon's enforced policy",
+			method, sslMode)}
+	}
+
 	name := opts.Name
 	if name == "" {
 		name = deriveName(opts.Host)

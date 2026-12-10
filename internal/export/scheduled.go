@@ -279,8 +279,12 @@ func (e *ScheduledExporter) ExportLatest(ctx context.Context) ([]string, error) 
 	}
 	// Filesystem mode ensures the directory exists; S3 has no directories.
 	if e.s3 == nil {
+		_, statErr := os.Stat(e.dest)
 		if err := os.MkdirAll(e.dest, 0o755); err != nil {
 			return nil, fmt.Errorf("scheduled export: mkdir %s: %w", e.dest, err)
+		}
+		if os.IsNotExist(statErr) {
+			_ = os.Chmod(e.dest, 0o755) // #882: defeat umask on a self-provisioned dir
 		}
 	}
 	ids, err := e.builder.LatestTargetIDs()
@@ -376,6 +380,13 @@ func (e *ScheduledExporter) exportOne(ctx context.Context, targetID int64) (stri
 	if err := os.Rename(tmp, final); err != nil {
 		_ = os.Remove(tmp)
 		return "", fmt.Errorf("rename: %w", err)
+	}
+	// #871/#882: force 0644 explicitly. os.OpenFile's create mode is masked by
+	// the process umask, so a restrictive umask (e.g. 0077) would strip the
+	// world-read bit and break cross-UID pickup of the handoff ZIP. Chmod is
+	// not umask-masked, so the handoff is reliably world-readable (SAR-R002).
+	if err := os.Chmod(final, 0o644); err != nil {
+		return "", fmt.Errorf("chmod handoff 0644: %w", err)
 	}
 	return final, nil
 }

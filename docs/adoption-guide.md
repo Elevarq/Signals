@@ -49,7 +49,7 @@ signalsctl add-target "postgres://signals@localhost/postgres?sslmode=prefer" \
 
 `add-target` accepts a URL DSN (`postgres://user@host:port/dbname?sslmode=...`)
 or a keyword DSN (`host=... dbname=... user=...`); a missing port defaults to
-5432. No secret is ever printed. PostgreSQL is Signals' only collection engine.
+5432. No secret is ever printed. Signals also collects from MySQL, MariaDB, SingleStore and ClickHouse; set each target's `engine`.
 
 Or author the configuration file by hand:
 

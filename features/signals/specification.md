@@ -2,20 +2,51 @@
 
 ## Purpose
 
-Elevarq Signals is the open-source PostgreSQL diagnostic signal collector. It
-connects to PostgreSQL instances, executes approved read-only SQL collectors,
-produces structured snapshots of diagnostic data, and packages them for
+Elevarq Signals is the open-source, **multi-engine, multi-target** database
+diagnostic signal collector. A single Signals instance connects to **one or more
+database targets** — possibly a **heterogeneous mix at the same time** — executes
+approved read-only collectors appropriate to each target's engine, produces
+structured per-target snapshots of diagnostic data, and packages them for
 transfer or storage. It contains no analysis, scoring, recommendations, or
 LLM integration.
+
+## Fundamental capabilities (authoritative — protected by requirements + tests)
+
+These are not optional conveniences; each is a governing requirement with
+executable coverage. Classification: **implemented + source-tested** today;
+**artifact-qualified** only after the Beta4 candidate passes the G1–G6
+acceptance against its exact digest (see `docs/release/acceptance-contract.md`).
+
+| Capability | Requirement(s) | Engines |
+|---|---|---|
+| Multiple targets per instance | SIGNALS-R033 | all |
+| Heterogeneous engines simultaneously | engine-collection-dispatch (ECD-R001/2), engine-identity (EID) | PG + TimescaleDB, MySQL, MariaDB, SingleStore, ClickHouse |
+| Independent per-target connection/auth/TLS | SIGNALS-R029, Appendix B, CFG-R001 | all |
+| Adding a database needs no extra instance | SIGNALS-R033 | all |
+| Scheduled / unattended collection | SIGNALS-R031, scheduled-collection-anchor | all |
+| Registered targets + config survive restart/upgrade | SIGNALS-R036, config-apply-on-upgrade | all |
+| Export to existing customer-managed shared storage | SIGNALS-R127, scheduled-export, SAR-R002 | all |
+| Signals and Analyzer on separate hosts / different uids | SAR-R002 (cross-uid 0644 handoff) | all |
+| External authenticated administration | SIGNALS-R010/R011 | all |
+| No source/compiler/manual-edit/undocumented-env to install | SIGNALS-R027/28/30, CFG-R001 | all |
+
+**Supported-engine qualification tiers** (do not conflate): PostgreSQL 14–19 and
+TimescaleDB are the long-standing qualified line; MySQL, MariaDB, SingleStore,
+and ClickHouse are implemented with live CI qualification (`specifications/version-support-policy.md`
+governs per-engine/version tiers). `connect`/`connect test`/guided-connect are
+PostgreSQL-protocol diagnostics only (non-PG targets report `unsupported_engine`);
+the non-PG engines are qualified through their own live legs, not connect-test.
 
 ## Scope
 
 ### In Scope
-- PostgreSQL connectivity and credential management
-- Versioned SQL query catalog with safety linting
-- Cadence-based scheduled collection
-- Structured snapshot output (NDJSON + metadata)
-- ZIP export for snapshot transfer
+- Multi-engine connectivity (PostgreSQL + TimescaleDB, MySQL, MariaDB,
+  SingleStore, ClickHouse) and per-target credential management
+- Multiple and heterogeneous targets collected by one instance
+- Versioned per-engine query catalogs with safety linting
+- Cadence- and schedule-based scheduled collection
+- Structured per-target snapshot output (NDJSON + metadata)
+- ZIP export for snapshot transfer, incl. export to shared storage
 - CLI for collection operations
 - HTTP API for collection and export endpoints
 - Local persistent storage for collected signals
@@ -566,11 +597,45 @@ successful while leaving the remaining due collectors with no row at
 all — a consumer could not distinguish "ran clean" from "never got a
 turn" (R072 completeness).
 
-**SIGNALS-R129**: When the connection is lost **mid-cycle** — a
-collector's query errors and closes the connection, so the per-query
-`ROLLBACK TO SAVEPOINT` that recovers the read transaction (R038) fails
-on the dead conn — the cycle shall **degrade to a partial snapshot**,
-never discard the whole target. Specifically:
+**SIGNALS-R128**: A single collector query that exceeds its per-query
+time budget shall be bounded **server-side** and recovered via its
+savepoint, so that the collector's timeout isolates to that one
+collector and the rest of the target still collects. Specifically:
+
+- The per-query budget is `min(query_timeout, collector.Timeout)`
+  (R012). The server-side `statement_timeout` shall be set **per
+  query** to this budget, so the database cancels an over-budget query
+  cleanly (SQLSTATE 57014) **on a live connection** — the per-query
+  `ROLLBACK TO SAVEPOINT` then recovers the read transaction (R038) and
+  the loop continues to the next collector.
+- The client-side query context is a **backstop only**: it shall be set
+  to the per-query budget **plus a grace margin**, strictly greater
+  than the server-side `statement_timeout`, so the server's clean,
+  recoverable cancellation always wins the race. A client-side context
+  deadline that fires *during an in-flight query* cancels it on the
+  client and closes the connection; the subsequent `ROLLBACK TO
+  SAVEPOINT` then fails on a dead connection, `collectTarget` returns a
+  hard error, and the **entire** target snapshot is discarded. The
+  grace margin exists precisely to keep that path from being the normal
+  one — it is reserved for a genuinely wedged connection or network.
+- The over-budget collector's run is recorded `failed` with
+  `reason=timeout` (the existing taxonomy, R012); the target's snapshot
+  and every other collector's run persist.
+
+Before this requirement the server `statement_timeout` was set once
+per transaction to `query_timeout` and ignored each collector's own
+(smaller) `Timeout`, while the client context honoured it — so for
+every collector with `Timeout < query_timeout` the client deadline was
+strictly shorter than the server timeout and always cancelled the
+in-flight query client-side, closing the connection and destroying the
+whole target snapshot on the first collector to exceed its budget under
+load (Elevarq/Signals#671).
+
+**SIGNALS-R129**: When the connection is nonetheless lost **mid-cycle**
+— the R128 backstop path fires (a query error closes the connection and
+the per-query `ROLLBACK TO SAVEPOINT` cannot recover the read
+transaction on the dead conn) — the cycle shall **degrade to a partial
+snapshot**, never discard the whole target. Specifically:
 
 - The collector whose query triggered the loss is recorded `failed`
   (its real error / R012 taxonomy), exactly as any other failed
@@ -584,18 +649,20 @@ never discard the whole target. Specifically:
   PostgreSQL — the read-only posture of R013/R017/R021 is preserved),
   and the snapshot collected before the loss is persisted (R077 atomic).
 - The cycle status is `partial` when a collector was recorded failed or
-  a `connection_lost` skip occurred (R108 / MKR-R005); a snapshot with
-  its complete inventory is ALWAYS persisted, so a healthy, reachable
-  target can never silently yield zero data, and the real per-target
-  reason is surfaced over `/status`.
+  a `connection_lost` skip occurred, or `failed` when none succeeded
+  (R108 / MKR-R005); a snapshot with its complete inventory is ALWAYS
+  persisted, so a healthy, reachable target can never silently yield
+  zero data, and `/status` surfaces the real per-target reason
+  (SIGNALS-R128/#681).
 
 Before this requirement the dead-conn savepoint rollback returned a
 hard error and discarded the entire target snapshot every cycle — so
-under load an RDS/Postgres target silently yielded NO data while its
-healthy collectors' results were thrown away
-(Elevarq/Signals#682/#705, Elevarq/timeseries-demo#643). The per-query
-server-side timeout (R012) keeps the connection alive for the common
-over-budget case; R129 is the backstop for when it genuinely closes.
+under extreme contention / load an RDS/Postgres target went dark after
+stand-up (silently yielded NO data) while its healthy collectors'
+results were thrown away (Elevarq/Signals#682/#705,
+Elevarq/timeseries-demo#643). The per-query server-side timeout (R128/
+R012) keeps the connection alive for the common over-budget case; R129
+is the backstop for when it genuinely closes.
 
 **SIGNALS-R109**: A disabled or removed target shall not appear in
 the default export or in `signalsctl status`. Specifically:
