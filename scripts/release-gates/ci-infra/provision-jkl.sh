@@ -46,6 +46,11 @@ cleanup() {
 # — the SAME function the behavioural regression (jkl-clear-exports-test.sh) exercises.
 # shellcheck source=scripts/release-gates/ci-infra/jkl-clear-exports.sh
 . "$(dirname "$0")/jkl-clear-exports.sh"
+# #934: DB-fixture readiness / least-priv collection-account provisioning /
+# pre-start authenticated verification — the SAME functions the behavioural
+# regression (jkl-db-readiness-test.sh) exercises.
+# shellcheck source=scripts/release-gates/ci-infra/jkl-db-readiness.sh
+. "$(dirname "$0")/jkl-db-readiness.sh"
 # Capture diagnostics (container logs/state, mounts) BEFORE teardown, preserving
 # the original exit code (#923).
 on_exit() { local rc=$?; capture_gate_diagnostics g4-jkl || true; cleanup; exit "${rc}"; }
@@ -68,14 +73,25 @@ echo "G4 JKL: start 2x PostgreSQL + 1x MySQL + least-priv monitoring roles"
 docker run -d --name g4-pg1 --network "${net}" -e POSTGRES_PASSWORD=pw postgres:17 >/dev/null
 docker run -d --name g4-pg2 --network "${net}" -e POSTGRES_PASSWORD=pw postgres:16 >/dev/null
 docker run -d --name g4-mysql --network "${net}" -e MYSQL_ROOT_PASSWORD=pw -e MYSQL_DATABASE=orders mysql:8.4 >/dev/null
-for _ in $(seq 1 30); do
-  docker exec g4-pg1 pg_isready -U postgres >/dev/null 2>&1 && \
-  docker exec g4-pg2 pg_isready -U postgres >/dev/null 2>&1 && break; sleep 2
-done
-for _ in $(seq 1 45); do docker exec g4-mysql mysqladmin ping -ppw >/dev/null 2>&1 && break; sleep 2; done
-docker exec g4-pg1 psql -U postgres -c "CREATE ROLE signals_ro LOGIN PASSWORD 'pw'; GRANT pg_monitor TO signals_ro;" >/dev/null 2>&1 || true
-docker exec g4-pg2 psql -U postgres -c "CREATE ROLE signals_ro LOGIN PASSWORD 'pw'; GRANT pg_monitor TO signals_ro;" >/dev/null 2>&1 || true
-docker exec g4-mysql mysql -uroot -ppw -e "CREATE USER 'signals_ro'@'%' IDENTIFIED BY 'pw'; GRANT PROCESS, SELECT ON *.* TO 'signals_ro'@'%';" >/dev/null 2>&1 || true
+
+# #934: for EVERY fixture, prove the REAL networked server is serving (authenticated
+# SQL — MySQL additionally discriminates the real TCP 3306 server from the socket-only
+# port-0 init server), provision the least-priv collection account FAIL-LOUD (the old
+# `|| true` swallowed the failure that left signals_ro missing → Error 1045), then
+# PROVE that exact account authenticates over TCP to its target db BEFORE Signals is
+# started. All phases fail closed through the shared jkl-db-readiness.sh functions.
+mysql_server_ready g4-mysql root pw
+mysql_provision_ro g4-mysql root pw signals_ro pw
+pg_server_ready    g4-pg1 postgres pw
+pg_provision_ro    g4-pg1 postgres pw signals_ro pw
+pg_server_ready    g4-pg2 postgres pw
+pg_provision_ro    g4-pg2 postgres pw signals_ro pw
+# Pre-start authenticated-TCP verification of the EXACT collection account / db / path
+# that each configured target uses (mysql-orders -> orders; pg targets -> postgres):
+mysql_verify_ro g4-mysql signals_ro pw orders
+pg_verify_ro    g4-pg1   signals_ro pw postgres
+pg_verify_ro    g4-pg2   signals_ro pw postgres
+echo "G4 JKL: all 3 fixtures ready; signals_ro authenticates over TCP to each target db (pre-start verified)"
 
 echo "G4 JKL: render the CUSTOMER-FACING config (examples/signals.jkl.yaml shape) for this network"
 cat > "${work}/signals.yaml" <<YAML
