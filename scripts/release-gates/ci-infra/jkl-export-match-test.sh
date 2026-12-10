@@ -16,13 +16,13 @@ work="$(mktemp -d)"; trap 'rm -rf "${work}"' EXIT
 
 # Build an export zip. target='__nometa__' omits metadata.json; '__malformed__'
 # writes invalid JSON. Filenames mimic the product: <inst>-t<id>-<ts>.zip.
-mkzip() { # <zippath> <target|__nometa__|__malformed__> <engine> <identity_json|-> <collected_at>
-  python3 - "$1" "$2" "$3" "$4" "$5" <<'PY'
+mkzip() { # <zippath> <target|__nometa__|__malformed__> <engine> <identity|-> <collected_at> [snapshot_id|__nosnap__|__malformedsnap__|__noid__|__multi__]
+  python3 - "$1" "$2" "$3" "$4" "$5" "${6:-}" <<'PY'
 import json, sys, zipfile
-zp, tn, eng, ident, cat = sys.argv[1:6]
+zp, tn, eng, ident, cat, sid = (sys.argv[1:7] + [""])[:6]
 with zipfile.ZipFile(zp, "w") as z:
     if tn == "__nometa__":
-        z.writestr("snapshots.ndjson", "{}"); sys.exit(0)
+        z.writestr("snapshots.ndjson", json.dumps({"id": sid or "x", "target_id": 1})); sys.exit(0)
     if tn == "__malformed__":
         z.writestr("metadata.json", "{ not: valid json "); sys.exit(0)
     meta = {"engine": eng, "target_name": tn,
@@ -30,7 +30,20 @@ with zipfile.ZipFile(zp, "w") as z:
     if ident and ident != "-":
         meta["target_identity"] = json.loads(ident)
     z.writestr("metadata.json", json.dumps(meta))
-    z.writestr("snapshots.ndjson", "{}")
+    # snapshots.ndjson carries the snapshot `id` — the ONLY freshness signal.
+    if sid == "__nosnap__":
+        pass  # no snapshots.ndjson at all
+    elif sid == "__malformedsnap__":
+        z.writestr("snapshots.ndjson", "{ not json ")
+    elif sid == "__noid__":
+        z.writestr("snapshots.ndjson", json.dumps({"target_id": 1, "collected_at": cat}))
+    elif sid == "__multi__":
+        z.writestr("snapshots.ndjson",
+                   json.dumps({"id": "01AAA", "target_id": 1}) + "\n" +
+                   json.dumps({"id": "01BBB", "target_id": 1}) + "\n")
+    else:
+        z.writestr("snapshots.ndjson",
+                   json.dumps({"id": sid or ("sid-" + tn), "target_id": 1, "collected_at": cat}))
 PY
 }
 rc_of() { python3 "${RES}" "$@" >/dev/null 2>&1; echo $?; }
@@ -110,6 +123,55 @@ mkzip "$d/inst-t1-20261210T230001Z.zip" mysql-orders mysql      "$ID_MY"  2026-1
 zpp="$(basename "$(python3 "${RES}" "$d" pg-primary 2>/dev/null)")"
 zmo="$(basename "$(python3 "${RES}" "$d" mysql-orders 2>/dev/null)")"
 if [ "$zpp" = "inst-t2-20261210T230000Z.zip" ] && [ "$zmo" = "inst-t1-20261210T230001Z.zip" ] && [ "$(rc_of "$d" pg-reporting)" = 0 ]; then ok "partial failure: healthy targets resolve to FRESH exports (isolation); down target re-exports last-known stale"; else bad "partial-failure isolation (pp=$zpp mo=$zmo)"; fi
+
+# ============================================================================
+# FRESHNESS — proven ONLY by snapshot_id change (#930 REJECT), exercising the
+# shared resolver's --print-snapshot-id / --assert-new-since. No ordering is
+# assumed over snapshot_ids; timestamps are never freshness proof.
+# ============================================================================
+
+# F1) new snapshot_id following successful collection -> fresh (exit 0).
+#     Use a LEXICALLY SMALLER new id than the baseline to prove inequality, not ordering.
+d="${work}/F1"; mkdir -p "$d"
+mkzip "$d/inst-t1-20261210T100000Z.zip" pg-primary postgresql "$ID_PG1" 2026-12-10T10:00:00Z 01ZZZZZZZZZZZZZZZZZZZZZZZZZ
+sid0="$(python3 "${RES}" "$d" pg-primary --print-snapshot-id)"
+rm -f "$d"/*.zip
+mkzip "$d/inst-t1-20261210T110000Z.zip" pg-primary postgresql "$ID_PG1" 2026-12-10T11:00:00Z 01AAAAAAAAAAAAAAAAAAAAAAAAA
+if [ "$sid0" = "01ZZZZZZZZZZZZZZZZZZZZZZZZZ" ] && [ "$(rc_of "$d" pg-primary --assert-new-since "$sid0")" = 0 ]; then ok "new snapshot_id = fresh collection (exit 0; lexically-smaller id proves inequality, not ordering)"; else bad "F1 new snapshot_id fresh"; fi
+
+# F2) same snapshot_id with a NEWER export timestamp -> reject as fresh (exit 6).
+d="${work}/F2"; mkdir -p "$d"
+mkzip "$d/inst-t1-20261210T235959Z.zip" pg-primary postgresql "$ID_PG1" 2026-12-10T23:59:59Z 01SAMEID00000000000000000000
+if [ "$(rc_of "$d" pg-primary --assert-new-since 01SAMEID00000000000000000000)" = 6 ]; then ok "same snapshot_id + newer export timestamp = NOT fresh (exit 6; timestamp is not freshness proof)"; else bad "F2 same-id-newer-ts rejected"; fi
+
+# F3) same snapshot_id re-exported after restart -> persistence, NOT freshness (exit 6).
+d="${work}/F3"; mkdir -p "$d"
+mkzip "$d/inst-t1-20261211T000000Z.zip" pg-primary postgresql "$ID_PG1" 2026-12-11T00:00:00Z 01PERSIST0000000000000000000
+if [ "$(rc_of "$d" pg-primary --assert-new-since 01PERSIST0000000000000000000)" = 6 ]; then ok "same snapshot_id re-exported after restart = persistence, not freshness (exit 6)"; else bad "F3 restart persistence-not-freshness"; fi
+
+# F4) partial failure: healthy advance (new id -> 0), down target stays stale (same id -> 6).
+d="${work}/F4"; mkdir -p "$d"
+mkzip "$d/inst-t2-20261211T010000Z.zip" pg-primary   postgresql "$ID_PG1" 2026-12-11T01:00:00Z 01PPNEW00000000000000000000
+mkzip "$d/inst-t3-20261211T010001Z.zip" pg-reporting postgresql "$ID_PG2" 2026-12-11T01:00:01Z 01PRSTALE000000000000000000
+mkzip "$d/inst-t1-20261211T010002Z.zip" mysql-orders mysql      "$ID_MY"  2026-12-11T01:00:02Z 01MONEW00000000000000000000
+if [ "$(rc_of "$d" pg-primary --assert-new-since 01PPOLD00000000000000000000)" = 0 ] && [ "$(rc_of "$d" mysql-orders --assert-new-since 01MOOLD00000000000000000000)" = 0 ] && [ "$(rc_of "$d" pg-reporting --assert-new-since 01PRSTALE000000000000000000)" = 6 ]; then ok "partial failure: healthy advance (new snapshot_id), down target stays stale (exit 6)"; else bad "F4 partial-failure freshness"; fi
+
+# F5) recovery: previously-unavailable target advances to a new snapshot_id (exit 0).
+d="${work}/F5"; mkdir -p "$d"
+mkzip "$d/inst-t3-20261211T020000Z.zip" pg-reporting postgresql "$ID_PG2" 2026-12-11T02:00:00Z 01PRRECOVERED00000000000000
+if [ "$(rc_of "$d" pg-reporting --assert-new-since 01PRSTALE000000000000000000)" = 0 ]; then ok "recovery: restored target advances to a new snapshot_id (exit 0)"; else bad "F5 recovery advance"; fi
+
+# F6) missing / malformed / absent snapshot identity -> fail closed (exit 7).
+d="${work}/F6"; mkdir -p "$d"
+mkzip "$d/inst-t1-a.zip" pg-primary postgresql "$ID_PG1" 2026-12-11T03:00:00Z __nosnap__
+m1="$(rc_of "$d" pg-primary --assert-new-since any)"
+rm -f "$d"/*.zip; mkzip "$d/inst-t1-b.zip" pg-primary postgresql "$ID_PG1" 2026-12-11T03:00:00Z __malformedsnap__
+m2="$(rc_of "$d" pg-primary --assert-new-since any)"
+rm -f "$d"/*.zip; mkzip "$d/inst-t1-c.zip" pg-primary postgresql "$ID_PG1" 2026-12-11T03:00:00Z __noid__
+m3="$(rc_of "$d" pg-primary --print-snapshot-id)"
+rm -f "$d"/*.zip; mkzip "$d/inst-t1-d.zip" pg-primary postgresql "$ID_PG1" 2026-12-11T03:00:00Z __multi__
+m4="$(rc_of "$d" pg-primary --assert-new-since any)"
+if [ "$m1" = 7 ] && [ "$m2" = 7 ] && [ "$m3" = 7 ] && [ "$m4" = 7 ]; then ok "missing/malformed/absent/ambiguous snapshot identity fails closed (exit 7)"; else bad "F6 snapshot-identity fail-closed (nosnap=$m1 malformed=$m2 noid=$m3 multi=$m4)"; fi
 
 echo "JKL-EXPORT-MATCH SELFTEST: ${pass} passed, ${fail} failed"
 [ "${fail}" = 0 ] || exit 1

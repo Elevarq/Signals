@@ -196,18 +196,45 @@ resolver (no reimplementation).
 
 **Given:** export sets exhibiting: same target_name + same identity at two
 timestamps; same target_name + different identity; missing `metadata.json`;
-malformed `metadata.json`; wrong engine; a stale + a fresh export; and a
-partial-failure set (one target's export absent).
+malformed `metadata.json`; wrong engine; and a stale + a fresh export of the
+same target.
 
 **When:** the real resolver runs per case.
 
-**Then:** legitimate historical duplicates resolve to the NEWEST (exit 0);
-ambiguous identity is rejected (exit 3); missing/malformed metadata is not
-matched (exit 2); engine mismatch is rejected (exit 4); the stale export never
-wins over the fresh one; and in partial failure the healthy targets resolve while
-the down target is rejected (exit 2).
+**Then:** legitimate historical duplicates (same identity) resolve to the newest
+(exit 0); ambiguous identity (different identity) is rejected (exit 3);
+missing/malformed metadata is not matched (exit 2); engine mismatch is rejected
+(exit 4); and a stale export never wins over a fresh one. (Collection-freshness
+and partial-failure isolation are TC-G4DR-12.)
 
 **Verified by:** `scripts/release-gates/ci-infra/jkl-export-match-test.sh`
 (CI job `jkl-export-match-selftest`), exercising the real resolver.
 
 **Expected Result:** Pass — each negative is an actual non-zero rejection.
+
+---
+
+### TC-G4DR-12: collection freshness proven by snapshot_id change, not timestamps (normal + failure)
+
+**Rule:** G4DR-R009
+
+**Given:** export sets exhibiting a new snapshot_id (fresh), the same snapshot_id
+with a newer export timestamp, the same snapshot_id re-exported after restart, a
+partial-failure set (healthy advance / down stays stale), a recovery (restored
+target advances), and missing/malformed/ambiguous snapshot identity.
+
+**When:** the shared resolver runs `--print-snapshot-id` / `--assert-new-since`
+(the same function the gate `provision-jkl.sh` invokes).
+
+**Then:** a changed snapshot_id is fresh (exit 0) — even when the new id is
+lexically smaller than the baseline (inequality, not ordering); an unchanged
+snapshot_id is NOT fresh (exit 6) regardless of a newer timestamp or a restart
+re-export; partial failure advances healthy targets while the down target stays
+stale (exit 6); recovery advances the restored target (exit 0); and missing/
+malformed/ambiguous snapshot identity fails closed (exit 7).
+
+**Verified by:** `scripts/release-gates/ci-infra/jkl-export-match-test.sh`
+(CI job `jkl-export-match-selftest`), exercising the real resolver; and at runtime
+by `provision-jkl.sh` (baseline-then-advance per phase).
+
+**Expected Result:** Pass — freshness never relies on a timestamp.

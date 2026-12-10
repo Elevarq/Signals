@@ -74,6 +74,12 @@ echo "G4 JKL: render the CUSTOMER-FACING config (examples/signals.jkl.yaml shape
 cat > "${work}/signals.yaml" <<YAML
 signals:
   poll_interval: 30s
+  # Test-fixture cadence (valid, positive; product default is 60s). The gate must
+  # OBSERVE a new snapshot_id per successful collect within its time budget; the
+  # product throttles snapshots by min_snapshot_interval (#R091: must be > 0), so
+  # a 1s interval lets a post-restart collect produce a genuinely NEW snapshot_id
+  # without weakening anything (freshness is still proven only by snapshot_id).
+  min_snapshot_interval: 1s
   export_on_collect: true
   export_dest: /exports
 targets:
@@ -152,31 +158,68 @@ assert_exports() {
   done
   echo "G4 JKL[$phase]: 3 target exports present with correct engine identity"
 }
+
+# Freshness is proven ONLY by a change in snapshot_id (never timestamps). These
+# call the SAME shared resolver (jkl_resolve_export.py) the behavioural regression
+# exercises. sid_of prints a target's current export snapshot_id (empty if none).
+sid_of() { python3 "${JKL_RESOLVE}" "${exportdir}" "$1" --print-snapshot-id 2>/dev/null || true; }
+# A healthy target MUST advance to a new snapshot_id vs its recorded baseline.
+assert_advanced() { # phase target baseline
+  python3 "${JKL_RESOLVE}" "${exportdir}" "$2" --assert-new-since "$3" >/dev/null 2>&1
+  case "$?" in
+    0) echo "G4 JKL[$1]: ${2} advanced to a NEW snapshot_id (fresh collection)" ;;
+    6) echo "G4 JKL[$1]: FAIL — ${2} snapshot_id unchanged vs baseline (no new collection)" >&2; return 1 ;;
+    *) echo "G4 JKL[$1]: FAIL — ${2} snapshot identity unverifiable (fail closed)" >&2; return 1 ;;
+  esac
+}
+# An unavailable target MUST remain stale: its re-exported historical snapshot
+# keeps the previous snapshot_id and is NEVER counted as a new collection.
+assert_stale() { # phase target baseline
+  python3 "${JKL_RESOLVE}" "${exportdir}" "$2" --assert-new-since "$3" >/dev/null 2>&1
+  case "$?" in
+    6) echo "G4 JKL[$1]: ${2} correctly STALE (re-exported historical snapshot; NOT a new collection)" ;;
+    0) echo "G4 JKL[$1]: FAIL — ${2} advanced while unavailable (must stay stale)" >&2; return 1 ;;
+    *) echo "G4 JKL[$1]: FAIL — ${2} snapshot identity unverifiable (fail closed)" >&2; return 1 ;;
+  esac
+}
+
 assert_exports first-cycle
+# Record per-target baseline snapshot_ids from the first cycle's exports.
+base_pp="$(sid_of pg-primary)"; base_pr="$(sid_of pg-reporting)"; base_mo="$(sid_of mysql-orders)"
 
 echo "G4 JKL: a DIFFERENT consumer uid can read the exports"
 sudo setfacl -R -m "u:${CONSUMER_UID}:r-x" "${exportdir}"
 z1="$(find "${exportdir}" -name '*.zip' | head -1)"
 sudo -u "#${CONSUMER_UID}" test -r "$z1" || { echo "G4 JKL: FAIL — consumer uid cannot read exports" >&2; exit 1; }
 
-echo "G4 JKL: restart Signals; verify targets + config persist and a new cycle exports"
+echo "G4 JKL: restart Signals; targets persist AND a new cycle produces NEW snapshot_ids"
 rm -f "${exportdir}"/*.zip
 docker restart g4-signals >/dev/null
 for _ in $(seq 1 30); do curl -fsS "http://127.0.0.1:38091/livez" >/dev/null 2>&1 && break; sleep 2; done
 sc status | grep -q pg-primary || { echo "G4 JKL: FAIL — targets did not persist across restart" >&2; exit 1; }
 sc collect >/dev/null 2>&1 || true
 assert_exports after-restart
+# A SUCCESSFUL post-restart collection advances every (healthy) target to a new
+# snapshot_id — persistence AND freshness, not persistence alone.
+assert_advanced after-restart pg-primary   "${base_pp}" || exit 1
+assert_advanced after-restart pg-reporting "${base_pr}" || exit 1
+assert_advanced after-restart mysql-orders "${base_mo}" || exit 1
+base_pp="$(sid_of pg-primary)"; base_pr="$(sid_of pg-reporting)"; base_mo="$(sid_of mysql-orders)"
 
-echo "G4 JKL: partial failure — stop one target, others still collect (SIGNALS-R033)"
-docker rm -f g4-pg2 >/dev/null
+echo "G4 JKL: partial failure — one target down; healthy advance, down stays stale (SIGNALS-R033)"
+docker rm -f g4-pg2 >/dev/null   # pg-reporting unavailable
 rm -f "${exportdir}"/*.zip
 sc collect >/dev/null 2>&1 || true
 for _ in $(seq 1 30); do
-  have_zip pg-primary && \
-  have_zip mysql-orders && break
+  have_zip pg-primary && have_zip mysql-orders && break
   sleep 2
 done
-have_zip pg-primary \
-  || { echo "G4 JKL: FAIL — a down target blocked collection from healthy targets" >&2; exit 1; }
+assert_exports partial-failure
+# Healthy targets produce genuinely new snapshots; the down target only re-exports
+# its last-known historical snapshot (same snapshot_id) — classified stale, never
+# counted as a successful collection.
+assert_advanced partial-failure pg-primary   "${base_pp}" || exit 1
+assert_advanced partial-failure mysql-orders "${base_mo}" || exit 1
+assert_stale    partial-failure pg-reporting "${base_pr}" || exit 1
 
-echo "G4 JKL: PASS — one instance, 2xPG+1xMySQL, independent config, external admin, per-target engine identity, shared export + cross-uid read, restart persistence, scheduled cycle, partial-failure isolation — against ${CANDIDATE_IMAGE_DIGEST}"
+echo "G4 JKL: PASS — one instance, 2xPG+1xMySQL, independent config, external admin, per-target engine identity, shared export + cross-uid read, restart persistence, snapshot_id freshness (healthy advance, down stale), partial-failure isolation — against ${CANDIDATE_IMAGE_DIGEST}"

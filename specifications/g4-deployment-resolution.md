@@ -89,6 +89,18 @@ assumption about resource names.
   rejected (the name maps to more than one source cluster). A zip with a missing
   or malformed `metadata.json`, or an engine that does not match the expected
   engine, MUST NOT satisfy a target assertion.
+- **G4DR-R009** — Collection FRESHNESS is proven ONLY by a change in the
+  snapshot's `id` (`snapshots.ndjson`), never by `collected_at`, `generated_at`,
+  filename timestamps, or filesystem mtime. A phase that must demonstrate a new
+  collection records each target's baseline snapshot_id BEFORE triggering the
+  cycle; a healthy target MUST advance to a snapshot_id that differs from its
+  baseline; an unavailable target's re-exported historical snapshot retains its
+  previous snapshot_id and MUST be classified STALE and NEVER counted as a new
+  collection. No ordering is assumed over snapshot_ids — freshness is inequality
+  vs the recorded baseline. A missing, malformed, or ambiguous (>1 distinct)
+  snapshot identity fails closed. Freshness is computed by the SAME shared
+  resolver (`jkl_resolve_export.py --assert-new-since`) the gate and its
+  behavioural regression invoke.
 
 ## Invariants
 

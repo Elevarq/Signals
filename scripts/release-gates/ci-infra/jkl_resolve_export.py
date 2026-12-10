@@ -22,15 +22,27 @@ Duplicate semantics (precise):
     DIFFERENT target_identity (the name maps to more than one source cluster).
     Cannot be disambiguated → rejected (exit 3).
 
+Freshness (#930 REJECT): a NEW collection is proven ONLY by a change in the
+snapshot's `id` (snapshots.ndjson). collected_at / generated_at / filename
+timestamps / filesystem mtime are NEVER used as freshness proof — a down target's
+re-exported historical snapshot keeps its previous snapshot_id and is stale. No
+ordering is assumed over snapshot_ids; freshness is inequality vs a recorded
+baseline, not "greater than".
+
 Usage:
   jkl_resolve_export.py <exportdir> <target_name> [--expect-engine ENGINE]
+  jkl_resolve_export.py <exportdir> <target_name> --print-snapshot-id
+  jkl_resolve_export.py <exportdir> <target_name> --assert-new-since <baseline_id>
 
-Exit codes (stdout = resolved zip path on success; stderr = reason otherwise):
-  0  resolved exactly one target identity; prints the newest matching zip
+Exit codes (stdout = resolved zip path, or snapshot_id with --print-snapshot-id):
+  0  resolved; or (with --assert-new-since) the snapshot_id changed vs baseline (fresh)
   2  no export whose metadata target_name == <target_name>
   3  ambiguous: matches span >1 distinct target_identity
   4  engine mismatch (only with --expect-engine)
   5  usage error
+  6  STALE: snapshot_id unchanged vs baseline (a re-exported historical snapshot,
+     NOT a new collection) — only with --assert-new-since
+  7  snapshot identity missing / malformed / ambiguous — fail closed
 """
 import json
 import os
@@ -48,6 +60,41 @@ def _read_metadata(zpath):
                 return json.loads(fh.read().decode("utf-8"))
     except (zipfile.BadZipFile, KeyError, ValueError, OSError):
         return None
+
+
+def snapshot_id_of(zpath):
+    """Return (snapshot_id, None) for an export, or (None, reason) if the snapshot
+    identity cannot be established. The product writes the (latest) snapshot's id
+    as the `id` field of each row in snapshots.ndjson (export.go). A default export
+    re-stamps to the single latest snapshot, so exactly one id is expected. This is
+    the ONLY freshness signal — collected_at / generated_at / filename timestamps /
+    filesystem mtime are deliberately NOT used to prove a new collection."""
+    try:
+        with zipfile.ZipFile(zpath) as zf:
+            if "snapshots.ndjson" not in zf.namelist():
+                return None, "snapshots.ndjson absent"
+            raw = zf.read("snapshots.ndjson").decode("utf-8")
+    except (zipfile.BadZipFile, KeyError, OSError):
+        return None, "snapshots.ndjson unreadable"
+    ids = []
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            return None, "malformed snapshots.ndjson"
+        sid = row.get("id")
+        if sid:
+            ids.append(str(sid))
+    if not ids:
+        return None, "no snapshot id in snapshots.ndjson"
+    if len(set(ids)) > 1:
+        # No ordering is assumed over snapshot_ids; >1 distinct id cannot be
+        # reduced to a single snapshot identity -> fail closed.
+        return None, "multiple distinct snapshot ids (ambiguous; no ordering assumed)"
+    return ids[0], None
 
 
 def _identity_key(meta):
@@ -112,6 +159,8 @@ def resolve(exportdir, target_name, expect_engine=None):
 def main(argv):
     pos = []
     expect = None
+    print_sid = False
+    assert_new_since = None  # sentinel: not requested
     i = 1
     while i < len(argv):
         a = argv[i]
@@ -120,6 +169,17 @@ def main(argv):
                 sys.stderr.write("jkl-resolve: --expect-engine requires a value\n")
                 return 5
             expect = argv[i + 1]
+            i += 2
+            continue
+        if a == "--print-snapshot-id":
+            print_sid = True
+            i += 1
+            continue
+        if a == "--assert-new-since":
+            if i + 1 >= len(argv):
+                sys.stderr.write("jkl-resolve: --assert-new-since requires a baseline snapshot_id (use '' for none)\n")
+                return 5
+            assert_new_since = argv[i + 1]
             i += 2
             continue
         pos.append(a)
@@ -132,8 +192,32 @@ def main(argv):
         sys.stderr.write("jkl-resolve: export dir not found: %s\n" % exportdir)
         return 2
     code, zpath = resolve(exportdir, target_name, expect)
-    if code == 0:
-        sys.stdout.write(zpath + "\n")
+    if code != 0:
+        return code
+
+    # Freshness is proven ONLY by a change in snapshot_id (never timestamps).
+    if print_sid or assert_new_since is not None:
+        sid, reason = snapshot_id_of(zpath)
+        if sid is None:
+            sys.stderr.write(
+                "jkl-resolve: cannot establish snapshot identity for target_name=%r: %s "
+                "(fail closed)\n" % (target_name, reason)
+            )
+            return 7
+        if print_sid:
+            sys.stdout.write(sid + "\n")
+            return 0
+        # --assert-new-since: fresh iff the snapshot_id changed vs the baseline.
+        if sid == assert_new_since:
+            sys.stderr.write(
+                "jkl-resolve: STALE — target_name=%r snapshot_id %r is unchanged vs the "
+                "baseline; a re-exported historical snapshot is NOT a new collection\n"
+                % (target_name, sid)
+            )
+            return 6
+        return 0
+
+    sys.stdout.write(zpath + "\n")
     return code
 
 
