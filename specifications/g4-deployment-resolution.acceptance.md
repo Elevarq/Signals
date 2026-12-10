@@ -162,3 +162,79 @@ starts and the readiness decoupling is exercised), with no security override.
 (static assertion over `provision-k8s.sh`).
 
 **Expected Result:** Pass.
+
+---
+
+### TC-G4DR-10: G4-JKL export matching — behavioural, over the real resolver (normal + regression)
+
+**Rule:** G4DR-R007
+
+**Given:** representative export ZIPs named `<instance>-t<targetID>-<timestamp>.zip`
+for three targets (2 PostgreSQL + 1 MySQL), with target-ID order differing from
+configuration order, each carrying `metadata.json` (`target_name`/`engine`/
+`target_identity`).
+
+**When:** the ACTUAL production resolver `jkl_resolve_export.py` runs (the same
+function `provision-jkl.sh` invokes).
+
+**Then:** a target-name filename glob matches nothing (the old bug), while the
+resolver resolves every target by metadata `target_name` with the correct engine;
+a missing target export is rejected (exit 2).
+
+**Verified by:** `scripts/release-gates/ci-infra/jkl-export-match-test.sh` (CI job
+`jkl-export-match-selftest`), exercising the real resolver; plus a static wiring
+assertion in `deploy-resolver-test.sh` that `provision-jkl.sh` calls the shared
+resolver (no reimplementation).
+
+**Expected Result:** Pass.
+
+---
+
+### TC-G4DR-11: duplicate, ambiguous, malformed, stale and engine-mismatch rejection (failure/boundary)
+
+**Rule:** G4DR-R008
+
+**Given:** export sets exhibiting: same target_name + same identity at two
+timestamps; same target_name + different identity; missing `metadata.json`;
+malformed `metadata.json`; wrong engine; and a stale + a fresh export of the
+same target.
+
+**When:** the real resolver runs per case.
+
+**Then:** legitimate historical duplicates (same identity) resolve to the newest
+(exit 0); ambiguous identity (different identity) is rejected (exit 3);
+missing/malformed metadata is not matched (exit 2); engine mismatch is rejected
+(exit 4); and a stale export never wins over a fresh one. (Collection-freshness
+and partial-failure isolation are TC-G4DR-12.)
+
+**Verified by:** `scripts/release-gates/ci-infra/jkl-export-match-test.sh`
+(CI job `jkl-export-match-selftest`), exercising the real resolver.
+
+**Expected Result:** Pass — each negative is an actual non-zero rejection.
+
+---
+
+### TC-G4DR-12: collection freshness proven by snapshot_id change, not timestamps (normal + failure)
+
+**Rule:** G4DR-R009
+
+**Given:** export sets exhibiting a new snapshot_id (fresh), the same snapshot_id
+with a newer export timestamp, the same snapshot_id re-exported after restart, a
+partial-failure set (healthy advance / down stays stale), a recovery (restored
+target advances), and missing/malformed/ambiguous snapshot identity.
+
+**When:** the shared resolver runs `--print-snapshot-id` / `--assert-new-since`
+(the same function the gate `provision-jkl.sh` invokes).
+
+**Then:** a changed snapshot_id is fresh (exit 0) — even when the new id is
+lexically smaller than the baseline (inequality, not ordering); an unchanged
+snapshot_id is NOT fresh (exit 6) regardless of a newer timestamp or a restart
+re-export; partial failure advances healthy targets while the down target stays
+stale (exit 6); recovery advances the restored target (exit 0); and missing/
+malformed/ambiguous snapshot identity fails closed (exit 7).
+
+**Verified by:** `scripts/release-gates/ci-infra/jkl-export-match-test.sh`
+(CI job `jkl-export-match-selftest`), exercising the real resolver; and at runtime
+by `provision-jkl.sh` (baseline-then-advance per phase).
+
+**Expected Result:** Pass — freshness never relies on a timestamp.

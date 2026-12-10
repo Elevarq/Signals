@@ -69,6 +69,38 @@ assumption about resource names.
   independent of reachability without weakening the TLS policy. A leg-2 config
   the daemon rejects at validation, or one that relies on the insecure-TLS
   override, is a harness defect, not product evidence.
+- **G4DR-R007** — A provisioning gate MUST locate a target's scheduled export by
+  the authoritative identity INSIDE the artifact (`metadata.json` `target_name`),
+  never by assuming the target name appears in the export FILENAME. The product
+  names scheduled exports `<instance>-t<targetID>-<timestamp>.zip` (by numeric
+  target ID — `internal/export/scheduled.go`), so a filename pattern of the
+  target name never matches and yields a false "no export" (#929). Resolution is
+  performed by ONE shared production function (`jkl_resolve_export.py`) that both
+  the gate (`provision-jkl.sh`) and its behavioural regression invoke — never a
+  reimplemented equivalent. Verification is BEHAVIOURAL: the regression builds
+  representative export ZIPs and exercises the real resolver, and every negative
+  scenario demonstrates an actual non-zero rejection (#930).
+- **G4DR-R008** — Export resolution distinguishes legitimate historical
+  duplicates from ambiguous evidence. Multiple exports with the SAME `target_name`
+  AND the SAME `target_identity` (host/port/dbname/user), differing only by
+  snapshot timestamp, are legitimate history: the resolver returns the NEWEST, so
+  a stale export never masquerades as the fresh one. Multiple exports with the
+  same `target_name` but DIFFERENT `target_identity` are AMBIGUOUS and MUST be
+  rejected (the name maps to more than one source cluster). A zip with a missing
+  or malformed `metadata.json`, or an engine that does not match the expected
+  engine, MUST NOT satisfy a target assertion.
+- **G4DR-R009** — Collection FRESHNESS is proven ONLY by a change in the
+  snapshot's `id` (`snapshots.ndjson`), never by `collected_at`, `generated_at`,
+  filename timestamps, or filesystem mtime. A phase that must demonstrate a new
+  collection records each target's baseline snapshot_id BEFORE triggering the
+  cycle; a healthy target MUST advance to a snapshot_id that differs from its
+  baseline; an unavailable target's re-exported historical snapshot retains its
+  previous snapshot_id and MUST be classified STALE and NEVER counted as a new
+  collection. No ordering is assumed over snapshot_ids — freshness is inequality
+  vs the recorded baseline. A missing, malformed, or ambiguous (>1 distinct)
+  snapshot identity fails closed. Freshness is computed by the SAME shared
+  resolver (`jkl_resolve_export.py --assert-new-since`) the gate and its
+  behavioural regression invoke.
 
 ## Invariants
 
