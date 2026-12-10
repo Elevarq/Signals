@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# deploy-resolver-test.sh — regression for the #925 G4 Deployment resolver
+# (resolve-candidate-deployment.sh). Exercises the REAL helper with a stubbed
+# kubectl, covering: the actual chart-generated Deployment name; custom release
+# names + fullname overrides; zero matches; multiple matches; wrong candidate
+# image; and the successful rollout + readiness path (plus a readiness-failure
+# negative and an ownership-mismatch negative). Run as CI job
+# `deploy-resolver-selftest`. Spec: specifications/g4-deployment-resolution.md.
+set -uo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+helper="${here}/resolve-candidate-deployment.sh"
+pass=0; fail=0
+ok()   { echo "  OK  $1"; pass=$((pass + 1)); }
+bad()  { echo "  FAIL $1"; fail=$((fail + 1)); }
+
+work="$(mktemp -d)"; trap 'rm -rf "${work}"' EXIT
+
+# A stub `kubectl`: `get deploy ... -o json` prints $FIXTURE; `rollout status`
+# exits $ROLLOUT_RC; `wait` exits $WAIT_RC. Everything else exits 0.
+stub="${work}/kubectl"
+cat > "${stub}" <<'STUB'
+#!/usr/bin/env bash
+args="$*"
+case "$args" in
+  *"get deploy"*) cat "${FIXTURE}";;
+  *"rollout status"*) exit "${ROLLOUT_RC:-0}";;
+  *" wait "*|*"wait --for"*) exit "${WAIT_RC:-0}";;
+  *) exit 0;;
+esac
+STUB
+chmod +x "${stub}"
+export KUBECTL="${stub}"
+# shellcheck source=scripts/release-gates/ci-infra/resolve-candidate-deployment.sh
+. "${helper}"
+
+# Fixture builder: one Deployment item.
+deploy_item() { # name instance managed_by rel_name rel_ns container image
+  cat <<JSON
+{"metadata":{"name":"$1","labels":{"app.kubernetes.io/name":"signals","app.kubernetes.io/instance":"$2","app.kubernetes.io/managed-by":"$3"},"annotations":{"meta.helm.sh/release-name":"$4","meta.helm.sh/release-namespace":"$5"}},"spec":{"template":{"spec":{"containers":[{"name":"$6","image":"$7"}]}}}}
+JSON
+}
+list_json() { printf '{"items":[%s]}\n' "$1"; }
+
+# 1) actual chart-generated Deployment name (<release>-signals).
+export FIXTURE="${work}/f1.json"
+list_json "$(deploy_item signals-signals signals Helm signals signals-g4 signals signals-candidate:g4)" > "${FIXTURE}"
+out="$(resolve_candidate_deployment signals-g4 signals signals-candidate:g4)"; rc=$?
+if [ "$rc" = 0 ] && [ "$out" = "signals-signals" ]; then ok "resolves actual chart name 'signals-signals'"; else bad "actual chart name (rc=$rc out='$out')"; fi
+
+# 2) custom release name + fullname override — keyed on instance label, not a hardcoded name.
+export FIXTURE="${work}/f2.json"
+list_json "$(deploy_item acme-fullname-override acme Helm acme acme-ns signals signals-candidate:g4)" > "${FIXTURE}"
+out="$(resolve_candidate_deployment acme-ns acme signals-candidate:g4)"; rc=$?
+if [ "$rc" = 0 ] && [ "$out" = "acme-fullname-override" ]; then ok "resolves custom release + fullnameOverride"; else bad "custom release (rc=$rc out='$out')"; fi
+
+# 3) zero matching Deployments -> fail, actionable.
+export FIXTURE="${work}/f3.json"; list_json "" > "${FIXTURE}"
+err="$(resolve_candidate_deployment signals-g4 signals signals-candidate:g4 2>&1 >/dev/null)"; rc=$?
+if [ "$rc" != 0 ] && printf '%s' "$err" | grep -q "ZERO Deployments"; then ok "zero matches fails with actionable diagnostics"; else bad "zero matches (rc=$rc)"; fi
+
+# 4) multiple matching Deployments -> fail, lists both.
+export FIXTURE="${work}/f4.json"
+list_json "$(deploy_item signals-signals signals Helm signals signals-g4 signals signals-candidate:g4),$(deploy_item signals-extra signals Helm signals signals-g4 signals signals-candidate:g4)" > "${FIXTURE}"
+err="$(resolve_candidate_deployment signals-g4 signals signals-candidate:g4 2>&1 >/dev/null)"; rc=$?
+if [ "$rc" != 0 ] && printf '%s' "$err" | grep -q "signals-extra" && printf '%s' "$err" | grep -qi "expected exactly 1"; then ok "multiple matches fails and lists candidates"; else bad "multiple matches (rc=$rc)"; fi
+
+# 5) wrong candidate image -> fail.
+export FIXTURE="${work}/f5.json"
+list_json "$(deploy_item signals-signals signals Helm signals signals-g4 signals ghcr.io/elsewhere/signals:latest)" > "${FIXTURE}"
+err="$(resolve_candidate_deployment signals-g4 signals signals-candidate:g4 2>&1 >/dev/null)"; rc=$?
+if [ "$rc" != 0 ] && printf '%s' "$err" | grep -qi "expected the candidate"; then ok "wrong candidate image is rejected"; else bad "wrong image (rc=$rc)"; fi
+
+# 6a) successful rollout + readiness assertions.
+export FIXTURE="${work}/f6.json"
+list_json "$(deploy_item signals-signals signals Helm signals signals-g4 signals signals-candidate:g4)" > "${FIXTURE}"
+if ROLLOUT_RC=0 WAIT_RC=0 assert_deployment_ready signals-g4 signals signals-candidate:g4 >/dev/null 2>&1; then ok "assert_deployment_ready passes on healthy rollout + readiness"; else bad "ready-path should pass"; fi
+
+# 6b) readiness failure -> assert_deployment_ready fails (gate stays red).
+if ROLLOUT_RC=0 WAIT_RC=1 assert_deployment_ready signals-g4 signals signals-candidate:g4 >/dev/null 2>&1; then bad "readiness failure should NOT pass"; else ok "readiness failure fails the assertion"; fi
+
+# 7) ownership mismatch (not managed by this Helm release) -> fail.
+export FIXTURE="${work}/f7.json"
+list_json "$(deploy_item signals-signals signals Kustomize signals signals-g4 signals signals-candidate:g4)" > "${FIXTURE}"
+err="$(resolve_candidate_deployment signals-g4 signals signals-candidate:g4 2>&1 >/dev/null)"; rc=$?
+if [ "$rc" != 0 ] && printf '%s' "$err" | grep -qi "not owned by Helm release"; then ok "non-Helm-owned Deployment is rejected"; else bad "ownership mismatch (rc=$rc)"; fi
+
+echo "DEPLOY-RESOLVER SELFTEST: ${pass} passed, ${fail} failed"
+[ "${fail}" = 0 ] || exit 1
