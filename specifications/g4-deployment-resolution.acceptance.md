@@ -145,7 +145,7 @@ succeed.
 
 ---
 
-### TC-G4DR-09: leg-2 configures a daemon-valid unreachable target (boundary)
+### TC-G4DR-09: leg-2 uses a production-safe daemon-valid unreachable target (boundary)
 
 **Rule:** G4DR-R006
 
@@ -153,9 +153,10 @@ succeed.
 
 **When:** its helm `--set` flags are inspected.
 
-**Then:** whenever it sets a weak sslmode (`disable`/`allow`/`prefer`/`require`)
-it also passes `SIGNALS_ALLOW_INSECURE_PG_TLS=true` via `extraEnv`, so the daemon
-starts instead of fail-loud-exiting at config validation (#927).
+**Then:** leg 2 configures `sslmode=verify-full` (or `verify-ca`) with a
+`sslRootCertFile`, and does NOT set `SIGNALS_ALLOW_INSECURE_PG_TLS` or a weak
+sslmode — a production-safe config the daemon accepts at validation (so it
+starts and the readiness decoupling is exercised), with no security override.
 
 **Verified by:** `scripts/release-gates/ci-infra/deploy-resolver-test.sh`
 (static assertion over `provision-k8s.sh`).

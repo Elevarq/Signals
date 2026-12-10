@@ -59,11 +59,16 @@ assumption about resource names.
   assertion is never weakened or skipped.
 - **G4DR-R006** — The leg-2 unreachable-target configuration MUST be
   daemon-valid so the process starts and the readiness decoupling (#922) is
-  actually exercised. The daemon fail-loud-rejects any sslmode weaker than
-  `verify-ca` in non-prod unless `SIGNALS_ALLOW_INSECURE_PG_TLS=true`; therefore
-  when leg 2 configures a weak sslmode (`disable`/`allow`/`prefer`/`require`) it
-  MUST also pass that dev opt-in (via `extraEnv`). A leg-2 config the daemon
-  rejects at validation is a harness defect, not product evidence (#927).
+  actually exercised, using a PRODUCTION-SAFE TLS configuration — NOT a
+  security-policy override (#927). Leg 2 MUST use `sslmode=verify-full` (or
+  `verify-ca`) with `sslRootCertFile` pointing at a CA present in the image
+  (the bundled `ca-certificates`), and MUST NOT set
+  `SIGNALS_ALLOW_INSECURE_PG_TLS` or a weak sslmode. `verify-full` validates
+  offline (the CA is read only when a connection is built, which never succeeds
+  against the unreachable host), so the daemon starts and readiness is proven
+  independent of reachability without weakening the TLS policy. A leg-2 config
+  the daemon rejects at validation, or one that relies on the insecure-TLS
+  override, is a harness defect, not product evidence.
 
 ## Invariants
 

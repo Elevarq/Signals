@@ -73,17 +73,18 @@ echo "G4 K8s [leg 2/2]: helm upgrade with an UNREACHABLE configured target — m
 # can never be reached must not keep the pod out of Ready (the pre-#922 defect
 # would hang here forever). The target config must be DAEMON-VALID so the process
 # starts — otherwise it fail-loud-exits at config validation and never reaches the
-# readiness question (#927). The daemon correctly rejects any sslmode weaker than
-# verify-ca in non-prod unless the dev opt-in SIGNALS_ALLOW_INSECURE_PG_TLS=true is
-# set (env=dev is the chart default; the opt-in is passed via extraEnv, which is
-# not a chart-managed env name). So: a valid (require + dev opt-in) target whose
-# HOST is simply unreachable. Verified against the candidate binary: /readyz=200
-# while collection fails-loud on the host.
+# readiness question (#927). This uses a PRODUCTION-SAFE config — sslmode=verify-full
+# with a CA (the image's own ca-certificates bundle) — NOT a security-policy
+# override. verify-full validates offline (the CA file is only read when a
+# connection is built, which never succeeds here), so the daemon starts and the
+# target is simply unreachable. Verified against the candidate binary at env=prod:
+# /readyz=200 while collection fails-loud on the host. The CA path exists in the
+# image (Dockerfile: apk add ca-certificates).
 helm upgrade signals "${CANDIDATE_CHART_REF}" --version "${CANDIDATE_CHART_VERSION}" \
   --namespace "${NS}" --reuse-values \
   --set target.host=unreachable.invalid.example \
-  --set target.sslmode=require \
-  --set-json 'extraEnv=[{"name":"SIGNALS_ALLOW_INSECURE_PG_TLS","value":"true"}]' \
+  --set target.sslmode=verify-full \
+  --set target.sslRootCertFile=/etc/ssl/certs/ca-certificates.crt \
   --wait --timeout 180s
 assert_deployment_ready "${NS}" signals "${CANDIDATE_LOCAL_IMAGE}"
 

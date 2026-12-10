@@ -84,18 +84,19 @@ list_json "$(deploy_item signals-signals signals Kustomize signals signals-g4 si
 err="$(resolve_candidate_deployment signals-g4 signals signals-candidate:g4 2>&1 >/dev/null)"; rc=$?
 if [ "$rc" != 0 ] && printf '%s' "$err" | grep -qi "not owned by Helm release"; then ok "non-Helm-owned Deployment is rejected"; else bad "ownership mismatch (rc=$rc)"; fi
 
-# 8) TC-G4DR-09 (#927): leg-2's unreachable-target config must be daemon-valid —
-# if it sets a weak sslmode it MUST also pass the dev opt-in, else the daemon
-# fail-loud-exits at config validation before readiness can be exercised.
+# 8) TC-G4DR-09 (#927): leg-2's unreachable-target config must be daemon-valid AND
+# production-safe — verify-full/verify-ca with a CA, and NO insecure-TLS override
+# or weak sslmode. A weak sslmode would fail-loud at validation; the override
+# would be a security exception the gate must not rely on.
 pk8s="${here}/provision-k8s.sh"
-if grep -Eq -- '--set[ =]+target\.sslmode=(disable|allow|prefer|require)' "${pk8s}"; then
-  if grep -q 'SIGNALS_ALLOW_INSECURE_PG_TLS' "${pk8s}"; then
-    ok "leg-2 pairs a weak sslmode with the SIGNALS_ALLOW_INSECURE_PG_TLS dev opt-in"
-  else
-    bad "leg-2 sets a weak sslmode WITHOUT SIGNALS_ALLOW_INSECURE_PG_TLS (daemon will fail-loud, #927)"
-  fi
+if grep -q 'SIGNALS_ALLOW_INSECURE_PG_TLS' "${pk8s}"; then
+  bad "leg-2 must NOT use the SIGNALS_ALLOW_INSECURE_PG_TLS override (#927); use verify-full + CA"
+elif grep -Eq -- '--set[ =]+target\.sslmode=(disable|allow|prefer|require)' "${pk8s}"; then
+  bad "leg-2 sets a weak sslmode (daemon fail-loud at validation, #927); use verify-full + CA"
+elif grep -Eq -- '--set[ =]+target\.sslmode=verify-(full|ca)' "${pk8s}" && grep -Eq -- '--set[ =]+target\.sslRootCertFile=' "${pk8s}"; then
+  ok "leg-2 uses production-safe verify-full/verify-ca + sslRootCertFile, no override"
 else
-  ok "leg-2 uses no weak sslmode without opt-in (verify-ca/verify-full path, or opt-in paired)"
+  bad "leg-2 must configure verify-full/verify-ca + sslRootCertFile (#927)"
 fi
 
 echo "DEPLOY-RESOLVER SELFTEST: ${pass} passed, ${fail} failed"
