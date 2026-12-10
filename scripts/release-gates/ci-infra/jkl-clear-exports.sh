@@ -47,8 +47,29 @@ clear_qualification_exports() {
   if [ "$(basename "${dir}")" != "exports" ]; then
     echo "clear-exports: not a qualification export fixture (basename != 'exports'): '${dir}'" >&2; return 2
   fi
-  # Privileged, but strictly scoped: only *.zip directly in the fenced dir.
-  sudo rm -f -- "${dir}"/*.zip
+  # #933 symlink fence: the dir itself must not be a symlink, and NO parent
+  # component may be a symlink — otherwise a privileged delete could be redirected
+  # outside the provisioned fixture. Canonicalize and require it to equal the
+  # non-symlink-resolved absolute path; then act ONLY on the canonical path.
+  if [ -L "${dir}" ]; then
+    echo "clear-exports: refusing symlinked export directory: '${dir}'" >&2; return 2
+  fi
+  local abspath canon
+  abspath="$(python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "${dir}" 2>/dev/null)" || true
+  canon="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "${dir}" 2>/dev/null)" || true
+  if [ -z "${abspath}" ] || [ -z "${canon}" ]; then
+    echo "clear-exports: cannot canonicalize path: '${dir}'" >&2; return 2
+  fi
+  if [ "${abspath}" != "${canon}" ]; then
+    echo "clear-exports: refusing path with symlinked component(s) (abspath='${abspath}' canonical='${canon}')" >&2; return 2
+  fi
+  # Re-validate the canonical path still satisfies the fixture fence.
+  if [ ! -d "${canon}" ] || [ "$(basename "${canon}")" != "exports" ]; then
+    echo "clear-exports: canonical path is not the exports fixture: '${canon}'" >&2; return 2
+  fi
+  # Privileged, but strictly scoped: only *.zip directly in the validated
+  # canonical fixture dir (no recursion, no symlink indirection).
+  sudo rm -f -- "${canon}"/*.zip
 }
 
 # Direct invocation support: jkl-clear-exports.sh <exportdir>

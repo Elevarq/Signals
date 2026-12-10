@@ -31,6 +31,18 @@ if refused "/tmp/definitely/missing/exports"; then ok "refuses a non-existent di
 mkdir -p "${work}/notexports"; : > "${work}/notexports/keep.zip"
 if refused "${work}/notexports" && [ -f "${work}/notexports/keep.zip" ]; then ok "refuses wrong-basename dir and deletes nothing"; else bad "wrong-basename not refused / deleted"; fi
 
+# --- Part A (cont.): symlink fence (#933) — no privilege needed; function rejects pre-sudo ---
+base="$(cd "${work}" && pwd -P)"   # physical base so ONLY the explicit symlinks below matter
+# (i) the export directory itself is a symlink -> reject; the real target's file survives
+mkdir -p "${base}/sl-target"; : > "${base}/sl-target/outside.zip"
+ln -s "${base}/sl-target" "${base}/exports"     # a symlink NAMED 'exports' (passes basename)
+if refused "${base}/exports" && [ -f "${base}/sl-target/outside.zip" ]; then ok "refuses a symlinked export directory; file outside the fixture untouched"; else bad "symlinked export dir not refused / outside file deleted"; fi
+rm -f "${base}/exports"
+# (ii) a symlinked PARENT component -> reject; the real target's file survives
+mkdir -p "${base}/realparent/exports"; : > "${base}/realparent/exports/keep.zip"
+ln -s "${base}/realparent" "${base}/linkparent"
+if refused "${base}/linkparent/exports" && [ -f "${base}/realparent/exports/keep.zip" ]; then ok "refuses a symlinked PARENT component; file outside the fixture untouched"; else bad "symlinked parent not refused / file deleted"; fi
+
 # --- Part B: the permission defect + corrected fix (hosted Linux + passwordless sudo) ---
 if [ "$(uname -s)" = "Linux" ] && sudo -n true 2>/dev/null; then
   SIGUID=10001

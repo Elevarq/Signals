@@ -252,8 +252,10 @@ export directory owned by the signals uid (via `sudo chown`), with export ZIPs.
 a different, unprivileged qualification-runner uid.
 
 **Then:** fence-validation refuses an empty / non-absolute / `..` / system-or-`$HOME`
-/ wrong-basename / non-directory path (exit 2, deleting nothing); and on hosted
-Linux a bare `rm` by the non-owner runner FAILS (the #932 defect) while the fenced
+/ wrong-basename / non-directory path (exit 2, deleting nothing); refuses a
+symlinked export directory AND a symlinked PARENT component (exit 2) with files
+outside the fixture left untouched; and on hosted Linux a bare `rm` by the
+non-owner runner FAILS (the #932 defect) while the fenced
 `clear_qualification_exports` SUCCEEDS (the signals-uid-owned `*.zip` are removed).
 `provision-jkl.sh` clears via this function only — never an inline `rm`.
 

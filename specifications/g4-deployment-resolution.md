@@ -116,8 +116,12 @@ assumption about resource names.
   function the behavioural regression exercises — never a bare or inline `rm`. The
   function is privileged (`sudo`, because the dir is signals-uid-owned) but fenced
   so deletion cannot escape the provisioned fixture: it refuses an empty, non-
-  absolute, `..`-containing, system/`$HOME`, or non-`exports`-basename path and
-  removes only `*.zip` within the exact directory (no recursion). Harness-execution
+  absolute, `..`-containing, system/`$HOME`, or non-`exports`-basename path;
+  rejects a symlinked export directory OR any symlinked PARENT component
+  (canonicalizes the path and requires the realpath to equal the non-symlink
+  absolute path, then acts only on that canonical path); and removes only `*.zip`
+  within the exact directory (no recursion, no symlink indirection). A symlinked
+  path is rejected and files outside the fixture are never touched. Harness-execution
   only; no product or chart behaviour changes; no customer instruction requires
   privileged snapshot deletion (#932/#933).
 

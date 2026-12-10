@@ -27,6 +27,9 @@ net="g4jkl-net"
 work="$(mktemp -d)"
 exportdir="${work}/exports"
 mkdir -p "${exportdir}"
+# Canonicalize so the provisioned fixture is symlink-free (some runners put tmp
+# under a symlinked parent); the cleanup fence (#933) requires abspath==realpath.
+exportdir="$(cd "${exportdir}" && pwd -P)"
 chmod 0755 "${exportdir}"
 TOKEN="g4-jkl-local-only-token-abcdefghijklmnop"
 SIGNALS_UID=10001
