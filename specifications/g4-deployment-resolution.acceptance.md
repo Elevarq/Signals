@@ -142,3 +142,22 @@ succeed.
 **Verified by:** `scripts/release-gates/ci-infra/deploy-resolver-test.sh`.
 
 **Expected Result:** Pass (gate fails closed).
+
+---
+
+### TC-G4DR-09: leg-2 configures a daemon-valid unreachable target (boundary)
+
+**Rule:** G4DR-R006
+
+**Given:** `provision-k8s.sh` leg 2 (the unreachable-target upgrade).
+
+**When:** its helm `--set` flags are inspected.
+
+**Then:** whenever it sets a weak sslmode (`disable`/`allow`/`prefer`/`require`)
+it also passes `SIGNALS_ALLOW_INSECURE_PG_TLS=true` via `extraEnv`, so the daemon
+starts instead of fail-loud-exiting at config validation (#927).
+
+**Verified by:** `scripts/release-gates/ci-infra/deploy-resolver-test.sh`
+(static assertion over `provision-k8s.sh`).
+
+**Expected Result:** Pass.

@@ -57,6 +57,13 @@ assumption about resource names.
 - **G4DR-R005** — Both G4 legs assert rollout completion AND readiness on the
   resolved Deployment. A rollout or readiness failure fails the gate — the
   assertion is never weakened or skipped.
+- **G4DR-R006** — The leg-2 unreachable-target configuration MUST be
+  daemon-valid so the process starts and the readiness decoupling (#922) is
+  actually exercised. The daemon fail-loud-rejects any sslmode weaker than
+  `verify-ca` in non-prod unless `SIGNALS_ALLOW_INSECURE_PG_TLS=true`; therefore
+  when leg 2 configures a weak sslmode (`disable`/`allow`/`prefer`/`require`) it
+  MUST also pass that dev opt-in (via `extraEnv`). A leg-2 config the daemon
+  rejects at validation is a harness defect, not product evidence (#927).
 
 ## Invariants
 

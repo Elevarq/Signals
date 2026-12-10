@@ -71,11 +71,19 @@ assert_deployment_ready "${NS}" signals "${CANDIDATE_LOCAL_IMAGE}"
 echo "G4 K8s [leg 2/2]: helm upgrade with an UNREACHABLE configured target — must STILL become Ready (#922)"
 # Readiness must be independent of target reachability: configuring a target that
 # can never be reached must not keep the pod out of Ready (the pre-#922 defect
-# would hang here forever). sslmode=disable avoids the prod-TLS gate for the test.
+# would hang here forever). The target config must be DAEMON-VALID so the process
+# starts — otherwise it fail-loud-exits at config validation and never reaches the
+# readiness question (#927). The daemon correctly rejects any sslmode weaker than
+# verify-ca in non-prod unless the dev opt-in SIGNALS_ALLOW_INSECURE_PG_TLS=true is
+# set (env=dev is the chart default; the opt-in is passed via extraEnv, which is
+# not a chart-managed env name). So: a valid (require + dev opt-in) target whose
+# HOST is simply unreachable. Verified against the candidate binary: /readyz=200
+# while collection fails-loud on the host.
 helm upgrade signals "${CANDIDATE_CHART_REF}" --version "${CANDIDATE_CHART_VERSION}" \
   --namespace "${NS}" --reuse-values \
   --set target.host=unreachable.invalid.example \
-  --set target.sslmode=disable \
+  --set target.sslmode=require \
+  --set-json 'extraEnv=[{"name":"SIGNALS_ALLOW_INSECURE_PG_TLS","value":"true"}]' \
   --wait --timeout 180s
 assert_deployment_ready "${NS}" signals "${CANDIDATE_LOCAL_IMAGE}"
 

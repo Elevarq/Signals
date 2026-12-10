@@ -1258,3 +1258,4 @@ is #865 (SE-R017), a dependency.
 | G4DR-R003 | Resolved Deployment must be owned by the installed Helm release in the namespace | deploy-resolver-test.sh | COVERED | BEHAVIORAL | managed-by=Helm + meta.helm.sh/release-name+namespace; TC-G4DR-05. |
 | G4DR-R004 | Resolved Deployment's signals container must run the intended candidate image | deploy-resolver-test.sh | COVERED | BEHAVIORAL | TC-G4DR-06. |
 | G4DR-R005 | Both G4 legs assert rollout + readiness on the resolved Deployment; failure fails the gate | deploy-resolver-test.sh | COVERED | BEHAVIORAL | assert_deployment_ready; TC-G4DR-07/08; not weakened. |
+| G4DR-R006 | Leg-2 unreachable-target config must be daemon-valid (weak sslmode paired with SIGNALS_ALLOW_INSECURE_PG_TLS dev opt-in) | deploy-resolver-test.sh | COVERED | BEHAVIORAL | TC-G4DR-09; #927 static guard over provision-k8s.sh; verified vs candidate binary (/readyz 200). |
