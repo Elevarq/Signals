@@ -104,10 +104,22 @@ assumption about resource names.
 
 - **G4DR-R010** — The G4-JKL harness chowns the shared export directory to the
   signals uid so the collector container can write exports; the runner therefore
-  cannot delete that directory's contents. Any step that clears the export
-  directory between phases (restart, partial-failure) MUST do so with `sudo`, or
-  the gate aborts `Permission denied` once JKL reaches those phases. This is a
-  harness-execution invariant; it changes no product or chart behaviour (#932).
+  cannot delete that directory's contents. Clearing the export directory between
+  phases is NECESSARY (not optional): with `export_on_collect` the daemon writes
+  one export per target per cycle and does not prune to exactly-one-per-target, so
+  exports accumulate across phases; combined with the `min_snapshot_interval`
+  throttle, the resolver's newest-wins can then resolve a HEALTHY target to a
+  throttle-reused snapshot_id equal to the baseline and mis-classify it STALE
+  (verified empirically against candidate #5: with no cleanup all three targets
+  reported stale in partial failure). The clear MUST go through the single shared,
+  fenced function `clear_qualification_exports` (jkl-clear-exports.sh) — the same
+  function the behavioural regression exercises — never a bare or inline `rm`. The
+  function is privileged (`sudo`, because the dir is signals-uid-owned) but fenced
+  so deletion cannot escape the provisioned fixture: it refuses an empty, non-
+  absolute, `..`-containing, system/`$HOME`, or non-`exports`-basename path and
+  removes only `*.zip` within the exact directory (no recursion). Harness-execution
+  only; no product or chart behaviour changes; no customer instruction requires
+  privileged snapshot deletion (#932/#933).
 
 ## Invariants
 

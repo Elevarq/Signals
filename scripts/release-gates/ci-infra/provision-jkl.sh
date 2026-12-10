@@ -39,6 +39,10 @@ cleanup() {
 }
 # shellcheck source=scripts/release-gates/ci-infra/capture-gate-diagnostics.sh
 . "$(dirname "$0")/capture-gate-diagnostics.sh"
+# #932/#933: the fenced, privileged export-dir cleanup (clear_qualification_exports)
+# — the SAME function the behavioural regression (jkl-clear-exports-test.sh) exercises.
+# shellcheck source=scripts/release-gates/ci-infra/jkl-clear-exports.sh
+. "$(dirname "$0")/jkl-clear-exports.sh"
 # Capture diagnostics (container logs/state, mounts) BEFORE teardown, preserving
 # the original exit code (#923).
 on_exit() { local rc=$?; capture_gate_diagnostics g4-jkl || true; cleanup; exit "${rc}"; }
@@ -193,9 +197,10 @@ z1="$(find "${exportdir}" -name '*.zip' | head -1)"
 sudo -u "#${CONSUMER_UID}" test -r "$z1" || { echo "G4 JKL: FAIL — consumer uid cannot read exports" >&2; exit 1; }
 
 echo "G4 JKL: restart Signals; targets persist AND a new cycle produces NEW snapshot_ids"
-# exportdir is chowned to SIGNALS_UID (so the container can write exports); the
-# runner cannot delete its contents, so clearing between phases needs sudo (#932).
-sudo rm -f "${exportdir}"/*.zip
+# Clear the fenced export fixture so this phase's freshness evaluates a clean
+# per-target set (necessary: exports accumulate across cycles — see
+# jkl-clear-exports.sh). Privileged (dir is signals-uid-owned) but fence-scoped.
+clear_qualification_exports "${exportdir}"
 docker restart g4-signals >/dev/null
 for _ in $(seq 1 30); do curl -fsS "http://127.0.0.1:38091/livez" >/dev/null 2>&1 && break; sleep 2; done
 sc status | grep -q pg-primary || { echo "G4 JKL: FAIL — targets did not persist across restart" >&2; exit 1; }
@@ -210,7 +215,7 @@ base_pp="$(sid_of pg-primary)"; base_pr="$(sid_of pg-reporting)"; base_mo="$(sid
 
 echo "G4 JKL: partial failure — one target down; healthy advance, down stays stale (SIGNALS-R033)"
 docker rm -f g4-pg2 >/dev/null   # pg-reporting unavailable
-sudo rm -f "${exportdir}"/*.zip   # #932: exportdir owned by SIGNALS_UID
+clear_qualification_exports "${exportdir}"   # #932: fenced privileged cleanup
 sc collect >/dev/null 2>&1 || true
 for _ in $(seq 1 30); do
   have_zip pg-primary && have_zip mysql-orders && break

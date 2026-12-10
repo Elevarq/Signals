@@ -241,19 +241,26 @@ by `provision-jkl.sh` (baseline-then-advance per phase).
 
 ---
 
-### TC-G4DR-13: JKL clears the signals-uid-owned export dir with sudo (boundary)
+### TC-G4DR-13: JKL export-dir cleanup — fenced, shared, behaviourally verified (boundary/failure)
 
 **Rule:** G4DR-R010
 
-**Given:** `provision-jkl.sh` chowns `exportdir` to the signals uid.
+**Given:** the shared `clear_qualification_exports` function and a representative
+export directory owned by the signals uid (via `sudo chown`), with export ZIPs.
 
-**When:** its between-phase export-directory clears are inspected.
+**When:** the ACTUAL function runs (the same one `provision-jkl.sh` invokes), under
+a different, unprivileged qualification-runner uid.
 
-**Then:** they use `sudo rm` (never a bare `rm`), so the runner can clear the
-signals-uid-owned directory and the restart/partial-failure phases are reachable.
+**Then:** fence-validation refuses an empty / non-absolute / `..` / system-or-`$HOME`
+/ wrong-basename / non-directory path (exit 2, deleting nothing); and on hosted
+Linux a bare `rm` by the non-owner runner FAILS (the #932 defect) while the fenced
+`clear_qualification_exports` SUCCEEDS (the signals-uid-owned `*.zip` are removed).
+`provision-jkl.sh` clears via this function only — never an inline `rm`.
 
-**Verified by:** `scripts/release-gates/ci-infra/deploy-resolver-test.sh` (static
-invariant); filesystem-permission behaviour is validated at runtime by the
-canonical AMD64 G4-JKL run.
+**Verified by:** `scripts/release-gates/ci-infra/jkl-clear-exports-test.sh` (CI job
+`jkl-clear-exports-selftest`), exercising the real function — fence refusals run
+anywhere; the permission defect/fix runs on hosted Linux + passwordless sudo (an
+explicit SKIP elsewhere). Plus a static wiring assertion in `deploy-resolver-test.sh`.
 
-**Expected Result:** Pass.
+**Expected Result:** Pass — fence refusals deterministic; on Linux the bare rm
+fails and the fenced cleanup succeeds.
