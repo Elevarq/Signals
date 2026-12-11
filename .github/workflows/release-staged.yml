@@ -43,9 +43,11 @@ jobs:
           fetch-depth: 0
       - name: G1 lineage — refuse a candidate off the recovery baseline
         run: bash scripts/release-gates/check-lineage.sh HEAD
-      - name: Record source SHA
+      - name: Record source SHA + build date
         id: src
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: go.mod
@@ -59,8 +61,26 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # #951/#954: derive the OCI identification labels (legacy release.yml
+      # parity) so the published manifest is self-describing without a pull.
+      - name: Derive OCI image labels (legacy parity)
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302  # v6.2.0
+        with:
+          images: ${{ env.IMAGE_NAME }}
+          labels: |
+            org.opencontainers.image.title=signals
+            org.opencontainers.image.description=Open-source PostgreSQL diagnostic signal collector - local-first, no data egress.
+            org.opencontainers.image.version=${{ inputs.version }}
+            org.opencontainers.image.revision=${{ steps.src.outputs.sha }}
+            org.opencontainers.image.licenses=BSD-3-Clause
+            org.opencontainers.image.vendor=Elevarq
+            org.opencontainers.image.documentation=https://github.com/Elevarq/signals/blob/main/README.md
       # Build + push the image ONCE to a STAGING tag (not a customer tag). From
       # here it is addressed by its immutable digest; the staging tag is a handle.
+      # #951: pass VERSION/COMMIT/DATE build-args so the baked binary reports the
+      # authorized release identity (not the un-injected `dev` fallback). Identity
+      # derives from the authorized workflow_dispatch input + the real source SHA.
       - name: Build + push staged image (multi-arch, SBOM + SLSA provenance)
         id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
@@ -69,6 +89,11 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ env.IMAGE_NAME }}:${{ inputs.version }}-staging
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ inputs.version }}
+            COMMIT=${{ steps.src.outputs.sha }}
+            DATE=${{ steps.src.outputs.date }}
           provenance: mode=max
           sbom: true
       - name: Install helm
@@ -100,10 +125,11 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
           SRC_SHA: ${{ steps.src.outputs.sha }}
+          BUILD_DATE: ${{ steps.src.outputs.date }}
         run: |
           set -euo pipefail
           mkdir -p dist
-          LD="-X github.com/elevarq/signals/internal/safety.Version=${VERSION} -X github.com/elevarq/signals/internal/safety.Commit=${SRC_SHA::8}"
+          LD="-X github.com/elevarq/signals/internal/safety.Version=${VERSION} -X github.com/elevarq/signals/internal/safety.Commit=${SRC_SHA::8} -X github.com/elevarq/signals/internal/safety.BuildDate=${BUILD_DATE}"
           for goos in linux darwin; do
             for goarch in amd64 arm64; do
               GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 go build -ldflags "$LD" -o "dist/signals-${goos}-${goarch}" ./cmd/signals
