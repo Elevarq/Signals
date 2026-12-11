@@ -159,7 +159,7 @@ sc() { docker run --rm --network "${net}" "${CANDIDATE_IMAGE_DIGEST}" signalsctl
 sc status >/dev/null || { echo "G4 JKL: FAIL — external signalsctl admin not reachable" >&2; exit 1; }
 
 echo "G4 JKL: collect from all three targets + verify per-target engine identity"
-sc collect >/dev/null 2>&1 || true
+sc collect >/dev/null 2>&1 || { echo "G4 JKL: FAIL — signalsctl collect failed" >&2; exit 1; }
 assert_exports() {
   local phase="$1"
   for _ in $(seq 1 30); do
@@ -223,7 +223,7 @@ clear_qualification_exports "${exportdir}"
 docker restart g4-signals >/dev/null
 for _ in $(seq 1 30); do curl -fsS "http://127.0.0.1:38091/livez" >/dev/null 2>&1 && break; sleep 2; done
 sc status | grep -q pg-primary || { echo "G4 JKL: FAIL — targets did not persist across restart" >&2; exit 1; }
-sc collect >/dev/null 2>&1 || true
+sc collect >/dev/null 2>&1 || { echo "G4 JKL: FAIL — signalsctl collect failed" >&2; exit 1; }
 assert_exports after-restart
 # A SUCCESSFUL post-restart collection advances every (healthy) target to a new
 # snapshot_id — persistence AND freshness, not persistence alone.
@@ -235,7 +235,7 @@ base_pp="$(sid_of pg-primary)"; base_pr="$(sid_of pg-reporting)"; base_mo="$(sid
 echo "G4 JKL: partial failure — one target down; healthy advance, down stays stale (SIGNALS-R033)"
 docker rm -f g4-pg2 >/dev/null   # pg-reporting unavailable
 clear_qualification_exports "${exportdir}"   # #932: fenced privileged cleanup
-sc collect >/dev/null 2>&1 || true
+sc collect >/dev/null 2>&1 || { echo "G4 JKL: FAIL — signalsctl collect failed" >&2; exit 1; }
 for _ in $(seq 1 30); do
   have_zip pg-primary && have_zip mysql-orders && break
   sleep 2
