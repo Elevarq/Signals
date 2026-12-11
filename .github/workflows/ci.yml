@@ -894,8 +894,19 @@ jobs:
       - name: G4/G5 provisioning-evidence verifier behavioural + wiring selftest
         run: bash scripts/release-gates/reviewer/verify-provision-evidence-test.sh
 
+  # #943: regression for the G3-producer harness (socket-ping readiness race +
+  # on-argv DB password, config-perms umask leak, #955 sig hex-decode, #956
+  # pinned-key guard) — the live-DB gate harness not covered by #934/#942.
+  g3-producer-readiness-selftest:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: G3 producer readiness/credential regression
+        run: bash scripts/release-gates/ci-infra/g3-producer-readiness-test.sh
+
   ci-gate:
-    needs: [test, integration-pg, integration-timescaledb, integration-mysql, integration-mariadb, integration-clickhouse, integration-clickhouse-replicated, integration-singlestore, built-image-smoke, security-scan, g3-verifier-negatives, g3-producer-verifier-compat, integration-mysql-replica-lag, gate-diagnostics-selftest, deploy-resolver-selftest, jkl-export-match-selftest, jkl-clear-exports-selftest, jkl-db-readiness-selftest, qualification-selftest, qualification-orchestration-selftest, g5-storage-harness-selftest, g1-inbound-listener-selftest, provision-evidence-selftest]
+    needs: [test, integration-pg, integration-timescaledb, integration-mysql, integration-mariadb, integration-clickhouse, integration-clickhouse-replicated, integration-singlestore, built-image-smoke, security-scan, g3-verifier-negatives, g3-producer-verifier-compat, integration-mysql-replica-lag, gate-diagnostics-selftest, deploy-resolver-selftest, jkl-export-match-selftest, jkl-clear-exports-selftest, jkl-db-readiness-selftest, qualification-selftest, qualification-orchestration-selftest, g5-storage-harness-selftest, g1-inbound-listener-selftest, provision-evidence-selftest, g3-producer-readiness-selftest]
     if: always()
     runs-on: ubuntu-24.04
     steps:
@@ -924,6 +935,7 @@ jobs:
           RESULT_G5HARNESS: ${{ needs.g5-storage-harness-selftest.result }}
           RESULT_G1LISTENER: ${{ needs.g1-inbound-listener-selftest.result }}
           RESULT_PROVEVIDENCE: ${{ needs.provision-evidence-selftest.result }}
+          RESULT_G3PRODREADY: ${{ needs.g3-producer-readiness-selftest.result }}
         run: |
           set -euo pipefail
           echo "test=$RESULT_TEST integration-pg=$RESULT_PG integration-timescaledb=$RESULT_TSDB integration-mysql=$RESULT_MYSQL integration-mariadb=$RESULT_MARIADB integration-clickhouse=$RESULT_CLICKHOUSE integration-clickhouse-replicated=$RESULT_CLICKHOUSE_REPL integration-singlestore=$RESULT_SINGLESTORE built-image-smoke=$RESULT_SMOKE security-scan=$RESULT_SECURITY"
@@ -951,7 +963,8 @@ jobs:
             "qualification-orchestration-selftest:$RESULT_QUALORCH" \
             "g5-storage-harness-selftest:$RESULT_G5HARNESS" \
             "g1-inbound-listener-selftest:$RESULT_G1LISTENER" \
-            "provision-evidence-selftest:$RESULT_PROVEVIDENCE"; do
+            "provision-evidence-selftest:$RESULT_PROVEVIDENCE" \
+            "g3-producer-readiness-selftest:$RESULT_G3PRODREADY"; do
             name="${pair%%:*}"
             res="${pair#*:}"
             if [ "$res" != "success" ]; then
