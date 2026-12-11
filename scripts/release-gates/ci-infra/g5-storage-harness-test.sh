@@ -15,9 +15,14 @@ bad() { echo "  FAIL $1"; fail=$((fail + 1)); }
 [ -f "$ps" ] || { echo "provision-storage.sh not found"; exit 1; }
 code="$(grep -vE '^\s*#' "$ps")"   # executable lines only (ignore explanatory comments)
 
-# 1) least-privilege target — never the postgres superuser (Signals hard-refuses rolsuper)
-if printf '%s' "$code" | grep -q 'postgres://signals_ro:'; then ok "G5 target DSN uses the least-priv signals_ro role"; else bad "G5 target DSN does not use signals_ro"; fi
-if printf '%s' "$code" | grep -q 'postgres://postgres:'; then bad "G5 still targets the postgres SUPERUSER (Signals refuses rolsuper)"; else ok "G5 does not target the postgres superuser"; fi
+# 1) least-privilege target declared via CONFIG + password_env — never the
+#    postgres superuser, never a DSN-embedded password (candidate add-target
+#    rejects a DSN password, CONNECT-FC006/#950).
+if printf '%s' "$code" | grep -q 'user: signals_ro'; then ok "G5 config target uses the least-priv signals_ro role"; else bad "G5 config target does not use signals_ro"; fi
+if printf '%s' "$code" | grep -q 'password_env: PGPW'; then ok "G5 supplies credentials via password_env (product-supported source)"; else bad "G5 does not use password_env (config credential source)"; fi
+if printf '%s' "$code" | grep -q 'user: postgres'; then bad "G5 config target is the postgres SUPERUSER (Signals refuses rolsuper)"; else ok "G5 config target is not the postgres superuser"; fi
+if printf '%s' "$code" | grep -qE 'postgres://[^@ ]*:[^@ ]*@'; then bad "G5 uses a DSN with an embedded password (candidate add-target rejects it, #950)"; else ok "G5 uses no DSN with an embedded password"; fi
+if printf '%s' "$code" | grep -q 'signalsctl .*add-target'; then bad "G5 still calls signalsctl add-target (use config + password_env, #950)"; else ok "G5 registers via config, not signalsctl add-target"; fi
 
 # 2) authenticated readiness + least-priv provisioning via the shared #934 helpers
 if printf '%s' "$code" | grep -q 'jkl-db-readiness.sh'; then ok "G5 sources the shared DB-readiness helpers"; else bad "G5 does not source jkl-db-readiness.sh"; fi
@@ -25,11 +30,11 @@ for fn in pg_server_ready pg_provision_ro pg_verify_ro; do
   if printf '%s' "$code" | grep -q "$fn"; then ok "G5 calls ${fn} (authenticated readiness/provisioning)"; else bad "G5 does not call ${fn}"; fi
 done
 
-# 3) add-target / collect must FAIL LOUD (no `|| true` swallow on them)
-if printf '%s' "$code" | grep -E 'signalsctl .*(add-target|collect)' | grep -q '|| true'; then
-  bad "G5 add-target/collect still swallowed with '|| true'"
+# 3) collect must FAIL LOUD (no `|| true` swallow)
+if printf '%s' "$code" | grep -E 'signalsctl .*collect' | grep -q '|| true'; then
+  bad "G5 collect still swallowed with '|| true'"
 else
-  ok "G5 add-target/collect are fail-loud (no '|| true' swallow)"
+  ok "G5 collect is fail-loud (no '|| true' swallow)"
 fi
 
 # 4) target registration verified before expecting an export
