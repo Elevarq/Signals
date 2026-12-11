@@ -132,6 +132,40 @@ func TestMetadataEmptyObservationNotInvented(t *testing.T) {
 	}
 }
 
+// exportZipAll runs ONE export and returns every entry's raw bytes, so a test can
+// compare the manifest-listed hash and the hashed file from the SAME archive.
+// metadata.json carries a wall-clock generated_at (export.go), so hashing it from
+// one export and reading the manifest hash from a SECOND export is nondeterministic
+// — two exports that straddle an RFC3339 one-second tick differ (#953). Within a
+// single export, writeManifest hashes the exact bytes written, so the manifest
+// always lists the hash of its own metadata.json.
+func exportZipAll(t *testing.T, store *db.DB, opts Options) map[string][]byte {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := NewBuilder(store, "inst").WriteTo(&buf, opts); err != nil {
+		t.Fatalf("WriteTo: %v", err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+	if err != nil {
+		t.Fatalf("zip.NewReader: %v", err)
+	}
+	out := make(map[string][]byte, len(zr.File))
+	for _, f := range zr.File {
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatalf("open %s: %v", f.Name, err)
+		}
+		var b bytes.Buffer
+		_, err = b.ReadFrom(rc)
+		rc.Close()
+		if err != nil {
+			t.Fatalf("read %s: %v", f.Name, err)
+		}
+		out[f.Name] = b.Bytes()
+	}
+	return out
+}
+
 // TC-MKR-16: the new identity fields are inside the signed manifest (integrity).
 func TestMetadataIdentityFieldsAreSigned(t *testing.T) {
 	store := openReportTestDB(t)
@@ -142,7 +176,16 @@ func TestMetadataIdentityFieldsAreSigned(t *testing.T) {
 	seedIdentitySnap(t, store, "pg-1", pg, "postgresql", "PostgreSQL 16.4 on x86_64",
 		map[string]string{"timescaledb": "2.27.2"})
 
-	manifest := exportJSONFile(t, store, Options{TargetID: pg}, "manifest.json")
+	// #953: read the manifest AND the metadata.json bytes from the SAME export —
+	// metadata.json embeds a wall-clock generated_at, so comparing across two
+	// separate exports flaked when they straddled a one-second tick on a loaded
+	// CI runner. The property under test is unchanged (and not weakened): the
+	// manifest lists the sha256 of the metadata.json actually in this archive.
+	arc := exportZipAll(t, store, Options{TargetID: pg})
+	var manifest map[string]any
+	if err := json.Unmarshal(arc["manifest.json"], &manifest); err != nil {
+		t.Fatalf("manifest.json decode: %v", err)
+	}
 	files, ok := manifest["files"].(map[string]any)
 	if !ok {
 		t.Fatalf("manifest.files is not the v3 map: %T", manifest["files"])
@@ -151,7 +194,10 @@ func TestMetadataIdentityFieldsAreSigned(t *testing.T) {
 	if !listed {
 		t.Fatal("manifest does not list metadata.json — the identity block would be unsigned")
 	}
-	raw := rawExportFile(t, store, Options{TargetID: pg}, "metadata.json")
+	raw := arc["metadata.json"]
+	if len(raw) == 0 {
+		t.Fatal("export archive contains no metadata.json")
+	}
 	got := hex.EncodeToString(sha256Sum(raw))
 	if got != want {
 		t.Errorf("metadata.json sha256 %s != manifest-listed %s — identity block not covered by the signed manifest", got, want)
