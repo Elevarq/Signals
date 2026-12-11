@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://elevarq.com/signals/qualification/evidence-schema.json",
+  "title": "Signals qualification evidence + decision (the #935<->#936 interface)",
+  "description": "Schema version 1. Two document kinds share this file: a per-gate evidence document (gate-evidence) emitted by each parallel qualify-candidate gate job, and the aggregate qualification-decision emitted by the fail-closed aggregator. The schema is the stable contract #936 (requalification + promotion) consumes; it is versioned and must not change incompatibly without bumping schema_version.",
+  "oneOf": [
+    { "$ref": "#/$defs/gateEvidence" },
+    { "$ref": "#/$defs/decision" }
+  ],
+  "$defs": {
+    "candidate": {
+      "type": "object",
+      "required": ["image_digest", "chart_digest", "build_source_sha", "build_run_id"],
+      "properties": {
+        "image_digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+        "chart_digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+        "build_source_sha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+        "build_run_id": { "type": "string", "minLength": 1 },
+        "artifact_inventory_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
+    "gateEvidence": {
+      "type": "object",
+      "required": ["schema_version", "gate", "result", "candidate", "qualification", "artifact_inventory_sha256"],
+      "properties": {
+        "schema_version": { "const": "1" },
+        "gate": { "type": "string", "enum": ["G1", "G2", "G3", "G4", "G5", "G6"] },
+        "result": { "type": "string", "enum": ["success", "failure"] },
+        "candidate": { "$ref": "#/$defs/candidate" },
+        "qualification": {
+          "type": "object",
+          "required": ["harness_sha", "gate_contract_version", "run_id"],
+          "properties": {
+            "harness_sha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+            "gate_contract_version": { "type": "string", "minLength": 1 },
+            "run_id": { "type": "string", "minLength": 1 },
+            "run_url": { "type": "string" }
+          }
+        },
+        "artifact_inventory_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "diagnostics_artifact": { "type": "string" }
+      }
+    },
+    "decision": {
+      "type": "object",
+      "required": ["schema_version", "decision", "candidate", "mandatory_gates", "gates", "all_mandatory_satisfied", "rejected_reasons"],
+      "properties": {
+        "schema_version": { "const": "1" },
+        "decision": { "type": "string", "enum": ["qualified", "rejected"] },
+        "candidate": { "$ref": "#/$defs/candidate" },
+        "inventory_verified": { "type": "boolean" },
+        "artifact_inventory_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "qualification": { "type": "object" },
+        "mandatory_gates": { "type": "array", "items": { "type": "string" } },
+        "gates": { "type": "object" },
+        "all_mandatory_satisfied": { "type": "boolean" },
+        "rejected_reasons": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  }
+}

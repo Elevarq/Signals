@@ -838,8 +838,20 @@ jobs:
       - name: G4-JKL DB-fixture readiness behavioural selftest
         run: bash scripts/release-gates/ci-infra/jkl-db-readiness-test.sh
 
+  # #935: BEHAVIOURAL regression for the candidate-qualification shared scripts
+  # (inventory verification + fail-closed aggregation + evidence schema) and static
+  # structure assertions over qualify-candidate.yml (parallel independent gates,
+  # no rebuild, no promotion). The stable #935<->#936 interface.
+  qualification-selftest:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Candidate-qualification behavioural + structure selftest
+        run: bash scripts/release-gates/qualification/qualification-selftest.sh
+
   ci-gate:
-    needs: [test, integration-pg, integration-timescaledb, integration-mysql, integration-mariadb, integration-clickhouse, integration-clickhouse-replicated, integration-singlestore, built-image-smoke, security-scan, g3-verifier-negatives, g3-producer-verifier-compat, integration-mysql-replica-lag, gate-diagnostics-selftest, deploy-resolver-selftest, jkl-export-match-selftest, jkl-clear-exports-selftest, jkl-db-readiness-selftest]
+    needs: [test, integration-pg, integration-timescaledb, integration-mysql, integration-mariadb, integration-clickhouse, integration-clickhouse-replicated, integration-singlestore, built-image-smoke, security-scan, g3-verifier-negatives, g3-producer-verifier-compat, integration-mysql-replica-lag, gate-diagnostics-selftest, deploy-resolver-selftest, jkl-export-match-selftest, jkl-clear-exports-selftest, jkl-db-readiness-selftest, qualification-selftest]
     if: always()
     runs-on: ubuntu-24.04
     steps:
@@ -863,6 +875,7 @@ jobs:
           RESULT_JKLMATCH: ${{ needs.jkl-export-match-selftest.result }}
           RESULT_JKLCLEAR: ${{ needs.jkl-clear-exports-selftest.result }}
           RESULT_JKLDBREADY: ${{ needs.jkl-db-readiness-selftest.result }}
+          RESULT_QUALSELF: ${{ needs.qualification-selftest.result }}
         run: |
           set -euo pipefail
           echo "test=$RESULT_TEST integration-pg=$RESULT_PG integration-timescaledb=$RESULT_TSDB integration-mysql=$RESULT_MYSQL integration-mariadb=$RESULT_MARIADB integration-clickhouse=$RESULT_CLICKHOUSE integration-clickhouse-replicated=$RESULT_CLICKHOUSE_REPL integration-singlestore=$RESULT_SINGLESTORE built-image-smoke=$RESULT_SMOKE security-scan=$RESULT_SECURITY"
@@ -885,7 +898,8 @@ jobs:
             "deploy-resolver-selftest:$RESULT_DEPLOYRES" \
             "jkl-export-match-selftest:$RESULT_JKLMATCH" \
             "jkl-clear-exports-selftest:$RESULT_JKLCLEAR" \
-            "jkl-db-readiness-selftest:$RESULT_JKLDBREADY"; do
+            "jkl-db-readiness-selftest:$RESULT_JKLDBREADY" \
+            "qualification-selftest:$RESULT_QUALSELF"; do
             name="${pair%%:*}"
             res="${pair#*:}"
             if [ "$res" != "success" ]; then

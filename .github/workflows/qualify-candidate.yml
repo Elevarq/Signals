@@ -1,0 +1,431 @@
+name: Qualify an existing immutable candidate (parallel G1-G6, no rebuild)
+
+# #935 (umbrella #931). Qualifies an EXISTING immutable candidate — identified by
+# its build-stage artifact inventory — WITHOUT rebuilding, running the gates as
+# INDEPENDENT PARALLEL jobs so one gate's failure never blocks the others, and
+# aggregating a FAIL-CLOSED decision. It reuses the same gate scripts the serial
+# release-staged.yml qualify job runs; it changes only the orchestration. It does
+# NOT promote (promotion is owner-authorized, #936).
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: Release version the candidate was built as (e.g. v2.0.0-beta.4)
+        required: true
+      image_digest:
+        description: Candidate image digest (sha256:... or name@sha256:...)
+        required: true
+      chart_digest:
+        description: Candidate OCI chart digest (sha256:...)
+        required: true
+      chart_version:
+        description: Candidate chart version (immutable; pulled by digest-equivalent version)
+        required: true
+      build_source_sha:
+        description: Full 40-hex source SHA the candidate was built from
+        required: true
+      build_run_id:
+        description: The ORIGINAL build-stage workflow run id (authoritative inventory source)
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  IMAGE_NAME: ghcr.io/elevarq/signals
+  MANDATORY_GATES: G1,G2,G3,G4,G5,G6
+  GATE_CONTRACT_VERSION: "1"
+
+jobs:
+  # --- Requirement 1: VERIFY the dispatched identity against build evidence -----
+  verify-inventory:
+    name: Verify candidate identity against the original build inventory
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read   # download the build run's uploaded inventory artifact
+    outputs:
+      image_ref: ${{ steps.verify.outputs.image_ref }}
+      harness_sha: ${{ steps.harness.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Record the qualification harness SHA (distinct from the build source SHA)
+        id: harness
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Download the ORIGINAL build-stage artifacts (by build_run_id)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: release-artifacts-${{ inputs.release_version }}
+          path: dist/
+          run-id: ${{ inputs.build_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify dispatched identity == recorded inventory (fail closed; no trust of inputs)
+        id: verify
+        env:
+          IMAGE_DIGEST: ${{ inputs.image_digest }}
+          CHART_DIGEST: ${{ inputs.chart_digest }}
+          SRC_SHA: ${{ inputs.build_source_sha }}
+          BUILD_RUN_ID: ${{ inputs.build_run_id }}
+        run: |
+          set -euo pipefail
+          invsha="$(python3 scripts/release-gates/qualification/verify-inventory.py \
+            --built-inventory dist/inventory.json \
+            --image-digest "$IMAGE_DIGEST" --chart-digest "$CHART_DIGEST" \
+            --build-source-sha "$SRC_SHA" --build-run-id "$BUILD_RUN_ID" \
+            --emit-candidate candidate.json)"
+          echo "inventory_sha=${invsha}" >> "$GITHUB_OUTPUT"
+          # normalise to a full pullable ref for the gate jobs
+          d="${IMAGE_DIGEST##*@}"
+          echo "image_ref=${IMAGE_NAME}@${d}" >> "$GITHUB_OUTPUT"
+      - name: Validate the candidate image digest (#899)
+        run: bash scripts/release-gates/validate-digest.sh "${{ steps.verify.outputs.image_ref }}" image
+      - name: Publish the VERIFIED candidate bundle (candidate.json + verified inventory)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: qualification-candidate-${{ inputs.release_version }}
+          path: |
+            candidate.json
+            dist/
+
+  # --- Requirement 2: G1/G2 provenance + correctness (own job, non-blocking) ----
+  g1-g2:
+    name: G1 lineage + G2 STDD (provenance/correctness)
+    needs: verify-inventory
+    runs-on: ubuntu-24.04
+    env:
+      HARNESS_SHA: ${{ needs.verify-inventory.outputs.harness_sha }}
+      RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: qualification-candidate-${{ inputs.release_version }}
+          path: cand/
+      - name: Run G1 + G2
+        id: gate
+        run: |
+          set +e
+          bash scripts/release-gates/check-lineage.sh HEAD
+          r1=$?
+          bash scripts/check-traceability.sh && bash scripts/check-spec-status.sh \
+            && bash scripts/check-acceptance-tests.sh && bash scripts/fingerprint.sh --check
+          r2=$?
+          [ "$r1" = 0 ] && [ "$r2" = 0 ]; echo "$?" > "${RUNNER_TEMP}/gate.rc"
+      - name: Emit G1 + G2 evidence (always)
+        if: always()
+        run: |
+          set -euo pipefail
+          rc="$(cat "${RUNNER_TEMP}/gate.rc" 2>/dev/null || echo 1)"; res=success; [ "$rc" = 0 ] || res=failure
+          mkdir -p evidence
+          for g in G1 G2; do
+            python3 scripts/release-gates/qualification/emit-gate-evidence.py \
+              --gate "$g" --result "$res" --candidate-file cand/candidate.json \
+              --harness-sha "$HARNESS_SHA" --contract-version "$GATE_CONTRACT_VERSION" \
+              --run-id "$RUN_ID" --run-url "$RUN_URL" \
+              --out "evidence/gate-evidence-${g}.json"
+          done
+      - name: Upload G1/G2 evidence (always)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: gate-evidence-g1-g2-${{ inputs.release_version }}
+          path: evidence/
+      - name: Reflect gate result in job status
+        if: always()
+        run: |
+          rc="$(cat "${RUNNER_TEMP}/gate.rc" 2>/dev/null || echo 1)"
+          [ "$rc" = 0 ]
+
+  # --- Requirement 2: G4 (REAL Helm install + JKL e2e) — independent ------------
+  g4:
+    name: G4 install + JKL e2e (independent)
+    needs: verify-inventory
+    runs-on: ubuntu-24.04
+    env:
+      CANDIDATE_IMAGE_DIGEST: ${{ needs.verify-inventory.outputs.image_ref }}
+      CANDIDATE_CHART_REF: oci://ghcr.io/elevarq/charts-staging/signals
+      CANDIDATE_CHART_VERSION: ${{ inputs.chart_version }}
+      CANDIDATE_CHART_DIGEST: ${{ inputs.chart_digest }}
+      G4_REVIEWER_ENTRYPOINT: scripts/release-gates/reviewer/g4_reviewer_entrypoint.sh
+      HARNESS_SHA: ${{ needs.verify-inventory.outputs.harness_sha }}
+      RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      GATE_DIAG_DIR: ${{ github.workspace }}/gate-diagnostics
+      REL: ${{ inputs.release_version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: qualification-candidate-${{ inputs.release_version }}
+          path: cand/
+      - name: Install Kubernetes tooling (kind / kubectl / helm)
+        uses: helm/kind-action@a1b0e391336a6ee6713a0583f8c6240d70863de3  # v1.12.0
+        with:
+          install_only: true
+      - name: Run G4 (provision + install + JKL e2e)
+        id: gate
+        run: |
+          set +e
+          bash scripts/release-gates/validate-digest.sh "$CANDIDATE_IMAGE_DIGEST" image \
+            && bash scripts/release-gates/ci-infra/provision-k8s.sh \
+            && bash scripts/release-gates/ci-infra/provision-jkl.sh \
+            && bash scripts/release-gates/g4-install.sh
+          echo "$?" > "${RUNNER_TEMP}/gate.rc"
+      - name: Emit G4 evidence (always)
+        if: always()
+        run: |
+          set -euo pipefail
+          rc="$(cat "${RUNNER_TEMP}/gate.rc" 2>/dev/null || echo 1)"; res=success; [ "$rc" = 0 ] || res=failure
+          mkdir -p evidence
+          python3 scripts/release-gates/qualification/emit-gate-evidence.py \
+            --gate G4 --result "$res" --candidate-file cand/candidate.json \
+            --harness-sha "$HARNESS_SHA" --contract-version "$GATE_CONTRACT_VERSION" \
+            --run-id "$RUN_ID" --run-url "$RUN_URL" \
+            --diagnostics-artifact "gate-diagnostics-G4-${REL}" \
+            --out "evidence/gate-evidence-G4.json"
+      - name: Upload G4 evidence (always)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: gate-evidence-G4-${{ inputs.release_version }}
+          path: evidence/
+      - name: Upload G4 diagnostics (always)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: gate-diagnostics-G4-${{ inputs.release_version }}
+          path: ${{ github.workspace }}/gate-diagnostics
+          if-no-files-found: ignore
+      - name: Reflect gate result in job status
+        if: always()
+        run: |
+          rc="$(cat "${RUNNER_TEMP}/gate.rc" 2>/dev/null || echo 1)"
+          [ "$rc" = 0 ]
+
+  # --- Requirement 2: G5 (REAL NFS + SMB + ACL storage) — independent -----------
+  g5:
+    name: G5 storage (independent)
+    needs: verify-inventory
+    runs-on: ubuntu-24.04
+    env:
+      CANDIDATE_IMAGE_DIGEST: ${{ needs.verify-inventory.outputs.image_ref }}
+      G5_REVIEWER_ENTRYPOINT: scripts/release-gates/reviewer/g5_reviewer_entrypoint.sh
+      HARNESS_SHA: ${{ needs.verify-inventory.outputs.harness_sha }}
+      RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      GATE_DIAG_DIR: ${{ github.workspace }}/gate-diagnostics
+      REL: ${{ inputs.release_version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: qualification-candidate-${{ inputs.release_version }}
+          path: cand/
+      - name: Run G5 (provision + storage)
+        id: gate
+        run: |
+          set +e
+          bash scripts/release-gates/ci-infra/provision-storage.sh \
+            && bash scripts/release-gates/g5-storage.sh
+          echo "$?" > "${RUNNER_TEMP}/gate.rc"
+      - name: Emit G5 evidence (always)
+        if: always()
+        run: |
+          set -euo pipefail
+          rc="$(cat "${RUNNER_TEMP}/gate.rc" 2>/dev/null || echo 1)"; res=success; [ "$rc" = 0 ] || res=failure
+          mkdir -p evidence
+          python3 scripts/release-gates/qualification/emit-gate-evidence.py \
+            --gate G5 --result "$res" --candidate-file cand/candidate.json \
+            --harness-sha "$HARNESS_SHA" --contract-version "$GATE_CONTRACT_VERSION" \
+            --run-id "$RUN_ID" --run-url "$RUN_URL" \
+            --diagnostics-artifact "gate-diagnostics-G5-${REL}" \
+            --out "evidence/gate-evidence-G5.json"
+      - name: Upload G5 evidence (always)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: gate-evidence-G5-${{ inputs.release_version }}
+          path: evidence/
+      - name: Upload G5 diagnostics (always)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: gate-diagnostics-G5-${{ inputs.release_version }}
+          path: ${{ github.workspace }}/gate-diagnostics
+          if-no-files-found: ignore
+      - name: Reflect gate result in job status
+        if: always()
+        run: |
+          rc="$(cat "${RUNNER_TEMP}/gate.rc" 2>/dev/null || echo 1)"
+          [ "$rc" = 0 ]
+
+  # --- Requirement 2: G6 (offline upgrade) — independent ------------------------
+  g6:
+    name: G6 upgrade (independent)
+    needs: verify-inventory
+    runs-on: ubuntu-24.04
+    env:
+      CANDIDATE_IMAGE_DIGEST: ${{ needs.verify-inventory.outputs.image_ref }}
+      HARNESS_SHA: ${{ needs.verify-inventory.outputs.harness_sha }}
+      RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: qualification-candidate-${{ inputs.release_version }}
+          path: cand/
+      - name: Run G6
+        id: gate
+        run: |
+          set +e
+          bash scripts/release-gates/g6-upgrade.sh
+          echo "$?" > "${RUNNER_TEMP}/gate.rc"
+      - name: Emit G6 evidence (always)
+        if: always()
+        run: |
+          set -euo pipefail
+          rc="$(cat "${RUNNER_TEMP}/gate.rc" 2>/dev/null || echo 1)"; res=success; [ "$rc" = 0 ] || res=failure
+          mkdir -p evidence
+          python3 scripts/release-gates/qualification/emit-gate-evidence.py \
+            --gate G6 --result "$res" --candidate-file cand/candidate.json \
+            --harness-sha "$HARNESS_SHA" --contract-version "$GATE_CONTRACT_VERSION" \
+            --run-id "$RUN_ID" --run-url "$RUN_URL" \
+            --out "evidence/gate-evidence-G6.json"
+      - name: Upload G6 evidence (always)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: gate-evidence-G6-${{ inputs.release_version }}
+          path: evidence/
+      - name: Reflect gate result in job status
+        if: always()
+        run: |
+          rc="$(cat "${RUNNER_TEMP}/gate.rc" 2>/dev/null || echo 1)"
+          [ "$rc" = 0 ]
+
+  # --- Requirement 2: G3 (candidate image across the matrix) — independent ------
+  # G3 is the ONLY gate behind the `qualification` protected environment, because
+  # it is the only one that consumes the qualification signing secrets. An
+  # environment reviewer therefore gates exposure of those secrets; G4/G5/G6 need
+  # no secret and run without waiting, so runtime evidence is obtained promptly.
+  g3:
+    name: G3 evidence + matrix (independent, signing-secret gated)
+    needs: verify-inventory
+    runs-on: ubuntu-24.04
+    environment: qualification
+    env:
+      CANDIDATE_IMAGE_DIGEST: ${{ needs.verify-inventory.outputs.image_ref }}
+      HARNESS_SHA: ${{ needs.verify-inventory.outputs.harness_sha }}
+      RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: qualification-candidate-${{ inputs.release_version }}
+          path: cand/
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+      - name: Run G3 (produce evidence + independent matrix verdict)
+        id: gate
+        env:
+          G3_EVIDENCE_DIR: ${{ runner.temp }}/g3-evidence
+          G3_QUAL_SIGNING_KEY: ${{ secrets.G3_QUAL_SIGNING_KEY }}
+          G3_QUALIFICATION_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+          SIGNALS_SNAPSHOT_SIGNING_SEED: ${{ secrets.SIGNALS_SNAPSHOT_SIGNING_SEED }}
+          SIGNALS_EXPECTED_SIGNING_PUBKEY: ${{ vars.SIGNALS_EXPECTED_SIGNING_PUBKEY }}
+          G3_QUAL_PUBKEY: ${{ vars.G3_QUAL_PUBKEY }}
+        run: |
+          set +e
+          bash scripts/release-gates/ci-infra/g3-produce-evidence.sh \
+            && bash scripts/release-gates/g3-matrix.sh
+          echo "$?" > "${RUNNER_TEMP}/gate.rc"
+      - name: Emit G3 evidence (always)
+        if: always()
+        run: |
+          set -euo pipefail
+          rc="$(cat "${RUNNER_TEMP}/gate.rc" 2>/dev/null || echo 1)"; res=success; [ "$rc" = 0 ] || res=failure
+          mkdir -p evidence
+          python3 scripts/release-gates/qualification/emit-gate-evidence.py \
+            --gate G3 --result "$res" --candidate-file cand/candidate.json \
+            --harness-sha "$HARNESS_SHA" --contract-version "$GATE_CONTRACT_VERSION" \
+            --run-id "$RUN_ID" --run-url "$RUN_URL" \
+            --out "evidence/gate-evidence-G3.json"
+      - name: Upload G3 evidence (always)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: gate-evidence-G3-${{ inputs.release_version }}
+          path: evidence/
+      - name: Reflect gate result in job status
+        if: always()
+        run: |
+          rc="$(cat "${RUNNER_TEMP}/gate.rc" 2>/dev/null || echo 1)"
+          [ "$rc" = 0 ]
+
+  # --- Requirement 4: FAIL-CLOSED aggregation (runs even if gates failed) -------
+  aggregate:
+    name: Aggregate a fail-closed qualification decision
+    needs: [verify-inventory, g1-g2, g3, g4, g5, g6]
+    if: always()
+    runs-on: ubuntu-24.04
+    env:
+      HARNESS_SHA: ${{ needs.verify-inventory.outputs.harness_sha }}
+      RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Download the verified candidate descriptor
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: qualification-candidate-${{ inputs.release_version }}
+          path: cand/
+      - name: Download every per-gate evidence document
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          pattern: gate-evidence-*-${{ inputs.release_version }}
+          path: evidence-raw/
+          merge-multiple: true
+      - name: Aggregate (fail closed; requires valid evidence for EVERY mandatory gate)
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          find evidence-raw -name 'gate-evidence-*.json' -exec cp {} evidence/ \;
+          python3 scripts/release-gates/qualification/aggregate-decision.py \
+            --evidence-dir evidence --candidate-file cand/candidate.json \
+            --mandatory "$MANDATORY_GATES" \
+            --harness-sha "$HARNESS_SHA" --run-id "$RUN_ID" --run-url "$RUN_URL" \
+            --out qualification-decision.json
+      - name: Upload the qualification decision (consumed by promotion, #936)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: qualification-decision-${{ inputs.release_version }}
+          path: qualification-decision.json
