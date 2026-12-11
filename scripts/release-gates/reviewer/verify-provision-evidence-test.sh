@@ -83,5 +83,27 @@ expect "absent evidence file REJECTED" 1 --require-assertions x
 EV="${tmp}/garbage.json"; printf 'not json {' > "${EV}"
 expect "garbage JSON REJECTED" 1 --require-assertions x
 
+# --- wiring guard: the retired *_WIRED claim flags must not silently return, and
+# the reviewer entrypoints must VERIFY evidence (the #944 structural regression) --
+root="$(cd "${here}/../../.." && pwd)"
+grep_code() { grep -vE '^\s*#' "$1" 2>/dev/null; }   # executable lines only (ignore doc comments)
+assert_has()   { if grep_code "$1" | grep -q "$2"; then ok "$3"; else bad "$3"; fi; }
+assert_absent(){ if grep_code "$1" | grep -q "$2"; then bad "$3"; else ok "$3"; fi; }
+
+g4="${here}/g4_reviewer_entrypoint.sh"; g5="${here}/g5_reviewer_entrypoint.sh"
+assert_has    "${g4}" "verify-provision-evidence.py" "g4 entrypoint VERIFIES provisioning evidence"
+assert_absent "${g4}" "G4_K8S_WIRED"  "g4 entrypoint no longer trusts the retired G4_K8S_WIRED flag"
+assert_absent "${g4}" "G4_JKL_WIRED"  "g4 entrypoint no longer trusts the retired G4_JKL_WIRED flag"
+assert_has    "${g5}" "verify-provision-evidence.py" "g5 entrypoint VERIFIES provisioning evidence"
+assert_absent "${g5}" "G5_NFS_SMB_WIRED" "g5 entrypoint no longer trusts the retired G5_NFS_SMB_WIRED flag"
+for ps in provision-k8s provision-jkl provision-storage; do
+  assert_has "${here}/../ci-infra/${ps}.sh" "emit-provision-evidence.py" "${ps}.sh emits digest-bound evidence"
+done
+# no workflow may re-introduce a *_WIRED echo as the gate's authorization
+for wf in qualify-candidate release-staged; do
+  assert_absent "${root}/.github/workflows/${wf}.yml" "_WIRED=1" "${wf}.yml does not set a retired *_WIRED claim flag"
+done
+assert_has "${root}/.github/workflows/qualify-candidate.yml" "require-contract-version" "qualify aggregate enforces the contract version (#941)"
+
 echo "VERIFY-PROVISION-EVIDENCE TEST: ${pass} passed, ${fail} failed"
 [ "${fail}" = 0 ] || exit 1
