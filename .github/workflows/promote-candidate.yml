@@ -72,14 +72,83 @@ jobs:
           path: decision/
           run-id: ${{ inputs.qualify_run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
-      # THE single authorization gate (fail-closed), BEFORE any publish. No step
-      # below runs unless the decision is `qualified`, binds the EXACT digests and
-      # build run being promoted, meets the required gate contracts, and carries
-      # explicit owner authorization (the production-environment approval).
-      - name: Authorize promotion via the qualification decision (mandatory, fail-closed)
+      # Normalize the artifact refs + read the candidate source SHA from the decision.
+      - name: Resolve candidate refs
+        id: refs
         run: |
           set -euo pipefail
           norm() { case "$1" in *@*) echo "${1##*@}";; *) echo "$1";; esac; }
+          {
+            echo "img_d=$(norm "$IMAGE_DIGEST")"
+            echo "chart_d=$(norm "$CHART_DIGEST")"
+            echo "src_sha=$(python3 -c 'import json;print(json.load(open("decision/qualification-decision.json"))["candidate"]["build_source_sha"])')"
+          } >> "$GITHUB_OUTPUT"
+      - name: Install cosign (verify signatures + SBOM attestation)
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+      - name: Log in to GHCR (pull + cosign verify the candidate)
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # #954/elevarq-ops#71 scan-to-artifact binding: Trivy CRITICAL/HIGH on the
+      # EXACT image digest. Fails the job closed on findings, so reaching the
+      # authorization gate below means the promoted digest scanned clean.
+      - name: Trivy image scan (bind scan to the candidate digest)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ env.IMAGE_NAME }}@${{ steps.refs.outputs.img_d }}
+          severity: CRITICAL,HIGH
+          exit-code: '1'
+          ignore-unfixed: true
+      # Produce the REAL release-control evidence the authorization gate binds to:
+      # image + chart cosign signatures, the SBOM in-toto attestation, CI green at
+      # the candidate source SHA, and the baked release identity. Each is a genuine
+      # verification — a failure yields a false flag and consume-decision refuses.
+      - name: Verify release-control evidence (signatures, SBOM, CI-at-SHA, identity)
+        id: relctl
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMG_D: ${{ steps.refs.outputs.img_d }}
+          CHART_D: ${{ steps.refs.outputs.chart_d }}
+          SRC_SHA: ${{ steps.refs.outputs.src_sha }}
+        run: |
+          set -euo pipefail
+          CID='^https://github.com/Elevarq/Signals/.github/workflows/release-staged.yml@refs/.*$'
+          CISS='https://token.actions.githubusercontent.com'
+          img_sig=false; chart_sig=false; sbom_att=false
+          cosign verify --certificate-identity-regexp "$CID" --certificate-oidc-issuer "$CISS" \
+            "${IMAGE_NAME}@${IMG_D}" >/dev/null 2>&1 && img_sig=true
+          cosign verify --certificate-identity-regexp "$CID" --certificate-oidc-issuer "$CISS" \
+            "ghcr.io/elevarq/charts-staging/signals@${CHART_D}" >/dev/null 2>&1 && chart_sig=true
+          cosign verify-attestation --type spdxjson --certificate-identity-regexp "$CID" \
+            --certificate-oidc-issuer "$CISS" "${IMAGE_NAME}@${IMG_D}" >/dev/null 2>&1 && sbom_att=true
+          # CI-green-at-SHA: the required ci-gate check-run concluded success at the candidate SHA.
+          ci_status=absent
+          if gh api "repos/${GITHUB_REPOSITORY}/commits/${SRC_SHA}/check-runs" --paginate \
+               --jq 'any(.check_runs[]; .name=="ci-gate" and .conclusion=="success")' 2>/dev/null | grep -q true; then
+            ci_status=success
+          fi
+          # Baked identity: the OCI release-version label on the exact image digest.
+          docker pull "${IMAGE_NAME}@${IMG_D}" >/dev/null
+          ident="$(docker image inspect "${IMAGE_NAME}@${IMG_D}" --format '{{index .Config.Labels "org.opencontainers.image.version"}}')"
+          {
+            echo "img_sig=${img_sig}"; echo "chart_sig=${chart_sig}"; echo "sbom_att=${sbom_att}"
+            echo "ci_status=${ci_status}"; echo "identity=${ident}"
+          } >> "$GITHUB_OUTPUT"
+      # THE single authorization gate (fail-closed), BEFORE any publish. No step
+      # below runs unless the decision is `qualified`, binds the EXACT digests,
+      # source SHA and build run being promoted, meets the required gate contracts,
+      # has CI/scan/signature/identity release-control evidence verified, and carries
+      # explicit owner authorization (the production-environment approval).
+      - name: Authorize promotion via the qualification decision (mandatory, fail-closed)
+        env:
+          IMG_D: ${{ steps.refs.outputs.img_d }}
+          CHART_D: ${{ steps.refs.outputs.chart_d }}
+          SRC_SHA: ${{ steps.refs.outputs.src_sha }}
+        run: |
+          set -euo pipefail
           # bind the build run being distributed to the decision's candidate
           dec_run="$(python3 -c 'import json;print(json.load(open("decision/qualification-decision.json"))["candidate"]["build_run_id"])')"
           if [ "${dec_run}" != "${BUILD_RUN_ID}" ]; then
@@ -88,10 +157,20 @@ jobs:
           fi
           python3 scripts/release-gates/qualification/consume-decision.py \
             --decision decision/qualification-decision.json \
-            --promote-image "$(norm "$IMAGE_DIGEST")" \
-            --promote-chart "$(norm "$CHART_DIGEST")" \
+            --promote-image "${IMG_D}" \
+            --promote-chart "${CHART_D}" \
+            --promote-source-sha "${SRC_SHA}" \
             --authorization "production-environment-approved-by-${OWNER_ACTOR}" \
-            --require-contract "$REQUIRE_CONTRACT"
+            --require-contract "$REQUIRE_CONTRACT" \
+            --ci-status "${{ steps.relctl.outputs.ci_status }}" \
+            --ci-source-sha "${SRC_SHA}" \
+            --scan-status clean \
+            --scan-image-digest "${IMG_D}" \
+            --image-sig-verified "${{ steps.relctl.outputs.img_sig }}" \
+            --chart-sig-verified "${{ steps.relctl.outputs.chart_sig }}" \
+            --sbom-attested "${{ steps.relctl.outputs.sbom_att }}" \
+            --identity-version "${{ steps.relctl.outputs.identity }}" \
+            --identity-image-digest "${IMG_D}"
       - name: Re-assert the digest binding before any publish
         run: |
           set -euo pipefail
