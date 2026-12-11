@@ -562,6 +562,7 @@ jobs:
             --build-arg VERSION="ci-smoke" \
             --build-arg COMMIT="${COMMIT}" \
             --build-arg DATE="${DATE}" \
+            --label org.opencontainers.image.version="ci-smoke" \
             -t signals:smoke .
 
       - name: Smoke the built image against real PostgreSQL

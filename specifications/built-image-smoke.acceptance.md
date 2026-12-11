@@ -123,10 +123,16 @@ release and PR builds do), so the baked binary self-identifies correctly.
 
 **When:**
 - The harness runs `signalsctl version` inside the container
-  (format: `signalsctl <version> (<commit>) built <date>`).
+  (format: `signalsctl <version> (<commit>) built <date>`), inspects the OCI
+  image label, and (after export) reads the snapshot `metadata.json` and the
+  signed `manifest.json`.
 
 **Then:**
-- The reported version equals `ci-smoke` (and is neither `dev` nor `unknown`).
+- Every in-image identity surface reports `ci-smoke` (and none reports `dev`
+  or `unknown`): the CLI, the OCI label
+  `org.opencontainers.image.version`, `metadata.json` `signals_version`, and
+  the Ed25519-signed `manifest.json` `signals_version`.
+- All surfaces agree with the CLI-reported value (no cross-surface drift).
 - The harness proceeds to the collect → export assertions and exits 0.
 
 ---

@@ -145,6 +145,18 @@ if [ -n "${SIGNALS_SMOKE_EXPECT_VERSION:-}" ] && [ "${reported}" != "${SIGNALS_S
 fi
 echo "smoke: release identity OK - reports '${reported}' (not dev/unknown)"
 
+# #951 identity surface - OCI image label (release build sets it via metadata-action;
+# ci.yml BIS sets it on the local build). Asserted only when an expected version is
+# pinned, so a bare local build without the label does not break the smoke.
+if [ -n "${SIGNALS_SMOKE_EXPECT_VERSION:-}" ]; then
+  label_ver="$(docker image inspect "${IMAGE}" --format '{{index .Config.Labels "org.opencontainers.image.version"}}' 2>/dev/null || true)"
+  if [ "${label_ver}" != "${SIGNALS_SMOKE_EXPECT_VERSION}" ]; then
+    echo "smoke: FAIL - OCI image label org.opencontainers.image.version='${label_ver}' != expected '${SIGNALS_SMOKE_EXPECT_VERSION}'" >&2
+    exit 1
+  fi
+  echo "smoke: identity surface OCI label version='${label_ver}' OK"
+fi
+
 # --- Exercise the real collect -> export path ----------------------------
 echo "smoke: forcing a collection cycle"
 docker exec -e SIGNALS_API_TOKEN="${TOKEN}" "${APP}" signalsctl collect now --force
@@ -170,6 +182,25 @@ if command -v unzip >/dev/null 2>&1; then
   # presence is what distinguishes a real run from a false-clean export.
   echo "${LISTING}" | grep -q 'collector_status.json' \
     || { echo "smoke: snapshot missing collector_status.json" >&2; exit 1; }
+  # #951 identity surfaces IN the snapshot: metadata.json AND the Ed25519-SIGNED
+  # manifest.json must carry the SAME injected signals_version the binary reports —
+  # never `dev`. The signed-manifest surface is the one that made candidate #7's
+  # `dev` tamper-evident-but-wrong (export.go:757 metadata; export.go:399 manifest).
+  snapx="$(mktemp -d)"
+  unzip -o -q "${WORKDIR}/snapshot.zip" -d "${snapx}"
+  for surface in metadata.json manifest.json; do
+    sf="$(find "${snapx}" -name "${surface}" -print -quit)"
+    [ -n "${sf}" ] || { echo "smoke: snapshot missing ${surface} (release-identity surface #951)" >&2; rm -rf "${snapx}"; exit 1; }
+    sv="$(grep -oE '"signals_version"[[:space:]]*:[[:space:]]*"[^"]*"' "${sf}" | head -1 | sed -E 's/.*:[[:space:]]*"([^"]*)".*/\1/')"
+    if [ -z "${sv}" ] || [ "${sv}" = "dev" ] || [ "${sv}" = "unknown" ]; then
+      echo "smoke: FAIL - ${surface} signals_version='${sv}' is the un-injected fallback (#951)" >&2; rm -rf "${snapx}"; exit 1
+    fi
+    if [ "${sv}" != "${reported}" ]; then
+      echo "smoke: FAIL - ${surface} signals_version='${sv}' != CLI-reported '${reported}' (identity-surface drift)" >&2; rm -rf "${snapx}"; exit 1
+    fi
+    echo "smoke: identity surface ${surface} signals_version='${sv}' OK (matches CLI, not dev)"
+  done
+  rm -rf "${snapx}"
 else
   echo "smoke: unzip unavailable; asserted non-empty snapshot only"
 fi
