@@ -19,6 +19,15 @@ work="$(mktemp -d)"; trap 'rm -rf "${work}" 2>/dev/null || true' EXIT
 
 IMG="sha256:$(printf '9fb7da76%056d' 0)"; CHART="sha256:$(printf '15658e48%056d' 0)"
 SRC="df37b0bdbc1411294fbc614d4d0301c89d7780f7"; RUNID="48664000000"
+# A fully-satisfied release-control evidence set bound to the candidate (IMG+SRC).
+# R3/R4 exercise the qualification-consumption + contract-verification properties;
+# this scaffolds the #954/elevarq-ops#71 release-control bindings (CI/scan/signature/
+# identity) so those cases stay green. The dedicated adversarial suite that drives
+# EACH binding to BLOCK is promote-authz-negatives.sh.
+REL_OK=(--promote-source-sha "${SRC}" --ci-status success --ci-source-sha "${SRC}" \
+        --scan-status clean --scan-image-digest "${IMG}" \
+        --image-sig-verified true --chart-sig-verified true --sbom-attested true \
+        --identity-version "v2.0.0-beta.4" --identity-image-digest "${IMG}")
 cat > "${work}/inventory.json" <<JSON
 {"release_version":"v2.0.0-beta.4","source_sha":"${SRC}","artifacts":[{"name":"image","digest":"ghcr.io/elevarq/signals@${IMG}"},{"name":"chart","digest":"${CHART}"},{"name":"_inventory_complete","sha256":"0"}]}
 JSON
@@ -117,7 +126,7 @@ dr="${work}/promr"; mkdir -p "$dr"
 for g in G1 G2 G3 G5 G6; do emit "$dr" "$g" success "$H2"; done; emit "$dr" G4 failure "$H2"
 agg "$dr" "$H2" --out "${work}/decision.bad.json" >/dev/null 2>&1
 
-con() { python3 "${CONSUME}" --decision "$1" --promote-image "$2" --promote-chart "$3" --authorization "$4"; }
+con() { python3 "${CONSUME}" --decision "$1" --promote-image "$2" --promote-chart "$3" --authorization "$4" "${REL_OK[@]}"; }
 
 if con "${work}/decision.ok.json" "${IMG}" "${CHART}" "owner-approved-token" >/dev/null 2>&1; then
   ok "R3 promotion AUTHORIZED for a qualified decision + matching digests + explicit authorization"
@@ -143,7 +152,7 @@ fi
 # --- R4: promotion-side CONTRACT VERIFICATION over the decision ---------------
 # The decision records each gate's gate_contract_version (per-gate provenance);
 # the promotion consumer refuses unless the required contract versions match.
-conc() { python3 "${CONSUME}" --decision "$1" --promote-image "${IMG}" --promote-chart "${CHART}" --authorization "owner-approved-token" --require-contract "$2"; }
+conc() { python3 "${CONSUME}" --decision "$1" --promote-image "${IMG}" --promote-chart "${CHART}" --authorization "owner-approved-token" --require-contract "$2" "${REL_OK[@]}"; }
 if conc "${work}/decision.ok.json" "G3=1" >/dev/null 2>&1; then
   ok "R4 promotion AUTHORIZED when the decision's gate contract versions match the required (G3=1)"
 else

@@ -863,6 +863,17 @@ jobs:
       - name: Requalification + promotion-consumption behavioural selftest
         run: bash scripts/release-gates/qualification/orchestration-selftest.sh
 
+  # #954 / elevarq-ops#71: the adversarial promotion-authorization suite. Drives
+  # the real consume-decision.py entry point and asserts REFUSE (exit 2) for all
+  # nine canonical release-control conditions + a positive control (AUTHORIZED).
+  promote-authz-negatives-selftest:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Promotion-authorization adversarial negatives + positive control
+        run: bash scripts/release-gates/qualification/promote-authz-negatives.sh
+
   # #942: regression guarding the G5 storage-harness invariants (least-priv target,
   # authenticated readiness, fail-loud add-target/collect AND candidate container
   # start, robust export count, crash-loop detection). Mandatory via ci-gate.
@@ -923,7 +934,7 @@ jobs:
         run: bash scripts/release-gates/ci-infra/g6-upgrade-helpers-test.sh
 
   ci-gate:
-    needs: [test, integration-pg, integration-timescaledb, integration-mysql, integration-mariadb, integration-clickhouse, integration-clickhouse-replicated, integration-singlestore, built-image-smoke, security-scan, g3-verifier-negatives, g3-producer-verifier-compat, integration-mysql-replica-lag, gate-diagnostics-selftest, deploy-resolver-selftest, jkl-export-match-selftest, jkl-clear-exports-selftest, jkl-db-readiness-selftest, qualification-selftest, qualification-orchestration-selftest, g5-storage-harness-selftest, g1-inbound-listener-selftest, provision-evidence-selftest, g3-producer-readiness-selftest, g6-upgrade-helpers-selftest]
+    needs: [test, integration-pg, integration-timescaledb, integration-mysql, integration-mariadb, integration-clickhouse, integration-clickhouse-replicated, integration-singlestore, built-image-smoke, security-scan, g3-verifier-negatives, g3-producer-verifier-compat, integration-mysql-replica-lag, gate-diagnostics-selftest, deploy-resolver-selftest, jkl-export-match-selftest, jkl-clear-exports-selftest, jkl-db-readiness-selftest, qualification-selftest, qualification-orchestration-selftest, promote-authz-negatives-selftest, g5-storage-harness-selftest, g1-inbound-listener-selftest, provision-evidence-selftest, g3-producer-readiness-selftest, g6-upgrade-helpers-selftest]
     if: always()
     runs-on: ubuntu-24.04
     steps:
@@ -949,6 +960,7 @@ jobs:
           RESULT_JKLDBREADY: ${{ needs.jkl-db-readiness-selftest.result }}
           RESULT_QUALSELF: ${{ needs.qualification-selftest.result }}
           RESULT_QUALORCH: ${{ needs.qualification-orchestration-selftest.result }}
+          RESULT_PROMOTEAUTHZ: ${{ needs.promote-authz-negatives-selftest.result }}
           RESULT_G5HARNESS: ${{ needs.g5-storage-harness-selftest.result }}
           RESULT_G1LISTENER: ${{ needs.g1-inbound-listener-selftest.result }}
           RESULT_PROVEVIDENCE: ${{ needs.provision-evidence-selftest.result }}
@@ -979,6 +991,7 @@ jobs:
             "jkl-db-readiness-selftest:$RESULT_JKLDBREADY" \
             "qualification-selftest:$RESULT_QUALSELF" \
             "qualification-orchestration-selftest:$RESULT_QUALORCH" \
+            "promote-authz-negatives-selftest:$RESULT_PROMOTEAUTHZ" \
             "g5-storage-harness-selftest:$RESULT_G5HARNESS" \
             "g1-inbound-listener-selftest:$RESULT_G1LISTENER" \
             "provision-evidence-selftest:$RESULT_PROVEVIDENCE" \
