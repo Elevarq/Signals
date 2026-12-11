@@ -86,6 +86,7 @@ tracks the product's documented deployment shape.
 | BIS-R005 | The smoke MUST run on every pull request (single-arch, fast) so a regression fails on the introducing PR, not only at release. |
 | BIS-R006 | The release `publish` job MUST depend on the smoke; a failing smoke MUST block publish of the image. |
 | BIS-R007 | The smoke MUST be self-contained (no cloud/AWS credentials or external infrastructure) and MUST tear down every container, network, and temp file it creates on exit, success or failure. |
+| BIS-R008 | The smoke MUST assert the built image reports its INJECTED release version via `signalsctl version` — specifically NOT the un-injected `dev`/`unknown` fallback, and, when `SIGNALS_SMOKE_EXPECT_VERSION` is set, exactly that value. This gates the #951-class defect where the staged build dropped the `VERSION` build-arg and the baked binary silently reported `dev` across the CLI, `/readyz`, and the Ed25519-signed snapshot manifest, with nothing catching it before promotion. |
 
 ## Invariants
 
@@ -95,6 +96,9 @@ tracks the product's documented deployment shape.
 - **BIS-INV2** — The smoke asserts against the *same* artifact that is
   published (the image built from the release commit), not a re-derived or
   source-only build.
+- **BIS-INV3** — A published release image reports a real injected release
+  version, never the `dev`/`unknown` build-time fallback. There is no release
+  path that publishes an image whose baked binary self-identifies as `dev`.
 
 ## Failure Conditions
 
@@ -105,6 +109,7 @@ tracks the product's documented deployment shape.
 | Container exits before `/health` is ready | exit 1, with container logs tailed |
 | `collect` or `export` command fails | exit 1 (propagated), with container logs tailed |
 | Snapshot missing, empty, or malformed | exit 1 |
+| Built image reports version `dev`/`unknown`, or ≠ `SIGNALS_SMOKE_EXPECT_VERSION` | exit 1 (BIS-R008 / BIS-INV3, #951) |
 
 ## Constraints
 

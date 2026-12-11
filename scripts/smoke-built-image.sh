@@ -125,6 +125,26 @@ for i in $(seq 1 60); do
   sleep 2
 done
 
+# --- #951 release-identity gate: the BUILT image must report the INJECTED
+# version, not the un-injected `dev`/`unknown` fallback. This is the assertion
+# candidate #7 lacked: the staged build dropped the VERSION build-arg, so the
+# baked binary reported `dev` across the CLI, /readyz and the SIGNED manifest,
+# and nothing caught it before promotion. `signalsctl version` prints
+# "signalsctl <version> (<commit>) built <date>" (cmd/signalsctl/main.go:81).
+echo "smoke: verifying built-image release identity"
+ver_out="$(docker exec "${APP}" signalsctl version)"
+echo "smoke: ${ver_out}"
+reported="$(printf '%s' "${ver_out}" | awk '{print $2}')"
+if [ -z "${reported}" ] || [ "${reported}" = "dev" ] || [ "${reported}" = "unknown" ]; then
+  echo "smoke: FAIL - built image reports un-injected version '${reported}' (#951: VERSION build-arg not baked)" >&2
+  exit 1
+fi
+if [ -n "${SIGNALS_SMOKE_EXPECT_VERSION:-}" ] && [ "${reported}" != "${SIGNALS_SMOKE_EXPECT_VERSION}" ]; then
+  echo "smoke: FAIL - built image version '${reported}' != expected '${SIGNALS_SMOKE_EXPECT_VERSION}'" >&2
+  exit 1
+fi
+echo "smoke: release identity OK - reports '${reported}' (not dev/unknown)"
+
 # --- Exercise the real collect -> export path ----------------------------
 echo "smoke: forcing a collection cycle"
 docker exec -e SIGNALS_API_TOKEN="${TOKEN}" "${APP}" signalsctl collect now --force

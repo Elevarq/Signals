@@ -565,7 +565,9 @@ jobs:
             -t signals:smoke .
 
       - name: Smoke the built image against real PostgreSQL
-        run: SIGNALS_SMOKE_IMAGE=signals:smoke bash scripts/smoke-built-image.sh
+        # #951: assert the built image reports the injected VERSION (ci-smoke),
+        # not the un-injected `dev` fallback — the gate candidate #7 lacked.
+        run: SIGNALS_SMOKE_IMAGE=signals:smoke SIGNALS_SMOKE_EXPECT_VERSION=ci-smoke bash scripts/smoke-built-image.sh
 
   security-scan:
     runs-on: ubuntu-24.04
