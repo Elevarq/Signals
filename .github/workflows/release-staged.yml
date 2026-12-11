@@ -43,9 +43,11 @@ jobs:
           fetch-depth: 0
       - name: G1 lineage — refuse a candidate off the recovery baseline
         run: bash scripts/release-gates/check-lineage.sh HEAD
-      - name: Record source SHA
+      - name: Record source SHA + build date
         id: src
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: go.mod
@@ -59,8 +61,26 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # #951/#954: derive the OCI identification labels (legacy release.yml
+      # parity) so the published manifest is self-describing without a pull.
+      - name: Derive OCI image labels (legacy parity)
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302  # v6.2.0
+        with:
+          images: ${{ env.IMAGE_NAME }}
+          labels: |
+            org.opencontainers.image.title=signals
+            org.opencontainers.image.description=Open-source PostgreSQL diagnostic signal collector - local-first, no data egress.
+            org.opencontainers.image.version=${{ inputs.version }}
+            org.opencontainers.image.revision=${{ steps.src.outputs.sha }}
+            org.opencontainers.image.licenses=BSD-3-Clause
+            org.opencontainers.image.vendor=Elevarq
+            org.opencontainers.image.documentation=https://github.com/Elevarq/signals/blob/main/README.md
       # Build + push the image ONCE to a STAGING tag (not a customer tag). From
       # here it is addressed by its immutable digest; the staging tag is a handle.
+      # #951: pass VERSION/COMMIT/DATE build-args so the baked binary reports the
+      # authorized release identity (not the un-injected `dev` fallback). Identity
+      # derives from the authorized workflow_dispatch input + the real source SHA.
       - name: Build + push staged image (multi-arch, SBOM + SLSA provenance)
         id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
@@ -69,12 +89,31 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ env.IMAGE_NAME }}:${{ inputs.version }}-staging
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ inputs.version }}
+            COMMIT=${{ steps.src.outputs.sha }}
+            DATE=${{ steps.src.outputs.date }}
           provenance: mode=max
           sbom: true
+      # #954: gate the BUILT image on a Trivy CRITICAL/HIGH scan before it can be
+      # qualified/promoted (legacy release.yml:152-159 parity). The staged path
+      # previously ran only check-lineage + G1-G6, so an image could qualify while
+      # vuln-dirty. ignore-unfixed: no actionable upstream fix available.
+      - name: Trivy image scan (gate CRITICAL/HIGH on the built artifact)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ env.IMAGE_NAME }}@${{ steps.push.outputs.digest }}
+          severity: CRITICAL,HIGH
+          exit-code: '1'
+          ignore-unfixed: true
       - name: Install helm
         uses: helm/kind-action@a1b0e391336a6ee6713a0583f8c6240d70863de3  # v1.12.0
         with:
           install_only: true
+      - name: Helm lint (legacy release.yml:549 parity)
+        run: helm lint deploy/helm/signals
       # #913: package the chart ONCE and push it to an ISOLATED STAGING repo
       # (charts-staging), NEVER the customer-facing `charts` repo. Qualification
       # installs from staging by this exact OCI digest; promote copies the exact
@@ -100,10 +139,11 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
           SRC_SHA: ${{ steps.src.outputs.sha }}
+          BUILD_DATE: ${{ steps.src.outputs.date }}
         run: |
           set -euo pipefail
           mkdir -p dist
-          LD="-X github.com/elevarq/signals/internal/safety.Version=${VERSION} -X github.com/elevarq/signals/internal/safety.Commit=${SRC_SHA::8}"
+          LD="-X github.com/elevarq/signals/internal/safety.Version=${VERSION} -X github.com/elevarq/signals/internal/safety.Commit=${SRC_SHA::8} -X github.com/elevarq/signals/internal/safety.BuildDate=${BUILD_DATE}"
           for goos in linux darwin; do
             for goarch in amd64 arm64; do
               GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 go build -ldflags "$LD" -o "dist/signals-${goos}-${goarch}" ./cmd/signals
@@ -117,12 +157,27 @@ jobs:
         env:
           STAGED: ${{ env.IMAGE_NAME }}@${{ steps.push.outputs.digest }}
         run: cosign sign --yes "$STAGED"
+      # #954: sign the staged CHART too (legacy release.yml:592-595 parity). The
+      # staged path shipped the chart unsigned. Sign the exact pushed digest in the
+      # isolated staging repo; promote re-pushes identical bytes -> identical digest.
+      - name: Sign the staged chart digest (cosign keyless)
+        run: scripts/cosign-sign-idempotent.sh "ghcr.io/elevarq/charts-staging/signals@${{ steps.chart.outputs.chart_digest }}"
       - name: Generate SBOM file for the staged image
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56  # v0.24.4
         with:
           image: ${{ env.IMAGE_NAME }}@${{ steps.push.outputs.digest }}
           format: spdx-json
           output-file: dist/sbom.spdx.json
+      # #954: cosign-attest the SBOM as an in-toto SPDX predicate on the image
+      # (legacy release.yml:507-513 parity). The staged path generated the SBOM file
+      # but never attested it. --type spdxjson (NOT spdx: `spdx` is the tag-value
+      # plaintext form; `spdxjson` is the JSON form verify-attestation accepts).
+      - name: Attest SBOM on the staged image (cosign keyless)
+        run: |
+          cosign attest --yes \
+            --type spdxjson \
+            --predicate dist/sbom.spdx.json \
+            "${{ env.IMAGE_NAME }}@${{ steps.push.outputs.digest }}"
       # Record the COMPLETE immutable artifact inventory BEFORE qualification
       # (RSR-R003/R005): image digest, chart digest, every binary SHA-256, SBOM
       # SHA-256. Qualification + promotion both bind to this exact inventory.

@@ -404,6 +404,7 @@ Gate A step 4; umbrella elevarq-website#529). Harness:
 | BIS-R005 (runs on every PR) | The smoke runs on every pull request so a regression fails on the introducing PR | TC-BIS-04 | COVERED | INTEGRATION | `built-image-smoke` job in `ci.yml`. |
 | BIS-R006 (release gate) | The release `publish` job depends on the smoke; a failing smoke blocks publish | TC-BIS-04 | COVERED | INTEGRATION | `publish: needs: [..., built-image-smoke]` in `release.yml`. |
 | BIS-R007 (self-contained + cleanup) | The smoke needs no cloud/AWS and tears down every container, network, and temp file on exit | TC-BIS-05 | COVERED | INTEGRATION | `trap cleanup EXIT` removes both containers, the network, and the temp dir. |
+| BIS-R008 (release-identity surfaces) | The built image reports its injected version identically across the CLI, OCI label, snapshot `metadata.json` and the signed `manifest.json` — never the `dev`/`unknown` fallback (#951) | TC-BIS-06, TC-BIS-07 | COVERED | INTEGRATION | `scripts/smoke-built-image.sh` asserts `signalsctl version`, the `org.opencontainers.image.version` label, and `signals_version` in metadata + the signed manifest; `ci.yml` BIS build sets `SIGNALS_SMOKE_EXPECT_VERSION`. |
 
 ## Store Schema Version (`specifications/store-schema-version.md`, #502)
 

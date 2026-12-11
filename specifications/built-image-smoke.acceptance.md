@@ -106,3 +106,55 @@ so the API never becomes healthy or a collection cannot complete.
 **Then:**
 - The PostgreSQL and Signals containers, the smoke Docker network, and the
   temp working directory it created are removed.
+
+---
+
+### TC-BIS-06: Normal — built image reports its injected release version
+
+**Rule:** BIS-R008, BIS-INV3 — release-identity gate (#951)
+
+**Scenario:** The image is built with the `VERSION` build-arg set (as the
+release and PR builds do), so the baked binary self-identifies correctly.
+
+**Given:**
+- An image built with `--build-arg VERSION=ci-smoke` (the ci.yml BIS build),
+  run and healthy.
+- `SIGNALS_SMOKE_EXPECT_VERSION=ci-smoke` in the harness environment.
+
+**When:**
+- The harness runs `signalsctl version` inside the container
+  (format: `signalsctl <version> (<commit>) built <date>`), inspects the OCI
+  image label, and (after export) reads the snapshot `metadata.json` and the
+  signed `manifest.json`.
+
+**Then:**
+- Every in-image identity surface reports `ci-smoke` (and none reports `dev`
+  or `unknown`): the CLI, the OCI label
+  `org.opencontainers.image.version`, `metadata.json` `signals_version`, and
+  the Ed25519-signed `manifest.json` `signals_version`.
+- All surfaces agree with the CLI-reported value (no cross-surface drift).
+- The harness proceeds to the collect → export assertions and exits 0.
+
+---
+
+### TC-BIS-07: Failure (negative) — built image reports the un-injected `dev` fallback
+
+**Rule:** BIS-R008, BIS-INV3 — the exact candidate #7 defect
+
+**Scenario:** The image is built WITHOUT the `VERSION` build-arg (the #951
+regression: the staged build omitted `build-args`), so the baked binary
+reports the compile-time `dev`/`unknown` fallback.
+
+**Given:**
+- An image built with no `VERSION` build-arg → `signalsctl version` reports
+  `signalsctl dev (unknown) built unknown`.
+
+**When:**
+- The harness runs its release-identity assertion.
+
+**Then:**
+- The harness exits 1 naming the offending value
+  (`un-injected version 'dev'`), before the collect/export steps.
+- No "PASSED" line is printed; the `publish`/promotion path is blocked.
+- Had this gate existed, candidate #7 (`signals_version:"dev"` baked and
+  signed into every snapshot manifest) would have failed qualification.
