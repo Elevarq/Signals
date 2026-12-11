@@ -89,3 +89,13 @@ helm upgrade signals "${CANDIDATE_CHART_REF}" --version "${CANDIDATE_CHART_VERSI
 assert_deployment_ready "${NS}" signals "${CANDIDATE_LOCAL_IMAGE}"
 
 echo "G4 K8s: PASS — real Helm install of ${CANDIDATE_IMAGE_DIGEST} is Ready both target-less and with an unreachable target (readiness decoupled from collection, #922). Collection acceptance is proven independently by G3."
+
+# #944: record REAL-execution evidence (digest-bound), replacing the bare
+# G4_K8S_WIRED env flag. Reaching this line means both legs' fail-loud
+# assert_deployment_ready calls passed. The reviewer entrypoint verifies this
+# file (digest + assertions) rather than trusting an unverified boolean.
+python3 "$(dirname "$0")/emit-provision-evidence.py" \
+  --out "${GATE_DIAG_DIR:-$(pwd)/gate-diagnostics}/g4-k8s/g4-k8s-evidence.json" \
+  --digest "${CANDIDATE_IMAGE_DIGEST}" --gate G4.k8s \
+  --assertions zero_target_ready,unreachable_target_ready,deployment_image_is_candidate \
+  --observed "namespace=${NS},local_image=${CANDIDATE_LOCAL_IMAGE}"

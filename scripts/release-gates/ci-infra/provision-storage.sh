@@ -47,6 +47,24 @@ pg_provision_ro g5-pg postgres pw signals_ro pw
 pg_verify_ro    g5-pg signals_ro pw postgres
 
 sudo groupadd -g "${SHARED_GID}" signalsshare 2>/dev/null || true
+# #950: a REAL different-uid consumer that is a MEMBER of the shared group, so the
+# mandatory cross-uid read is verified via the contract's "shared group" mechanism
+# on EVERY backend regardless of whether that particular mount supports POSIX ACLs.
+# POSIX-ACL support depends on the server/protocol/filesystem/mount (NOT a blanket
+# property of NFS or CIFS): this runner's NFS mount returned setfacl "Operation not
+# supported" (run 48845963412 G5[nfs]), but another server/mount may support it —
+# so the harness DETECTS ACL capability at runtime and asserts the access OUTCOME.
+# Let the system assign a FREE uid (forcing uid 1001 collided with an existing
+# runner account -> useradd failed); FAIL LOUD if the consumer cannot be created
+# (no silent swallow), then use its real uid for the ACL grant.
+if ! id g5consumer >/dev/null 2>&1; then
+  sudo useradd -M -N -g "${SHARED_GID}" g5consumer \
+    || { echo "G5: FAIL — cannot create the cross-uid consumer account g5consumer" >&2; exit 1; }
+fi
+CONSUMER_UID="$(id -u g5consumer)"
+[ "${CONSUMER_UID}" != "${SIGNALS_UID}" ] \
+  || { echo "G5: FAIL — consumer uid ${CONSUMER_UID} equals the signals uid; not a cross-uid test" >&2; exit 1; }
+echo "G5: cross-uid consumer g5consumer uid=${CONSUMER_UID} primary-group=signalsshare(${SHARED_GID})"
 
 cleanup() {
   docker rm -f g5-pg >/dev/null 2>&1 || true
@@ -54,6 +72,7 @@ cleanup() {
   sudo umount /mnt/g5-nfs /mnt/g5-smb 2>/dev/null || true
   sudo exportfs -ua 2>/dev/null || true
   docker network rm "${net}" >/dev/null 2>&1 || true
+  rm -f "${CFG:-}" 2>/dev/null || true
 }
 # shellcheck source=scripts/release-gates/ci-infra/capture-gate-diagnostics.sh
 . "$(dirname "$0")/capture-gate-diagnostics.sh"
@@ -79,7 +98,8 @@ signals_export_onto() {
       -e SIGNALS_API_TOKEN="${TOKEN}" -e SIGNALS_LISTEN_ADDR="0.0.0.0:8081" \
       -e SIGNALS_ENV=dev -e SIGNALS_ALLOW_INSECURE_PG_TLS=true \
       -e SIGNALS_EXPORT_DEST="/inbox" -e SIGNALS_EXPORT_ON_COLLECT=true \
-      -e UMASK="${umsk}" \
+      -e UMASK="${umsk}" -e PGPW=pw \
+      -v "${CFG}:/etc/signals/signals.yaml:ro" \
       -v "${dir}:/inbox" "${CANDIDATE_IMAGE_DIGEST}" >/tmp/g5-run.log 2>&1; then
     echo "G5[${name}]: FAIL — candidate container did not start:" >&2
     sed 's/^/  docker-run: /' /tmp/g5-run.log >&2 || true
@@ -100,27 +120,22 @@ signals_export_onto() {
     docker rm -f "${cname}" >/dev/null 2>&1 || true
     return 1
   fi
-  # Register the LEAST-PRIV signals_ro target + trigger a collect so Signals
-  # produces a real export. FAIL LOUD (the #942 defect swallowed these with
-  # `|| true`, so a rejected target — e.g. the old postgres-superuser DSN — was
-  # invisible). Capture the error and surface it.
-  if ! docker exec "${cname}" signalsctl --api-token "${TOKEN}" add-target \
-       "postgres://signals_ro:pw@g5-pg:5432/postgres?sslmode=disable" >/tmp/g5-addtarget.log 2>&1; then
-    echo "G5[${name}]: FAIL — signalsctl add-target did not register the target:" >&2
-    sed 's/^/  add-target: /' /tmp/g5-addtarget.log >&2 || true
-    docker rm -f "${cname}" >/dev/null 2>&1 || true
-    return 1
-  fi
-  # Verify the target is actually registered before expecting an export.
-  if ! docker exec "${cname}" signalsctl --api-token "${TOKEN}" status 2>/dev/null | grep -qiE 'target|signals_ro|g5-pg'; then
-    echo "G5[${name}]: FAIL — target not present after add-target (signalsctl status)" >&2
-    docker exec "${cname}" signalsctl --api-token "${TOKEN}" status >&2 2>&1 || true
-    docker rm -f "${cname}" >/dev/null 2>&1 || true
-    return 1
-  fi
+  # #950: the LEAST-PRIV signals_ro target is declared in the MOUNTED config with
+  # password_env=PGPW — the product-supported credential source. candidate
+  # add-target REJECTS a DSN-embedded password (CONNECT-FC006), so registration is
+  # config-driven (the daemon registers the config target on collect), matching
+  # provision-jkl.sh and the G3 producer. Trigger a collect FAIL-LOUD so Signals
+  # produces a real export.
   if ! docker exec "${cname}" signalsctl --api-token "${TOKEN}" collect >/tmp/g5-collect.log 2>&1; then
     echo "G5[${name}]: FAIL — signalsctl collect failed:" >&2
     sed 's/^/  collect: /' /tmp/g5-collect.log >&2 || true
+    docker rm -f "${cname}" >/dev/null 2>&1 || true
+    return 1
+  fi
+  # Verify the config-declared target actually registered (collection ran as it).
+  if ! docker exec "${cname}" signalsctl --api-token "${TOKEN}" status 2>/dev/null | grep -qiE 'g5-target|signals_ro|g5-pg'; then
+    echo "G5[${name}]: FAIL — config target not registered after collect (signalsctl status)" >&2
+    docker exec "${cname}" signalsctl --api-token "${TOKEN}" status >&2 2>&1 || true
     docker rm -f "${cname}" >/dev/null 2>&1 || true
     return 1
   fi
@@ -139,16 +154,62 @@ signals_export_onto() {
     docker rm -f "${cname}" >/dev/null 2>&1 || true
     return 1
   fi
-  local zip; zip="$(sudo ls -1 "${dir}"/*.zip | head -1)"
+  # Resolve the zip with `sudo find` (NOT `sudo ls "${dir}"/*.zip`): the backend
+  # dir is 0750 owned by the signals uid, so a `*.zip` glob would be expanded by
+  # the UNPRIVILEGED runner shell (which cannot traverse the dir) before sudo —
+  # leaving a literal `*.zip` and an `ls: No such file` under set -e. find runs the
+  # traversal as root, consistent with the count above.
+  local zip; zip="$(sudo find "${dir}" -maxdepth 1 -name '*.zip' -type f | head -1)"
   local mode; mode="$(sudo stat -c '%a' "${zip}")"
   [ "${mode}" = "644" ] || { echo "G5[${name}]: FAIL — Signals export mode ${mode}, want 644" >&2; return 1; }
-  sudo setfacl -m "u:${CONSUMER_UID}:r-x" "${dir}"
-  sudo setfacl -m "u:${CONSUMER_UID}:r--" "${zip}"
-  sudo -u "#${CONSUMER_UID}" test -r "${zip}" \
-    || { echo "G5[${name}]: FAIL — consumer uid ${CONSUMER_UID} cannot read the Signals export" >&2; return 1; }
+  # POSIX ACL is ONE access mechanism. DETECT whether THIS backend/mount actually
+  # supports it (setfacl exit) rather than assuming by filesystem type — support
+  # depends on server/protocol/fs/mount. Record the detected capability (surfaced
+  # for operator docs/diagnostics). Where ACLs ARE supported the grant takes effect;
+  # where not, the shared group provides access. Neither path is a pass by itself.
+  local acl_supported=yes
+  { sudo setfacl -m "u:${CONSUMER_UID}:r-x" "${dir}" 2>/dev/null \
+    && sudo setfacl -m "u:${CONSUMER_UID}:r--" "${zip}" 2>/dev/null; } || acl_supported=no
+  echo "G5[${name}]: POSIX ACL support on this mount = ${acl_supported}"
+  # MANDATORY on EVERY backend (NOT weakened): a DIFFERENT uid, under ITS OWN
+  # identity, actually reads the export. Verified via the shared-group member
+  # g5consumer (0750 shared-group dir + 0644 zip) — the verified access OUTCOME,
+  # independent of the mechanism available on this mount.
+  sudo -u g5consumer test -r "${zip}" \
+    || { echo "G5[${name}]: FAIL — different-uid consumer (uid ${CONSUMER_UID}) cannot read the Signals export on ${name} (acl_support=${acl_supported})" >&2; return 1; }
   docker rm -f "${cname}" >/dev/null 2>&1 || true
   echo "G5[${name}]: PASS — real Signals export written + consumer-read (uid ${SIGNALS_UID} umask ${umsk})"
 }
+
+# #950: config-declared least-priv target with password_env=PGPW (the product-
+# supported credential source; `engine:` omitted -> defaults to postgresql). The
+# daemon registers + collects this target — candidate add-target rejects a DSN
+# password (CONNECT-FC006). export_dest/on_collect drive the real export to /inbox.
+CFG="$(mktemp)"
+cat > "${CFG}" <<'YAML'
+env: dev
+database:
+  path: /data/signals.db
+api:
+  listen_addr: 0.0.0.0:8081
+signals:
+  min_snapshot_interval: 1s
+  export_on_collect: true
+  export_dest: /inbox
+targets:
+  - name: g5-target
+    host: g5-pg
+    port: 5432
+    dbname: postgres
+    user: signals_ro
+    sslmode: disable
+    password_env: PGPW
+    enabled: true
+YAML
+# mktemp creates the file mode 0600 (owner-only); the candidate runs as uid 10001
+# and must READ the mounted config, so make it world-readable. No secret lives in
+# it — the credential is supplied via the PGPW env (password_env), never the file.
+chmod 0644 "${CFG}"
 
 echo "=== G5.bind (umask 022 and 077) ==="
 b="$(mktemp -d)"; signals_export_onto "${b}" bind 022
@@ -156,9 +217,12 @@ b2="$(mktemp -d)"; signals_export_onto "${b2}" bind 077
 
 echo "=== G5.nfs (kernel nfsd, else userspace nfs-ganesha; #4) ==="
 sudo apt-get install -y -qq nfs-kernel-server >/dev/null || true
-nfs_root="$(mktemp -d)"; sudo chown "${SIGNALS_UID}:${SHARED_GID}" "${nfs_root}"; mkdir -p /mnt/g5-nfs
+nfs_root="$(mktemp -d)"; sudo chown "${SIGNALS_UID}:${SHARED_GID}" "${nfs_root}"; sudo mkdir -p /mnt/g5-nfs
 nfs_ok=0
 if sudo modprobe nfsd 2>/dev/null && sudo systemctl start nfs-kernel-server 2>/dev/null; then
+  # /etc/exports.d is not guaranteed to exist on the runner (tee failed: "No such
+  # file or directory"); create it before writing the export fragment.
+  sudo mkdir -p /etc/exports.d
   echo "${nfs_root} localhost(rw,sync,no_subtree_check,all_squash,anonuid=${SIGNALS_UID},anongid=${SHARED_GID})" | sudo tee /etc/exports.d/g5.exports >/dev/null
   sudo exportfs -ra && sudo mount -t nfs -o vers=4 localhost:"${nfs_root}" /mnt/g5-nfs && nfs_ok=1
 fi
@@ -191,7 +255,7 @@ fi
 signals_export_onto /mnt/g5-nfs nfs 077
 
 echo "=== G5.smb (Samba) ==="
-smb_root="$(mktemp -d)"; sudo chown "${SIGNALS_UID}:${SHARED_GID}" "${smb_root}"; mkdir -p /mnt/g5-smb
+smb_root="$(mktemp -d)"; sudo chown "${SIGNALS_UID}:${SHARED_GID}" "${smb_root}"; sudo mkdir -p /mnt/g5-smb
 (echo "smbpass"; echo "smbpass") | sudo smbpasswd -s -a root >/dev/null 2>&1 || true
 sudo tee -a /etc/samba/smb.conf >/dev/null <<SMB
 [g5share]
@@ -205,3 +269,14 @@ sudo mount -t cifs //localhost/g5share /mnt/g5-smb \
 signals_export_onto /mnt/g5-smb smb 077
 
 echo "G5: PASS — real Signals exports on bind + NFS + SMB, umask 022/077, different-uid consumer read via group+ACL, no 0777/root/privileged-container-for-signals"
+
+# #944: record REAL-execution evidence (digest-bound), replacing the bare
+# G5_NFS_SMB_WIRED env flag. Reaching this line means signals_export_onto
+# succeeded fail-loud for EVERY backend (bind umask 022/077 + NFS + SMB), each
+# with a real Signals export (0644) read by a different consumer uid. The
+# reviewer entrypoint verifies this file (digest + nfs/smb backends present).
+python3 "$(dirname "$0")/emit-provision-evidence.py" \
+  --out "${GATE_DIAG_DIR:-$(pwd)/gate-diagnostics}/g5-storage/g5-storage-evidence.json" \
+  --digest "${CANDIDATE_IMAGE_DIGEST}" --gate G5.storage \
+  --assertions real_export_written,mode_0644,consumer_read_ok,no_root_no_0777 \
+  --backends bind-022,bind-077,nfs,smb

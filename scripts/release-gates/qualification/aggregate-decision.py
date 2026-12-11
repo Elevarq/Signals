@@ -142,6 +142,12 @@ def main(argv=None):
     ap.add_argument("--require-contract", default="",
                     help="comma list GATE=version; evidence at a different gate_contract_version "
                          "is rejected as obsolete (requalification enforcement)")
+    ap.add_argument("--require-contract-version", default="",
+                    help="single version applied to EVERY mandatory gate (#941/#944): the live "
+                         "qualify aggregate enforces the current GATE_CONTRACT_VERSION by default, "
+                         "so a harness correction (which bumps the version) invalidates stale "
+                         "pre-fix evidence and forces requalification. Merged with --require-contract "
+                         "(per-gate entries win on conflict).")
     ap.add_argument("--harness-sha", required=True)
     ap.add_argument("--run-id", required=True)
     ap.add_argument("--run-url", default="")
@@ -173,6 +179,11 @@ def main(argv=None):
     }
     mandatory = [g.strip() for g in args.mandatory.split(",") if g.strip()]
     require_contract = {}
+    # --require-contract-version N applies N to every mandatory gate first;
+    # explicit per-gate --require-contract entries then override.
+    if args.require_contract_version.strip():
+        for g in mandatory:
+            require_contract[g] = args.require_contract_version.strip()
     for item in args.require_contract.split(","):
         item = item.strip()
         if "=" in item:

@@ -35,7 +35,11 @@ permissions:
 env:
   IMAGE_NAME: ghcr.io/elevarq/signals
   MANDATORY_GATES: G1,G2,G3,G4,G5,G6
-  GATE_CONTRACT_VERSION: "1"
+  # #944: bumped 1 -> 2 for the corrected G1/G4/G5 harness. The aggregate enforces
+  # this version for EVERY mandatory gate (--require-contract-version below), so
+  # stale pre-fix (v1) evidence is rejected as obsolete and a harness correction
+  # forces a real requalification — "no silent reuse of obsolete evidence" (#936).
+  GATE_CONTRACT_VERSION: "2"
 
 jobs:
   # --- Requirement 1: VERIFY the dispatched identity against build evidence -----
@@ -384,6 +388,18 @@ jobs:
         with:
           name: gate-evidence-G3-${{ inputs.release_version }}
           path: evidence/
+      # ESSENTIAL failure evidence (not an optional enhancement): the G3 producer
+      # preserves per-leg raw daemon + collect logs under ${G3_EVIDENCE_DIR}/raw/.
+      # Upload the full producer evidence tree so a failing leg in the 24-config
+      # live matrix is diagnosable from artifacts, never only an opaque job-log
+      # tail. Throwaway fixture creds only; the signing seed/key are never logged.
+      - name: Upload G3 diagnostics (always)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: gate-diagnostics-G3-${{ inputs.release_version }}
+          path: ${{ runner.temp }}/g3-evidence
+          if-no-files-found: ignore
       - name: Reflect gate result in job status
         if: always()
         run: |
@@ -421,6 +437,7 @@ jobs:
           python3 scripts/release-gates/qualification/aggregate-decision.py \
             --evidence-dir evidence --candidate-file cand/candidate.json \
             --mandatory "$MANDATORY_GATES" \
+            --require-contract-version "$GATE_CONTRACT_VERSION" \
             --harness-sha "$HARNESS_SHA" --run-id "$RUN_ID" --run-url "$RUN_URL" \
             --out qualification-decision.json
       - name: Upload the qualification decision (consumed by promotion, #936)

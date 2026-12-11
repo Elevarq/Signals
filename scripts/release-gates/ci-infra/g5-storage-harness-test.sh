@@ -15,9 +15,14 @@ bad() { echo "  FAIL $1"; fail=$((fail + 1)); }
 [ -f "$ps" ] || { echo "provision-storage.sh not found"; exit 1; }
 code="$(grep -vE '^\s*#' "$ps")"   # executable lines only (ignore explanatory comments)
 
-# 1) least-privilege target — never the postgres superuser (Signals hard-refuses rolsuper)
-if printf '%s' "$code" | grep -q 'postgres://signals_ro:'; then ok "G5 target DSN uses the least-priv signals_ro role"; else bad "G5 target DSN does not use signals_ro"; fi
-if printf '%s' "$code" | grep -q 'postgres://postgres:'; then bad "G5 still targets the postgres SUPERUSER (Signals refuses rolsuper)"; else ok "G5 does not target the postgres superuser"; fi
+# 1) least-privilege target declared via CONFIG + password_env — never the
+#    postgres superuser, never a DSN-embedded password (candidate add-target
+#    rejects a DSN password, CONNECT-FC006/#950).
+if printf '%s' "$code" | grep -q 'user: signals_ro'; then ok "G5 config target uses the least-priv signals_ro role"; else bad "G5 config target does not use signals_ro"; fi
+if printf '%s' "$code" | grep -q 'password_env: PGPW'; then ok "G5 supplies credentials via password_env (product-supported source)"; else bad "G5 does not use password_env (config credential source)"; fi
+if printf '%s' "$code" | grep -q 'user: postgres'; then bad "G5 config target is the postgres SUPERUSER (Signals refuses rolsuper)"; else ok "G5 config target is not the postgres superuser"; fi
+if printf '%s' "$code" | grep -qE 'postgres://[^@ ]*:[^@ ]*@'; then bad "G5 uses a DSN with an embedded password (candidate add-target rejects it, #950)"; else ok "G5 uses no DSN with an embedded password"; fi
+if printf '%s' "$code" | grep -q 'signalsctl .*add-target'; then bad "G5 still calls signalsctl add-target (use config + password_env, #950)"; else ok "G5 registers via config, not signalsctl add-target"; fi
 
 # 2) authenticated readiness + least-priv provisioning via the shared #934 helpers
 if printf '%s' "$code" | grep -q 'jkl-db-readiness.sh'; then ok "G5 sources the shared DB-readiness helpers"; else bad "G5 does not source jkl-db-readiness.sh"; fi
@@ -25,11 +30,11 @@ for fn in pg_server_ready pg_provision_ro pg_verify_ro; do
   if printf '%s' "$code" | grep -q "$fn"; then ok "G5 calls ${fn} (authenticated readiness/provisioning)"; else bad "G5 does not call ${fn}"; fi
 done
 
-# 3) add-target / collect must FAIL LOUD (no `|| true` swallow on them)
-if printf '%s' "$code" | grep -E 'signalsctl .*(add-target|collect)' | grep -q '|| true'; then
-  bad "G5 add-target/collect still swallowed with '|| true'"
+# 3) collect must FAIL LOUD (no `|| true` swallow)
+if printf '%s' "$code" | grep -E 'signalsctl .*collect' | grep -q '|| true'; then
+  bad "G5 collect still swallowed with '|| true'"
 else
-  ok "G5 add-target/collect are fail-loud (no '|| true' swallow)"
+  ok "G5 collect is fail-loud (no '|| true' swallow)"
 fi
 
 # 4) target registration verified before expecting an export
@@ -51,11 +56,43 @@ else
   ok "G5 candidate container start is fail-loud (no '|| true' on the candidate docker run)"
 fi
 
+# 6b) zip resolution must not expand a `*.zip` glob in the UNPRIVILEGED shell on a
+#     0750 signals-owned dir (that leaves a literal glob -> ls error under set -e);
+#     resolve via `sudo find`, consistent with the count.
+if printf '%s' "$code" | grep -qE 'sudo ls .*\*\.zip'; then
+  bad "G5 resolves the zip via a pre-sudo glob ('sudo ls \${dir}/*.zip') — use sudo find"
+else
+  ok "G5 resolves the zip via sudo find (no pre-sudo glob on the signals-owned dir)"
+fi
+
+# 6c) NFS/SMB mount points under root-owned /mnt must be created with sudo
+#     (a bare `mkdir -p /mnt/...` is Permission denied on the hosted runner).
+if printf '%s' "$code" | grep -qE '(^|[^o] )mkdir -p /mnt/'; then
+  bad "G5 creates a /mnt mount point without sudo (Permission denied on the runner)"
+else
+  ok "G5 creates /mnt mount points with sudo"
+fi
+
 # 7) a crash-looped candidate is detected (running-state check), not waited out.
 if printf '%s' "$code" | grep -q 'State.Running'; then
   ok "G5 detects a non-running (crash-looped) candidate and surfaces its logs"
 else
   bad "G5 does not detect a crash-looped candidate (no running-state check)"
+fi
+
+# 8) cross-uid consumer read must not HARD-depend on POSIX setfacl (NFS/CIFS return
+#    "Operation not supported", #950) — it is verified via a shared-group consumer
+#    (the contract's "shared groups"), with ACL best-effort off ext4.
+if printf '%s' "$code" | grep -qE 'useradd .*-g .*(SHARED_GID|signalsshare)|usermod .*-g .*SHARED_GID' \
+   && printf '%s' "$code" | grep -q 'sudo -u g5consumer'; then
+  ok "G5 verifies cross-uid read via a shared-group consumer (ext4/NFS/CIFS)"
+else
+  bad "G5 does not use a shared-group consumer for the cross-uid read"
+fi
+if printf '%s' "$code" | grep -q 'acl_supported' && ! printf '%s' "$code" | grep -qE '^\s*sudo setfacl[^|]*$'; then
+  ok "G5 DETECTS per-mount ACL capability (no filesystem-type assumption); access OUTCOME is the hard assertion"
+else
+  bad "G5 hard-depends on setfacl (should detect capability + assert the access outcome)"
 fi
 
 echo "G5-STORAGE-HARNESS SELFTEST: ${pass} passed, ${fail} failed"

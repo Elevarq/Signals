@@ -208,7 +208,11 @@ jobs:
         uses: helm/kind-action@a1b0e391336a6ee6713a0583f8c6240d70863de3  # v1.12.0
         with:
           install_only: true
-      - name: G4 provisioning — REAL Helm install + JKL e2e (sets wired flags only on success)
+      # #944: provisioning writes DIGEST-BOUND real-execution evidence under
+      # $(pwd)/gate-diagnostics (the capture-gate-diagnostics default, shared by
+      # every step in this job). The reviewer entrypoints VERIFY that evidence —
+      # the bare G4_K8S_WIRED/G4_JKL_WIRED/G5_NFS_SMB_WIRED claim flags are retired.
+      - name: G4 provisioning — REAL Helm install + JKL e2e (writes digest-bound evidence)
         env:
           CANDIDATE_CHART_REF: oci://ghcr.io/elevarq/charts-staging/signals
           CANDIDATE_CHART_VERSION: ${{ needs.build-stage.outputs.chart_version }}
@@ -216,13 +220,10 @@ jobs:
           set -euo pipefail
           bash scripts/release-gates/ci-infra/provision-k8s.sh
           bash scripts/release-gates/ci-infra/provision-jkl.sh
-          echo "G4_K8S_WIRED=1" >> "$GITHUB_ENV"
-          echo "G4_JKL_WIRED=1" >> "$GITHUB_ENV"
-      - name: G5 provisioning — REAL NFS + SMB + ACL storage ops (sets wired flag only on success)
+      - name: G5 provisioning — REAL NFS + SMB + ACL storage ops (writes digest-bound evidence)
         run: |
           set -euo pipefail
           bash scripts/release-gates/ci-infra/provision-storage.sh
-          echo "G5_NFS_SMB_WIRED=1" >> "$GITHUB_ENV"
       - name: G3 evidence — run the candidate image across the full matrix
         env:
           G3_EVIDENCE_DIR: ${{ runner.temp }}/g3-evidence
