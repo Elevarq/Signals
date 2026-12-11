@@ -43,6 +43,15 @@ bash "${here}/../validate-digest.sh" "${CANDIDATE_IMAGE_DIGEST}" image
 : "${G3_EVIDENCE_DIR:?G3 producer requires G3_EVIDENCE_DIR}"
 mkdir -p "${G3_EVIDENCE_DIR}" "${G3_EVIDENCE_DIR}/raw"
 
+# #943: shared #934 DB-fixture readiness helpers. PostgreSQL legs reuse
+# pg_server_ready (authenticated TCP SELECT 1 as the role — no pg_isready-only
+# race). The MySQL wire family (mysql/mariadb/singlestore) uses the SAME
+# authenticated-TCP principle INLINE below, because those images ship different
+# clients (newer MariaDB has only `mariadb*`; mysql/singlestore have `mysql*`),
+# with the password in MYSQL_PWD — never on the argv (the #942 credential class).
+# shellcheck source=scripts/release-gates/ci-infra/jkl-db-readiness.sh
+. "${here}/jkl-db-readiness.sh"
+
 TOKEN="g3-producer-local-only-token-abcdefghijklmnop"
 SIGNALS_UID=10001  # the candidate image's runtime user (Dockerfile: USER signals / uid 10001)
 
@@ -113,7 +122,8 @@ verify_least_priv() {
       ;;
     mysql)
       local grants
-      grants="$(docker exec "${db}" sh -c "mysql -uroot -p'${pw}' -N -e \"SHOW GRANTS FOR 'signals_ro'@'%'\" 2>/dev/null || mariadb -uroot -p'${pw}' -N -e \"SHOW GRANTS FOR 'signals_ro'@'%'\" 2>/dev/null")" || return 1
+      # #943: auth password via MYSQL_PWD env (never -p on argv); query over TCP.
+      grants="$(docker exec -e MYSQL_PWD="${pw}" "${db}" sh -c "mysql --protocol=TCP -h127.0.0.1 -P3306 -uroot -N -e \"SHOW GRANTS FOR 'signals_ro'@'%'\" 2>/dev/null || mariadb --protocol=TCP -h127.0.0.1 -P3306 -uroot -N -e \"SHOW GRANTS FOR 'signals_ro'@'%'\" 2>/dev/null")" || return 1
       echo "${grants}" | grep -qiE 'ALL PRIVILEGES|SUPER|WITH GRANT OPTION' \
         && { echo "G3 producer: signals_ro holds admin privileges — refusing (grants: ${grants})" >&2; return 1; }
       echo "${grants}" | grep -qiE 'PROCESS|SELECT' || { echo "G3 producer: signals_ro missing the approved PROCESS/SELECT grant" >&2; return 1; }
@@ -135,6 +145,11 @@ run_candidate_collect() {
   local sig="g3sig-$$" exportdir="${work}/export-zips"
   local rawdir="${G3_EVIDENCE_DIR}/raw/${leg}"
   mkdir -p "${exportdir}" "${work}/data" "${work}/export" "${rawdir}"
+  # #943: the per-leg config was written by the caller; ensure it is readable by
+  # the candidate's runtime uid (10001) regardless of the ambient umask — there is
+  # NO secret in it (the DB password is supplied via SIGNALS_TARGET_PW env). This
+  # makes consecutive legs robust to any restrictive umask. Mirrors #950 (G5).
+  chmod 0644 "${work}/signals.yaml"
   # Use the documented runtime identity: the mounted dirs are owned by the
   # candidate's uid (10001), NOT world-writable. This honours the storage
   # contract instead of bypassing it with chmod 0777.
@@ -147,8 +162,13 @@ run_candidate_collect() {
   # SIGNING_KEY points the candidate at it (SAR-R005). The seed value is never
   # echoed.
   : "${SIGNALS_SNAPSHOT_SIGNING_SEED:?G3 producer requires SIGNALS_SNAPSHOT_SIGNING_SEED (hex 32-byte Ed25519 seed) — the candidate must sign with the pinned key so --pubkey is verifiable}"
-  umask 077
-  printf '%s' "${SIGNALS_SNAPSHOT_SIGNING_SEED}" > "${work}/export-signing.key"
+  # Scope the restrictive umask to ONLY the secret seed file (subshell) so it does
+  # NOT leak process-wide to subsequent legs' config writes. That leak made every
+  # leg AFTER the first create signals.yaml at 0600 -> the candidate uid could not
+  # read the mounted config -> "permission denied" -> "daemon not reachable"
+  # (PG14 passed because its config was written before the leaked umask). The seed
+  # file itself stays 0600 (it is the only secret).
+  ( umask 077; printf '%s' "${SIGNALS_SNAPSHOT_SIGNING_SEED}" > "${work}/export-signing.key" )
   sudo chown -R "${SIGNALS_UID}:${SIGNALS_UID}" "${exportdir}" "${work}/data" "${work}/export-signing.key" || return 1
   docker rm -f "${sig}" >/dev/null 2>&1 || true
   docker run -d --name "${sig}" --network "${net}" --user "${SIGNALS_UID}:${SIGNALS_UID}" \
@@ -253,12 +273,25 @@ except ValueError:
 if len(raw) != 32:
     print("public_key is not a 32-byte Ed25519 key", file=sys.stderr); sys.exit(1)
 spki = bytes.fromhex("302a300506032b6570032100") + raw
+# #955: manifest.json.sig is a HEX-encoded 64-byte Ed25519 signature (same encoding
+# as public_key). openssl pkeyutl -verify -sigfile expects the RAW 64 bytes, so
+# feeding the 128-char hex file directly was a FALSE "signature verification failed"
+# on a VALID signature (confirmed via an independent cryptography verify; g3-verify.py
+# already hex-decodes). Decode to raw before verifying.
+try:
+    sigraw = bytes.fromhex(open(sigp).read().strip())
+except ValueError:
+    print("manifest.json.sig is not hex", file=sys.stderr); sys.exit(1)
+if len(sigraw) != 64:
+    print("manifest.json.sig is not a 64-byte Ed25519 signature (got %d bytes)" % len(sigraw), file=sys.stderr); sys.exit(1)
 with tempfile.TemporaryDirectory() as t:
     kp = os.path.join(t, "key.der")
     open(kp, "wb").write(spki)
+    sp = os.path.join(t, "sig.raw")
+    open(sp, "wb").write(sigraw)
     r = subprocess.run(
         ["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", kp, "-keyform", "DER",
-         "-rawin", "-in", mpath, "-sigfile", sigp],
+         "-rawin", "-in", mpath, "-sigfile", sp],
         capture_output=True, text=True)
     if r.returncode != 0:
         print("Ed25519 signature verification failed: %s %s" % (r.stdout, r.stderr), file=sys.stderr); sys.exit(1)
@@ -340,9 +373,10 @@ produce_leg() {
   case "${fam}" in
     pg)
       docker run -d --name "${db}" --network "${net}" -e POSTGRES_PASSWORD="${pw}" "${image}" >/dev/null || return 1
-      local ready=""
-      for _ in $(seq 1 45); do docker exec "${db}" pg_isready -U postgres >/dev/null 2>&1 && { ready=1; break; }; sleep 2; done
-      [ -n "${ready}" ] || { echo "G3 producer: ${leg} not ready" >&2; return 1; }
+      # #943: authenticated-TCP readiness (SELECT 1 as postgres over 127.0.0.1:5432),
+      # not pg_isready alone — consistent with the #934 pre-start guard. Password in
+      # PGPASSWORD inside the helper, never on argv.
+      pg_server_ready "${db}" postgres "${pw}" 45 || { echo "G3 producer: ${leg} not ready" >&2; return 1; }
       if [ "${engine}" = timescaledb ]; then
         # MANDATORY: create the extension and verify it is actually installed.
         docker exec "${db}" psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
@@ -367,15 +401,26 @@ produce_leg() {
       fi
       local ready="" tries=60
       [ "${engine}" = singlestore ] && tries=150
+      # #943/#934: authenticated-TCP readiness. The official mysql/mariadb image's
+      # temporary init server answers the LOCAL SOCKET before the real TCP server
+      # is up, so a bare `*-admin ping` can CREATE USER on the transient server and
+      # lose it (-> candidate Error 1045). Require a TCP handshake AND an
+      # authenticated `SELECT 1` as root over 127.0.0.1:3306. Password via MYSQL_PWD
+      # (both client families tried; newer MariaDB ships only `mariadb*`). No argv -p.
       for _ in $(seq 1 "${tries}"); do
-        if docker exec "${db}" sh -c "mariadb-admin ping -uroot -p'${pw}' 2>/dev/null || mysqladmin ping -uroot -p'${pw}' 2>/dev/null" >/dev/null 2>&1; then ready=1; break; fi
+        if docker exec -e MYSQL_PWD="${pw}" "${db}" sh -c 'mariadb-admin --protocol=TCP -h127.0.0.1 -P3306 -uroot ping 2>/dev/null || mysqladmin --protocol=TCP -h127.0.0.1 -P3306 -uroot ping 2>/dev/null' >/dev/null 2>&1 \
+           && docker exec -e MYSQL_PWD="${pw}" "${db}" sh -c 'mariadb --protocol=TCP -h127.0.0.1 -P3306 -uroot -N -e "SELECT 1" 2>/dev/null || mysql --protocol=TCP -h127.0.0.1 -P3306 -uroot -N -e "SELECT 1" 2>/dev/null' | grep -q 1; then
+          ready=1; break
+        fi
         sleep 2
       done
-      [ -n "${ready}" ] || { echo "G3 producer: ${leg} not ready" >&2; return 1; }
-      # MANDATORY: least-privilege monitoring user (PROCESS, SELECT only).
-      docker exec "${db}" sh -c "mysql -uroot -p'${pw}' -e \"CREATE USER IF NOT EXISTS 'signals_ro'@'%' IDENTIFIED BY '${pw}'; GRANT PROCESS, SELECT ON *.* TO 'signals_ro'@'%';\" 2>/dev/null || mariadb -uroot -p'${pw}' -e \"CREATE USER IF NOT EXISTS 'signals_ro'@'%' IDENTIFIED BY '${pw}'; GRANT PROCESS, SELECT ON *.* TO 'signals_ro'@'%';\"" \
+      [ -n "${ready}" ] || { echo "G3 producer: ${leg} not ready (authenticated TCP handshake to 127.0.0.1:3306 never succeeded)" >&2; return 1; }
+      # MANDATORY: least-privilege monitoring user (PROCESS, SELECT only). Auth
+      # password via MYSQL_PWD env (never -p on argv); the SQL runs over TCP so it
+      # cannot land on the transient socket-only init server.
+      docker exec -e MYSQL_PWD="${pw}" "${db}" sh -c "mysql --protocol=TCP -h127.0.0.1 -P3306 -uroot -e \"CREATE USER IF NOT EXISTS 'signals_ro'@'%' IDENTIFIED BY '${pw}'; GRANT PROCESS, SELECT ON *.* TO 'signals_ro'@'%';\" 2>/dev/null || mariadb --protocol=TCP -h127.0.0.1 -P3306 -uroot -e \"CREATE USER IF NOT EXISTS 'signals_ro'@'%' IDENTIFIED BY '${pw}'; GRANT PROCESS, SELECT ON *.* TO 'signals_ro'@'%';\"" \
         || { echo "G3 producer: ${leg} user/grant creation failed" >&2; return 1; }
-      server_version="$(docker exec "${db}" sh -c "mysql -uroot -p'${pw}' -N -e 'SELECT VERSION()' 2>/dev/null || mariadb -uroot -p'${pw}' -N -e 'SELECT VERSION()' 2>/dev/null" | head -1 | tr -d '[:space:]')"
+      server_version="$(docker exec -e MYSQL_PWD="${pw}" "${db}" sh -c "mysql --protocol=TCP -h127.0.0.1 -P3306 -uroot -N -e 'SELECT VERSION()' 2>/dev/null || mariadb --protocol=TCP -h127.0.0.1 -P3306 -uroot -N -e 'SELECT VERSION()' 2>/dev/null" | head -1 | tr -d '[:space:]')"
       ;;
     ch)
       docker run -d --name "${db}" --network "${net}" \
