@@ -80,5 +80,20 @@ else
   bad "G5 does not detect a crash-looped candidate (no running-state check)"
 fi
 
+# 8) cross-uid consumer read must not HARD-depend on POSIX setfacl (NFS/CIFS return
+#    "Operation not supported", #950) — it is verified via a shared-group consumer
+#    (the contract's "shared groups"), with ACL best-effort off ext4.
+if printf '%s' "$code" | grep -qE 'useradd .*-g .*(SHARED_GID|signalsshare)|usermod .*-g .*SHARED_GID' \
+   && printf '%s' "$code" | grep -q 'sudo -u g5consumer'; then
+  ok "G5 verifies cross-uid read via a shared-group consumer (ext4/NFS/CIFS)"
+else
+  bad "G5 does not use a shared-group consumer for the cross-uid read"
+fi
+if printf '%s' "$code" | grep -qE 'setfacl .*\|\| acl_ok=0|acl_ok=1'; then
+  ok "G5 treats POSIX ACL as best-effort off ext4 (NFS/CIFS lack it), not a hard dep"
+else
+  bad "G5 still hard-depends on setfacl for the cross-uid read"
+fi
+
 echo "G5-STORAGE-HARNESS SELFTEST: ${pass} passed, ${fail} failed"
 [ "${fail}" = 0 ] || exit 1
