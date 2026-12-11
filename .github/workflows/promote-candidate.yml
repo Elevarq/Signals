@@ -1,0 +1,232 @@
+name: Promote a qualified candidate (decision-bound, complete inventory, no rebuild)
+
+# #936 (umbrella #931). The AUTHORITATIVE and SOLE production promotion path for a
+# candidate qualified by qualify-candidate.yml (#935). Authorization is a SINGLE
+# contract: the fail-closed consume-decision.py over the qualification-decision
+# artifact, under the `production` protected environment, BEFORE any publish step.
+# There is NO legacy/parallel authorization encoding (no owner-approved-literal
+# shortcut, no evidence-only path); release.yml and release-staged.yml's promote
+# are retired in favour of this workflow.
+#
+# It promotes the COMPLETE original immutable inventory — image, OCI chart, binary
+# distributions, SBOM, signature, and GitHub release assets — by distributing the
+# ALREADY-BUILT artifacts (downloaded from the original build run). It NEVER
+# rebuilds, repackages, or substitutes; every published artifact is verified to
+# resolve to the exact qualified digest.
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: Exact build-stage version suffix (must match the release-artifacts-<v> name; no leading v), e.g. 2.0.0-beta.4
+        required: true
+      qualify_run_id:
+        description: The qualify-candidate.yml run id that produced the qualification-decision
+        required: true
+      build_run_id:
+        description: The ORIGINAL build-stage run id that produced the release-artifacts (binaries, SBOM, chart)
+        required: true
+      image_digest:
+        description: Candidate image digest to promote (sha256:... or name@sha256:...)
+        required: true
+      chart_digest:
+        description: Candidate OCI chart digest to promote (sha256:...)
+        required: true
+      require_contract:
+        description: 'Required gate contract versions, comma list GATE=version (e.g. G3=1,G4=1)'
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  IMAGE_NAME: ghcr.io/elevarq/signals
+  CHART_REPO: oci://ghcr.io/elevarq/charts
+  DOCKERHUB_IMAGE: elevarq/signals
+
+jobs:
+  promote:
+    name: Authorize (decision) + promote the complete qualified inventory
+    runs-on: ubuntu-24.04
+    # The owner gate: this protected environment requires explicit owner approval
+    # before the job runs. Promotion is therefore never automatic.
+    environment: production
+    permissions:
+      contents: write   # GitHub release + asset upload
+      packages: write    # GHCR retag + chart push
+      id-token: write     # cosign keyless
+    env:
+      REL: ${{ inputs.release_version }}
+      IMAGE_DIGEST: ${{ inputs.image_digest }}
+      CHART_DIGEST: ${{ inputs.chart_digest }}
+      BUILD_RUN_ID: ${{ inputs.build_run_id }}
+      REQUIRE_CONTRACT: ${{ inputs.require_contract }}
+      OWNER_ACTOR: ${{ github.actor }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Download the qualification decision (from the qualify-candidate run)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: qualification-decision-${{ inputs.release_version }}
+          path: decision/
+          run-id: ${{ inputs.qualify_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      # THE single authorization gate (fail-closed), BEFORE any publish. No step
+      # below runs unless the decision is `qualified`, binds the EXACT digests and
+      # build run being promoted, meets the required gate contracts, and carries
+      # explicit owner authorization (the production-environment approval).
+      - name: Authorize promotion via the qualification decision (mandatory, fail-closed)
+        run: |
+          set -euo pipefail
+          norm() { case "$1" in *@*) echo "${1##*@}";; *) echo "$1";; esac; }
+          # bind the build run being distributed to the decision's candidate
+          dec_run="$(python3 -c 'import json;print(json.load(open("decision/qualification-decision.json"))["candidate"]["build_run_id"])')"
+          if [ "${dec_run}" != "${BUILD_RUN_ID}" ]; then
+            echo "::error::build_run_id ${BUILD_RUN_ID} != decision candidate build_run_id ${dec_run} — refusing to distribute a different build." >&2
+            exit 1
+          fi
+          python3 scripts/release-gates/qualification/consume-decision.py \
+            --decision decision/qualification-decision.json \
+            --promote-image "$(norm "$IMAGE_DIGEST")" \
+            --promote-chart "$(norm "$CHART_DIGEST")" \
+            --authorization "production-environment-approved-by-${OWNER_ACTOR}" \
+            --require-contract "$REQUIRE_CONTRACT"
+      - name: Re-assert the digest binding before any publish
+        run: |
+          set -euo pipefail
+          D="$(case "$IMAGE_DIGEST" in *@*) echo "${IMAGE_DIGEST##*@}";; *) echo "$IMAGE_DIGEST";; esac)"
+          bash scripts/release-gates/validate-digest.sh "${IMAGE_NAME}@${D}" image
+      # Distribute the ALREADY-BUILT artifacts (binaries, SBOM, checksums, chart
+      # .tgz, inventory) from the ORIGINAL build run — no rebuild, no repackage.
+      - name: Download the built-once artifacts (from the original build run)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: release-artifacts-${{ inputs.release_version }}
+          path: dist/
+          run-id: ${{ inputs.build_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+      - name: Resolve Docker Hub publish mode (#499)
+        id: dockerhub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DOCKERHUB_PUBLISH: ${{ vars.DOCKERHUB_PUBLISH }}
+        run: |
+          set -euo pipefail
+          if [ "${DOCKERHUB_PUBLISH}" = "false" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Docker Hub publishing intentionally disabled (DOCKERHUB_PUBLISH=false) — GHCR only."
+            exit 0
+          fi
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+          if [ -z "${DOCKERHUB_USERNAME}" ] || [ -z "${DOCKERHUB_TOKEN}" ]; then
+            echo "::error::Docker Hub is a required channel but credentials are unset (set DOCKERHUB_PUBLISH=false to opt out, #499)."
+            exit 1
+          fi
+      - name: Log in to Docker Hub
+        if: steps.dockerhub.outputs.enabled == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: docker.io
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      # 1) Container image — retag the EXACT qualified digest (no rebuild).
+      - name: Promote the qualified image digest to GHCR release tags (no rebuild)
+        run: |
+          set -euo pipefail
+          D="$(case "$IMAGE_DIGEST" in *@*) echo "${IMAGE_DIGEST##*@}";; *) echo "$IMAGE_DIGEST";; esac)"
+          QUALIFIED="${IMAGE_NAME}@${D}"
+          docker buildx imagetools create --tag "${IMAGE_NAME}:${REL}" "$QUALIFIED"
+          case "$REL" in
+            *-*) echo "prerelease ${REL}: not moving latest/stable" ;;
+            *)   MM="${REL%.*}"; MAJOR="${REL%%.*}"
+                 docker buildx imagetools create --tag "${IMAGE_NAME}:${MM}" "$QUALIFIED"
+                 docker buildx imagetools create --tag "${IMAGE_NAME}:${MAJOR}" "$QUALIFIED"
+                 docker buildx imagetools create --tag "${IMAGE_NAME}:latest" "$QUALIFIED" ;;
+          esac
+      # 2) Signature/provenance — cosign-sign the qualified digest (idempotent).
+      - name: Sign the qualified image digest (cosign keyless, idempotent)
+        run: |
+          set -euo pipefail
+          D="$(case "$IMAGE_DIGEST" in *@*) echo "${IMAGE_DIGEST##*@}";; *) echo "$IMAGE_DIGEST";; esac)"
+          scripts/cosign-sign-idempotent.sh "${IMAGE_NAME}@${D}"
+      # 3) Container image — Docker Hub mirror of the EXACT digest (+ sign + verify).
+      - name: Mirror the qualified digest to Docker Hub (no rebuild) + sign + verify
+        if: steps.dockerhub.outputs.enabled == 'true'
+        run: |
+          set -euo pipefail
+          D="$(case "$IMAGE_DIGEST" in *@*) echo "${IMAGE_DIGEST##*@}";; *) echo "$IMAGE_DIGEST";; esac)"
+          QUALIFIED="${IMAGE_NAME}@${D}"
+          docker buildx imagetools create --tag "docker.io/${DOCKERHUB_IMAGE}:${REL}" "$QUALIFIED"
+          case "$REL" in *-*) : ;; *) docker buildx imagetools create --tag "docker.io/${DOCKERHUB_IMAGE}:latest" "$QUALIFIED" ;; esac
+          scripts/cosign-sign-idempotent.sh "${DOCKERHUB_IMAGE}@${D}"
+          if ! docker buildx imagetools inspect "docker.io/${DOCKERHUB_IMAGE}:${REL}" | grep -qiF "${D}"; then
+            echo "::error::Docker Hub ${DOCKERHUB_IMAGE}:${REL} did not resolve to the qualified digest ${D}." >&2
+            exit 1
+          fi
+      # 4) Helm chart — push the IDENTICAL packaged .tgz (same bytes -> same OCI
+      #    digest, no repackage); verify the published digest == qualified chart.
+      - name: Install helm
+        uses: helm/kind-action@a1b0e391336a6ee6713a0583f8c6240d70863de3  # v1.12.0
+        with:
+          install_only: true
+      - name: Promote the qualified chart to the customer OCI repo (no repackage)
+        env:
+          GH_ACTOR: ${{ github.actor }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          WANT="$(case "$CHART_DIGEST" in *@*) echo "${CHART_DIGEST##*@}";; *) echo "$CHART_DIGEST";; esac)"
+          printf '%s' "${GH_TOKEN}" | helm registry login ghcr.io -u "${GH_ACTOR}" --password-stdin
+          helm push "dist/signals-${REL}.tgz" "${CHART_REPO}" 2>&1 | tee /tmp/chart-promote.log
+          PUBLISHED="$(grep -oE 'sha256:[0-9a-f]{64}' /tmp/chart-promote.log | head -1)"
+          if [ -z "${PUBLISHED}" ] || [ "${PUBLISHED}" != "${WANT}" ]; then
+            echo "::error::promoted chart digest ${PUBLISHED} != qualified ${WANT} — refusing (no repackage)." >&2
+            exit 1
+          fi
+      - name: Verify GHCR image integrity at destination (resolves to the qualified digest)
+        run: |
+          set -euo pipefail
+          D="$(case "$IMAGE_DIGEST" in *@*) echo "${IMAGE_DIGEST##*@}";; *) echo "$IMAGE_DIGEST";; esac)"
+          if ! docker buildx imagetools inspect "${IMAGE_NAME}:${REL}" | grep -qiF "${D}"; then
+            echo "::error::GHCR ${IMAGE_NAME}:${REL} did not resolve to the qualified digest ${D}." >&2
+            exit 1
+          fi
+      # 5) Binary distributions + SBOM + checksums — publish the ALREADY-BUILT
+      #    assets as a GitHub release (no compile, no SBOM regeneration).
+      - name: Extract release notes
+        run: |
+          set -euo pipefail
+          awk "/^## \[${REL}\]/{f=1;next} /^## \[/{if(f)exit} f{print}" CHANGELOG.md > release-notes.md
+          [ -s release-notes.md ] || echo "Release ${REL}" > release-notes.md
+          {
+            echo ""
+            echo "---"
+            echo "## Supply chain"
+            echo "- Image digest (GHCR + Docker Hub, identical): \`${IMAGE_NAME}@$(case "$IMAGE_DIGEST" in *@*) echo "${IMAGE_DIGEST##*@}";; *) echo "$IMAGE_DIGEST";; esac)\`"
+            echo "- Chart digest (oci://ghcr.io/elevarq/charts): \`$(case "$CHART_DIGEST" in *@*) echo "${CHART_DIGEST##*@}";; *) echo "$CHART_DIGEST";; esac)\`"
+            echo "- Promoted from the qualified candidate by the qualification-decision contract (#936) — no rebuild, no repackage."
+          } >> release-notes.md
+      - name: Create GitHub release (distribute the pre-built binaries + SBOM)
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60  # v3
+        with:
+          tag_name: v${{ inputs.release_version }}
+          body_path: release-notes.md
+          files: |
+            dist/sbom.spdx.json
+            dist/SHA256SUMS
+            dist/signals-*
+            dist/signalsctl-*
+          generate_release_notes: false
+          prerelease: ${{ contains(inputs.release_version, '-') }}

@@ -171,8 +171,13 @@ func TestStaged_ChartIsolatedUntilPromote(t *testing.T) {
 	}
 }
 
-// Nothing outside the two SANCTIONED release workflows may push an image or log
-// in to Docker Hub — PR/branch/dev builds must never publish or touch the token.
+// Nothing outside the SANCTIONED release workflows may push an image or log in to
+// Docker Hub — PR/branch/dev builds must never publish or touch the token. The
+// sanctioned publishers are: release-staged.yml (build-stage builder) and
+// promote-candidate.yml (the #936/#931 authoritative, decision-gated production
+// promotion path); release.yml is retired. promote-candidate.yml's Docker Hub
+// access is additionally required to be decision-gated (consume-decision.py under
+// the production environment), asserted below.
 func TestRelease_NoPublishOutsideSanctionedWorkflows(t *testing.T) {
 	dir := filepath.Join(repoRoot(t), ".github", "workflows")
 	entries, err := os.ReadDir(dir)
@@ -180,6 +185,7 @@ func TestRelease_NoPublishOutsideSanctionedWorkflows(t *testing.T) {
 		t.Fatalf("read workflows dir: %v", err)
 	}
 	sawStagedDispatch := false
+	sawPromoteCandidate := false
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".yml") {
 			continue
@@ -189,9 +195,9 @@ func TestRelease_NoPublishOutsideSanctionedWorkflows(t *testing.T) {
 			t.Fatalf("read %s: %v", e.Name(), err)
 		}
 		s := string(body)
-		sanctioned := e.Name() == "release.yml" || e.Name() == "release-staged.yml"
+		sanctioned := e.Name() == "release.yml" || e.Name() == "release-staged.yml" || e.Name() == "promote-candidate.yml"
 		if strings.Contains(s, "push: true") && !sanctioned {
-			t.Errorf("%s: has `push: true` — only release.yml / release-staged.yml may publish images (#497)", e.Name())
+			t.Errorf("%s: has `push: true` — only the sanctioned release workflows may publish images (#497)", e.Name())
 		}
 		if strings.Contains(s, "registry: docker.io") && !sanctioned {
 			t.Errorf("%s: logs in to docker.io — only the sanctioned release workflows may touch the Docker Hub token (#899)", e.Name())
@@ -207,8 +213,27 @@ func TestRelease_NoPublishOutsideSanctionedWorkflows(t *testing.T) {
 				t.Error("release-staged.yml: promote must be gated by the `production` environment (owner approval, RSR-R011)")
 			}
 		}
+		// #936/#931: promote-candidate.yml, the authoritative production publisher,
+		// must be DECISION-GATED — it consumes the qualification decision under the
+		// production environment. A sanctioned publisher that touches the token
+		// without the decision gate would reintroduce a bypass.
+		if e.Name() == "promote-candidate.yml" {
+			sawPromoteCandidate = true
+			if !strings.Contains(s, "environment: production") {
+				t.Error("promote-candidate.yml: promotion must be gated by the `production` environment (owner approval)")
+			}
+			if !strings.Contains(s, "consume-decision.py") {
+				t.Error("promote-candidate.yml: promotion must consume the qualification decision (consume-decision.py) — the single authoritative contract (#936)")
+			}
+			if strings.Contains(s, "OWNER_APPROVED") {
+				t.Error("promote-candidate.yml: must NOT carry a legacy OWNER_APPROVED authorization bypass (#936 RQ-R007)")
+			}
+		}
 	}
 	if !sawStagedDispatch {
 		t.Error("release-staged.yml must be workflow_dispatch-triggered (the single owner-driven publish entry)")
+	}
+	if !sawPromoteCandidate {
+		t.Error("promote-candidate.yml (the decision-gated production promotion path) must exist (#936)")
 	}
 }

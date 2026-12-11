@@ -39,11 +39,18 @@ def _candidate_matches(ev_cand, want):
     return True, None
 
 
-def aggregate(evidence_dir, candidate, inventory_sha, mandatory, qualification):
+def aggregate(evidence_dir, candidate, inventory_sha, mandatory, qualification,
+              require_contract=None):
     """Pure aggregation: returns (decision_dict, exit_code). No I/O side effects
-    beyond reading evidence files, so #936 can unit-test it directly."""
+    beyond reading evidence files, so #936 can unit-test it directly.
+
+    require_contract (optional dict gate->version) enforces requalification's
+    "no silent reuse of obsolete evidence": a gate whose gate_contract_version
+    differs from the currently-required version is rejected as obsolete, forcing
+    that gate to be requalified rather than silently trusting an older run."""
     reasons = []
     gates = {}
+    require_contract = require_contract or {}
 
     # Index evidence by gate, keeping only the entries that structurally look
     # like gate evidence. A duplicate gate entry is itself an anomaly (ambiguous
@@ -98,6 +105,13 @@ def aggregate(evidence_dir, candidate, inventory_sha, mandatory, qualification):
         if str(ev.get("artifact_inventory_sha256", "")) != str(inventory_sha):
             reasons.append("%s: artifact_inventory_sha256 mismatch (obsolete/unverified evidence)" % g)
             continue
+        want_ver = require_contract.get(g)
+        if want_ver is not None:
+            got_ver = str(ev.get("qualification", {}).get("gate_contract_version", ""))
+            if got_ver != str(want_ver):
+                reasons.append("%s: gate_contract_version %r != required %r (obsolete evidence; requalify)"
+                               % (g, got_ver, want_ver))
+                continue
 
     qualified = not reasons
     decision = {
@@ -125,6 +139,9 @@ def main(argv=None):
     ap.add_argument("--build-run-id", default="")
     ap.add_argument("--inventory-sha", default="")
     ap.add_argument("--mandatory", default="G1,G2,G3,G4,G5,G6")
+    ap.add_argument("--require-contract", default="",
+                    help="comma list GATE=version; evidence at a different gate_contract_version "
+                         "is rejected as obsolete (requalification enforcement)")
     ap.add_argument("--harness-sha", required=True)
     ap.add_argument("--run-id", required=True)
     ap.add_argument("--run-url", default="")
@@ -155,13 +172,19 @@ def main(argv=None):
         "run_url": args.run_url,
     }
     mandatory = [g.strip() for g in args.mandatory.split(",") if g.strip()]
+    require_contract = {}
+    for item in args.require_contract.split(","):
+        item = item.strip()
+        if "=" in item:
+            g, v = item.split("=", 1)
+            require_contract[g.strip()] = v.strip()
 
     if not os.path.isdir(args.evidence_dir):
         print("aggregate: evidence dir not found: %s" % args.evidence_dir, file=sys.stderr)
         return 3
 
     decision, code = aggregate(args.evidence_dir, candidate, inventory_sha,
-                               mandatory, qualification)
+                               mandatory, qualification, require_contract)
     out = json.dumps(decision, indent=2)
     if args.out:
         with open(args.out, "w", encoding="utf-8") as fh:

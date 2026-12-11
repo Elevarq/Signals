@@ -1,0 +1,162 @@
+# Requalification + Promotion Consumption — Acceptance Cases
+
+Derived from `specifications/requalify-and-promote.md` (#936). Exercised by
+`scripts/release-gates/qualification/orchestration-selftest.sh` (CI job
+`qualification-orchestration-selftest`), which drives the REAL
+`aggregate-decision.py` / `consume-decision.py` — the same code the live
+workflow invokes.
+
+---
+
+### TC-RQ-01: per-gate requalification without rebuild (normal + failure)
+
+**Rule:** RQ-R001
+
+**Given:** an original evidence set where G4 failed (G1/G2/G3/G5/G6 success), all
+bound to one immutable candidate.
+
+**When:** only G4 is requalified — a new G4 success evidence at a
+subsequently-accepted `harness_sha`, same candidate + `artifact_inventory_sha256`
+— and the merged set is re-aggregated.
+
+**Then:** the original set is `rejected` (G4 failure); after requalifying only
+G4 the merged set is `qualified`, with the other gates' prior evidence retained
+and the candidate identity unchanged (no rebuild).
+
+**Verified by:** `orchestration-selftest.sh`.
+
+**Expected Result:** Pass.
+
+---
+
+### TC-RQ-02: no silent reuse of obsolete evidence (failure + normal)
+
+**Rule:** RQ-R002
+
+**Given:** an all-success set recorded at `gate_contract_version` 1, and a
+requirement that G3 be at contract version 2.
+
+**When:** aggregation runs with `--require-contract G3=2`, then G3 is requalified
+at contract version 2.
+
+**Then:** the v1 G3 evidence is rejected as obsolete (forcing requalification);
+after requalifying G3 at v2 the set is `qualified`.
+
+**Verified by:** `orchestration-selftest.sh`.
+
+**Expected Result:** Pass — obsolete evidence is never silently reused.
+
+---
+
+### TC-RQ-03: promotion consumes a qualified decision (normal)
+
+**Rule:** RQ-R003, RQ-R004, RQ-R005
+
+**Given:** a `qualified` decision whose candidate digests match the digests to
+promote, and an explicit owner-authorization assertion.
+
+**When:** `consume-decision.py` runs.
+
+**Then:** promotion is AUTHORIZED (exit 0) — it binds the exact qualified
+digests, no rebuild.
+
+**Verified by:** `orchestration-selftest.sh`.
+
+**Expected Result:** Pass.
+
+---
+
+### TC-RQ-04: promotion refuses rejected / mismatched / unauthorized (failure)
+
+**Rule:** RQ-R003, RQ-R004, RQ-R005
+
+**Given:** (a) a `rejected` decision; (b) a `qualified` decision but a DIFFERENT
+image digest to promote; (c) a `qualified` decision with matching digests but NO
+owner authorization.
+
+**When:** `consume-decision.py` runs for each.
+
+**Then:** each is REFUSED (exit 2) — fail closed on a non-qualified decision, on
+an artifact-identity mismatch (never promote a different artifact; no rebuild),
+and when explicit owner authorization is absent (promotion is never automatic).
+
+**Verified by:** `orchestration-selftest.sh`.
+
+**Expected Result:** Pass — each refusal is an actual non-zero exit.
+
+---
+
+### TC-RQ-05: promotion-side contract verification (normal + failure)
+
+**Rule:** RQ-R006
+
+**Given:** a `qualified` decision whose per-gate provenance records
+`gate_contract_version` (e.g. G3=1).
+
+**When:** `consume-decision.py --require-contract` runs.
+
+**Then:** promotion is authorized when the required contract versions match
+(G3=1) and REFUSED when a required version is not met (G3=2) — promotion is
+bound to evidence produced under the current gate contracts, not merely to a
+`qualified` verdict.
+
+**Verified by:** `orchestration-selftest.sh` (R4).
+
+**Expected Result:** Pass.
+
+---
+
+### TC-RQ-06: the actual promotion workflow enforces the single decision contract (structure)
+
+**Rule:** RQ-R007 (+ findings 1, 2, 5)
+
+**Given:** `.github/workflows/promote-candidate.yml`.
+
+**When:** its wiring is inspected.
+
+**Then:** it downloads the `qualification-decision` artifact; runs
+`consume-decision.py` as a step ordered BEFORE any `imagetools` retag/publish;
+runs under `environment: production`; carries NO legacy `OWNER_APPROVED` /
+evidence-only authorization; and performs no rebuild (retag/push only).
+
+**Verified by:** `orchestration-selftest.sh` (R5).
+
+**Expected Result:** Pass.
+
+---
+
+### TC-RQ-07: promotion distributes the COMPLETE inventory, no rebuild (structure)
+
+**Rule:** RQ-R008
+
+**Given:** `promote-candidate.yml`.
+
+**When:** its steps are inspected.
+
+**Then:** it promotes the container image (retag), the Helm chart (`.tgz`, no
+repackage, digest-verified), the binaries + SBOM + checksums (GitHub release
+assets from the built-once artifacts), and the image signature (cosign); it
+reuses the original build run's `release-artifacts` and performs no rebuild.
+
+**Verified by:** `orchestration-selftest.sh` (R5 inventory assertions).
+
+**Expected Result:** Pass.
+
+---
+
+### TC-RQ-08: no alternative production publication path (structure)
+
+**Rule:** RQ-R009
+
+**Given:** all repository workflows.
+
+**When:** their production-publish capability is inspected.
+
+**Then:** `release.yml` production publish is retired (fail-closed), the
+`release-staged.yml` `promote` job is retired (fail-closed), and no other
+workflow publishes production artifacts outside the decision contract — only
+`promote-candidate.yml` publishes, decision-gated.
+
+**Verified by:** `orchestration-selftest.sh` (R6).
+
+**Expected Result:** Pass.
