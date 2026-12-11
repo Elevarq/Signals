@@ -122,5 +122,34 @@ else
   bad "G3 producer does not pin the manifest public_key to the expected key (#956 unpinned-key mode unguarded)"
 fi
 
+# 7) #962 SingleStore client: the singlestore leg's readiness + role MUST use the
+#    `singlestore` client (the singlestoredb-dev image ships no mysql/mariadb
+#    clients), NOT the mysql-family probe.
+if printf '%s' "$code" | grep -qE 'engine.* = singlestore' \
+   && printf '%s' "$code" | grep -qE 'singlestore -u root -p.*SELECT 1' \
+   && printf '%s' "$code" | grep -qE "singlestore -u root -p.*CREATE USER"; then
+  ok "G3 producer SingleStore readiness + role use the singlestore client (#962)"
+else
+  bad "G3 producer SingleStore leg does not use the singlestore client for readiness/role (#962)"
+fi
+
+# 8) #963 ClickHouse query-log warm-up: the single-node ch leg MUST warm
+#    system.query_log/query_thread_log (SYSTEM FLUSH LOGS) so the candidate's
+#    query-log collectors do not hit UNKNOWN_TABLE on a fresh server.
+if printf '%s' "$code" | grep -q 'SYSTEM FLUSH LOGS'; then
+  ok "G3 producer warms ClickHouse system.query_log via SYSTEM FLUSH LOGS before collect (#963)"
+else
+  bad "G3 producer does not warm ClickHouse query_log (single-node query-log collectors fail UNKNOWN_TABLE, #963)"
+fi
+
+# 9) cleanup of the container-owned fixture temp dir must be a scoped sudo rm of the
+#    mktemp dir (the candidate writes signals.db as uid 10001), never a broad chmod.
+if printf '%s' "$code" | grep -qE "sudo rm -rf '..work.'" \
+   && ! printf '%s' "$code" | grep -qE 'chmod -R 0?777|chmod -R a\+rwx'; then
+  ok "G3 producer cleans the fixture temp dir with scoped 'sudo rm -rf \${work}' (no broad chmod)"
+else
+  bad "G3 producer fixture cleanup is not a scoped sudo rm (or uses a broad chmod)"
+fi
+
 echo "G3-PRODUCER-READINESS TEST: ${pass} passed, ${fail} failed"
 [ "${fail}" = 0 ] || exit 1
