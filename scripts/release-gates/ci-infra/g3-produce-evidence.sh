@@ -45,10 +45,13 @@ mkdir -p "${G3_EVIDENCE_DIR}" "${G3_EVIDENCE_DIR}/raw"
 
 # #943: shared #934 DB-fixture readiness helpers. PostgreSQL legs reuse
 # pg_server_ready (authenticated TCP SELECT 1 as the role — no pg_isready-only
-# race). The MySQL wire family (mysql/mariadb/singlestore) uses the SAME
-# authenticated-TCP principle INLINE below, because those images ship different
-# clients (newer MariaDB has only `mariadb*`; mysql/singlestore have `mysql*`),
-# with the password in MYSQL_PWD — never on the argv (the #942 credential class).
+# race). mysql/mariadb use the SAME authenticated-TCP principle INLINE below,
+# because those images ship different clients (newer MariaDB has only `mariadb*`;
+# mysql has `mysql*`), with the password in MYSQL_PWD — never on the argv (the
+# #942 credential class). #962: SingleStore is DISTINCT — the singlestoredb-dev
+# image answers the `singlestore` client and does NOT ship mysql/mariadb clients,
+# so its readiness + role provisioning use the `singlestore` client (mirroring the
+# integration-singlestore job), not the mysql-family probe.
 # shellcheck source=scripts/release-gates/ci-infra/jkl-db-readiness.sh
 . "${here}/jkl-db-readiness.sh"
 
@@ -366,7 +369,7 @@ produce_leg() {
   fam="$(wire_family "${engine}")" || return 1
   cfg_engine="$(config_engine "${engine}")"
   # shellcheck disable=SC2064
-  trap "docker rm -f '${db}' 'g3sig-$$' >/dev/null 2>&1 || true; docker network rm '${net}' >/dev/null 2>&1 || true; rm -rf '${work}' || true" RETURN
+  trap "docker rm -f '${db}' 'g3sig-$$' >/dev/null 2>&1 || true; docker network rm '${net}' >/dev/null 2>&1 || true; sudo rm -rf '${work}' || true" RETURN
 
   docker network create "${net}" >/dev/null 2>&1 || true
 
@@ -400,27 +403,46 @@ produce_leg() {
         docker run -d --name "${db}" --network "${net}" -e MYSQL_ROOT_PASSWORD="${pw}" -e MYSQL_DATABASE=app "${image}" >/dev/null || return 1
       fi
       local ready="" tries=60
-      [ "${engine}" = singlestore ] && tries=150
-      # #943/#934: authenticated-TCP readiness. The official mysql/mariadb image's
-      # temporary init server answers the LOCAL SOCKET before the real TCP server
-      # is up, so a bare `*-admin ping` can CREATE USER on the transient server and
-      # lose it (-> candidate Error 1045). Require a TCP handshake AND an
-      # authenticated `SELECT 1` as root over 127.0.0.1:3306. Password via MYSQL_PWD
-      # (both client families tried; newer MariaDB ships only `mariadb*`). No argv -p.
-      for _ in $(seq 1 "${tries}"); do
-        if docker exec -e MYSQL_PWD="${pw}" "${db}" sh -c 'mariadb-admin --protocol=TCP -h127.0.0.1 -P3306 -uroot ping 2>/dev/null || mysqladmin --protocol=TCP -h127.0.0.1 -P3306 -uroot ping 2>/dev/null' >/dev/null 2>&1 \
-           && docker exec -e MYSQL_PWD="${pw}" "${db}" sh -c 'mariadb --protocol=TCP -h127.0.0.1 -P3306 -uroot -N -e "SELECT 1" 2>/dev/null || mysql --protocol=TCP -h127.0.0.1 -P3306 -uroot -N -e "SELECT 1" 2>/dev/null' | grep -q 1; then
-          ready=1; break
-        fi
-        sleep 2
-      done
-      [ -n "${ready}" ] || { echo "G3 producer: ${leg} not ready (authenticated TCP handshake to 127.0.0.1:3306 never succeeded)" >&2; return 1; }
-      # MANDATORY: least-privilege monitoring user (PROCESS, SELECT only). Auth
-      # password via MYSQL_PWD env (never -p on argv); the SQL runs over TCP so it
-      # cannot land on the transient socket-only init server.
-      docker exec -e MYSQL_PWD="${pw}" "${db}" sh -c "mysql --protocol=TCP -h127.0.0.1 -P3306 -uroot -e \"CREATE USER IF NOT EXISTS 'signals_ro'@'%' IDENTIFIED BY '${pw}'; GRANT PROCESS, SELECT ON *.* TO 'signals_ro'@'%';\" 2>/dev/null || mariadb --protocol=TCP -h127.0.0.1 -P3306 -uroot -e \"CREATE USER IF NOT EXISTS 'signals_ro'@'%' IDENTIFIED BY '${pw}'; GRANT PROCESS, SELECT ON *.* TO 'signals_ro'@'%';\"" \
-        || { echo "G3 producer: ${leg} user/grant creation failed" >&2; return 1; }
-      server_version="$(docker exec -e MYSQL_PWD="${pw}" "${db}" sh -c "mysql --protocol=TCP -h127.0.0.1 -P3306 -uroot -N -e 'SELECT VERSION()' 2>/dev/null || mariadb --protocol=TCP -h127.0.0.1 -P3306 -uroot -N -e 'SELECT VERSION()' 2>/dev/null" | head -1 | tr -d '[:space:]')"
+      if [ "${engine}" = singlestore ]; then
+        # #962: SingleStore (singlestoredb-dev) answers the `singlestore` client; it
+        # does NOT ship the mysql/mariadb clients, so the mysql-family probe below
+        # can never succeed against it (-> 300s timeout "not ready"). Mirror the
+        # integration-singlestore job (ci.yml) + examples/singlestore-init.sql: do
+        # authenticated readiness AND least-priv role provisioning via the singlestore
+        # client. memsql boots slowly (ci uses a 120s start-period) -> 150 x 2s.
+        for _ in $(seq 1 150); do
+          docker exec "${db}" singlestore -u root -p"${pw}" -e "SELECT 1" >/dev/null 2>&1 && { ready=1; break; }
+          sleep 2
+        done
+        [ -n "${ready}" ] || { echo "G3 producer: ${leg} not ready (singlestore client authenticated handshake never succeeded)" >&2; return 1; }
+        # MANDATORY least-privilege monitoring user (SELECT, PROCESS, CLUSTER) — the
+        # grants examples/singlestore-init.sql uses. verify_least_priv asserts it.
+        docker exec "${db}" singlestore -u root -p"${pw}" -e "CREATE USER IF NOT EXISTS 'signals_ro'@'%' IDENTIFIED BY '${pw}'; GRANT SELECT, PROCESS ON *.* TO 'signals_ro'@'%'; GRANT CLUSTER ON *.* TO 'signals_ro'@'%';" \
+          || { echo "G3 producer: ${leg} user/grant creation failed (singlestore client)" >&2; return 1; }
+        server_version="$(docker exec "${db}" singlestore -u root -p"${pw}" -N -e 'SELECT @@memsql_version' 2>/dev/null | head -1 | tr -d '[:space:]')"
+        [ -n "${server_version}" ] || server_version="$(docker exec "${db}" singlestore -u root -p"${pw}" -N -e 'SELECT VERSION()' 2>/dev/null | head -1 | tr -d '[:space:]')"
+      else
+        # #943/#934: authenticated-TCP readiness. The official mysql/mariadb image's
+        # temporary init server answers the LOCAL SOCKET before the real TCP server
+        # is up, so a bare `*-admin ping` can CREATE USER on the transient server and
+        # lose it (-> candidate Error 1045). Require a TCP handshake AND an
+        # authenticated `SELECT 1` as root over 127.0.0.1:3306. Password via MYSQL_PWD
+        # (both client families tried; newer MariaDB ships only `mariadb*`). No argv -p.
+        for _ in $(seq 1 "${tries}"); do
+          if docker exec -e MYSQL_PWD="${pw}" "${db}" sh -c 'mariadb-admin --protocol=TCP -h127.0.0.1 -P3306 -uroot ping 2>/dev/null || mysqladmin --protocol=TCP -h127.0.0.1 -P3306 -uroot ping 2>/dev/null' >/dev/null 2>&1 \
+             && docker exec -e MYSQL_PWD="${pw}" "${db}" sh -c 'mariadb --protocol=TCP -h127.0.0.1 -P3306 -uroot -N -e "SELECT 1" 2>/dev/null || mysql --protocol=TCP -h127.0.0.1 -P3306 -uroot -N -e "SELECT 1" 2>/dev/null' | grep -q 1; then
+            ready=1; break
+          fi
+          sleep 2
+        done
+        [ -n "${ready}" ] || { echo "G3 producer: ${leg} not ready (authenticated TCP handshake to 127.0.0.1:3306 never succeeded)" >&2; return 1; }
+        # MANDATORY: least-privilege monitoring user (PROCESS, SELECT only). Auth
+        # password via MYSQL_PWD env (never -p on argv); the SQL runs over TCP so it
+        # cannot land on the transient socket-only init server.
+        docker exec -e MYSQL_PWD="${pw}" "${db}" sh -c "mysql --protocol=TCP -h127.0.0.1 -P3306 -uroot -e \"CREATE USER IF NOT EXISTS 'signals_ro'@'%' IDENTIFIED BY '${pw}'; GRANT PROCESS, SELECT ON *.* TO 'signals_ro'@'%';\" 2>/dev/null || mariadb --protocol=TCP -h127.0.0.1 -P3306 -uroot -e \"CREATE USER IF NOT EXISTS 'signals_ro'@'%' IDENTIFIED BY '${pw}'; GRANT PROCESS, SELECT ON *.* TO 'signals_ro'@'%';\"" \
+          || { echo "G3 producer: ${leg} user/grant creation failed" >&2; return 1; }
+        server_version="$(docker exec -e MYSQL_PWD="${pw}" "${db}" sh -c "mysql --protocol=TCP -h127.0.0.1 -P3306 -uroot -N -e 'SELECT VERSION()' 2>/dev/null || mariadb --protocol=TCP -h127.0.0.1 -P3306 -uroot -N -e 'SELECT VERSION()' 2>/dev/null" | head -1 | tr -d '[:space:]')"
+      fi
       ;;
     ch)
       docker run -d --name "${db}" --network "${net}" \
@@ -430,6 +452,19 @@ produce_leg() {
       for _ in $(seq 1 45); do docker exec "${db}" clickhouse-client --user signals_ro --password "${pw}" --query "SELECT 1" >/dev/null 2>&1 && { ready=1; break; }; sleep 2; done
       [ -n "${ready}" ] || { echo "G3 producer: ${leg} not ready" >&2; return 1; }
       server_version="$(docker exec "${db}" clickhouse-client --user signals_ro --password "${pw}" --query "SELECT version()" 2>/dev/null | tr -d '[:space:]')"
+      # #963: on a FRESH single-node ClickHouse, system.query_log / query_thread_log
+      # are created LAZILY and do NOT exist until the first flush, so the candidate's
+      # clickhouse_query_log_v1 / clickhouse_query_thread_log_v1 collectors hit
+      # "Code 60 UNKNOWN_TABLE" — a hard failure by design (not a privilege skip, not
+      # a zero-row result; CHC-R003). A real/used ClickHouse always has these tables.
+      # Warm them: run a representative query (populates the thread log) then FLUSH so
+      # both tables exist + carry rows before the candidate collects. Mirrors the
+      # replicated leg, which seeds+queries. Fallback to the built-in default user if
+      # signals_ro lacks SYSTEM FLUSH. Fail loud if the logs cannot be warmed.
+      docker exec "${db}" clickhouse-client --user signals_ro --password "${pw}" --query "SELECT count() FROM system.tables" >/dev/null 2>&1 || true
+      docker exec "${db}" clickhouse-client --user signals_ro --password "${pw}" --query "SYSTEM FLUSH LOGS" 2>/dev/null \
+        || docker exec "${db}" clickhouse-client --query "SYSTEM FLUSH LOGS" \
+        || { echo "G3 producer: ${leg} could not SYSTEM FLUSH LOGS to warm system.query_log" >&2; return 1; }
       ;;
   esac
 
@@ -474,7 +509,7 @@ produce_replicated_clickhouse() {
   local prefix="g3-ch-cluster"
   export CH_CLUSTER_PREFIX="${prefix}"
   # shellcheck disable=SC2064
-  trap "bash '${repo_root}/scripts/clickhouse-cluster-fixture.sh' down >/dev/null 2>&1 || true; docker rm -f 'g3sig-$$' >/dev/null 2>&1 || true; rm -rf '${work}' || true" RETURN
+  trap "bash '${repo_root}/scripts/clickhouse-cluster-fixture.sh' down >/dev/null 2>&1 || true; docker rm -f 'g3sig-$$' >/dev/null 2>&1 || true; sudo rm -rf '${work}' || true" RETURN
 
   bash "${repo_root}/scripts/clickhouse-cluster-fixture.sh" up || { echo "G3 producer: replicated ClickHouse cluster failed to start" >&2; return 1; }
   bash "${repo_root}/scripts/clickhouse-cluster-fixture.sh" verify || { echo "G3 producer: replicated ClickHouse did not reach 2 replicas + ReplicatedMergeTree" >&2; return 1; }
