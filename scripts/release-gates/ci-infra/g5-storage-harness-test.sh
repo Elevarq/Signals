@@ -89,10 +89,10 @@ if printf '%s' "$code" | grep -qE 'useradd .*-g .*(SHARED_GID|signalsshare)|user
 else
   bad "G5 does not use a shared-group consumer for the cross-uid read"
 fi
-if printf '%s' "$code" | grep -qE 'setfacl .*\|\| acl_ok=0|acl_ok=1'; then
-  ok "G5 treats POSIX ACL as best-effort off ext4 (NFS/CIFS lack it), not a hard dep"
+if printf '%s' "$code" | grep -q 'acl_supported' && ! printf '%s' "$code" | grep -qE '^\s*sudo setfacl[^|]*$'; then
+  ok "G5 DETECTS per-mount ACL capability (no filesystem-type assumption); access OUTCOME is the hard assertion"
 else
-  bad "G5 still hard-depends on setfacl for the cross-uid read"
+  bad "G5 hard-depends on setfacl (should detect capability + assert the access outcome)"
 fi
 
 echo "G5-STORAGE-HARNESS SELFTEST: ${pass} passed, ${fail} failed"

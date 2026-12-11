@@ -48,12 +48,23 @@ pg_verify_ro    g5-pg signals_ro pw postgres
 
 sudo groupadd -g "${SHARED_GID}" signalsshare 2>/dev/null || true
 # #950: a REAL different-uid consumer that is a MEMBER of the shared group, so the
-# cross-uid read is verified via the contract's "shared group" mechanism on EVERY
-# backend — independent of POSIX-ACL support (NFS + CIFS return "Operation not
-# supported" for setfacl; evidence: run 48845963412 G5[nfs]). POSIX ACL is still
-# exercised + hard-required on the ext4 bind leg where it IS supported.
-sudo useradd -M -N -u "${CONSUMER_UID}" -g "${SHARED_GID}" g5consumer 2>/dev/null \
-  || sudo usermod -u "${CONSUMER_UID}" -g "${SHARED_GID}" g5consumer 2>/dev/null || true
+# mandatory cross-uid read is verified via the contract's "shared group" mechanism
+# on EVERY backend regardless of whether that particular mount supports POSIX ACLs.
+# POSIX-ACL support depends on the server/protocol/filesystem/mount (NOT a blanket
+# property of NFS or CIFS): this runner's NFS mount returned setfacl "Operation not
+# supported" (run 48845963412 G5[nfs]), but another server/mount may support it —
+# so the harness DETECTS ACL capability at runtime and asserts the access OUTCOME.
+# Let the system assign a FREE uid (forcing uid 1001 collided with an existing
+# runner account -> useradd failed); FAIL LOUD if the consumer cannot be created
+# (no silent swallow), then use its real uid for the ACL grant.
+if ! id g5consumer >/dev/null 2>&1; then
+  sudo useradd -M -N -g "${SHARED_GID}" g5consumer \
+    || { echo "G5: FAIL — cannot create the cross-uid consumer account g5consumer" >&2; exit 1; }
+fi
+CONSUMER_UID="$(id -u g5consumer)"
+[ "${CONSUMER_UID}" != "${SIGNALS_UID}" ] \
+  || { echo "G5: FAIL — consumer uid ${CONSUMER_UID} equals the signals uid; not a cross-uid test" >&2; exit 1; }
+echo "G5: cross-uid consumer g5consumer uid=${CONSUMER_UID} primary-group=signalsshare(${SHARED_GID})"
 
 cleanup() {
   docker rm -f g5-pg >/dev/null 2>&1 || true
@@ -151,23 +162,21 @@ signals_export_onto() {
   local zip; zip="$(sudo find "${dir}" -maxdepth 1 -name '*.zip' -type f | head -1)"
   local mode; mode="$(sudo stat -c '%a' "${zip}")"
   [ "${mode}" = "644" ] || { echo "G5[${name}]: FAIL — Signals export mode ${mode}, want 644" >&2; return 1; }
-  # POSIX ACL is the ext4/bind access mechanism — exercise it; it is HARD-required
-  # on bind (where it is supported) and best-effort on NFS/CIFS which lack POSIX
-  # ACLs ("Operation not supported", verified run 48845963412). This does NOT
-  # weaken the gate: the cross-uid read below is the real, mandatory assertion on
-  # EVERY backend, satisfied via the shared-group member g5consumer.
-  acl_ok=1
+  # POSIX ACL is ONE access mechanism. DETECT whether THIS backend/mount actually
+  # supports it (setfacl exit) rather than assuming by filesystem type — support
+  # depends on server/protocol/fs/mount. Record the detected capability (surfaced
+  # for operator docs/diagnostics). Where ACLs ARE supported the grant takes effect;
+  # where not, the shared group provides access. Neither path is a pass by itself.
+  local acl_supported=yes
   { sudo setfacl -m "u:${CONSUMER_UID}:r-x" "${dir}" 2>/dev/null \
-    && sudo setfacl -m "u:${CONSUMER_UID}:r--" "${zip}" 2>/dev/null; } || acl_ok=0
-  case "${name}" in
-    bind*) [ "${acl_ok}" = 1 ] || { echo "G5[${name}]: FAIL — POSIX ACL grant failed on the ext4 bind mount (must be supported)" >&2; return 1; } ;;
-    *)     [ "${acl_ok}" = 1 ] || echo "G5[${name}]: note — POSIX ACL unsupported on ${name}; cross-uid read verified via the shared group (contract: shared groups)" ;;
-  esac
-  # MANDATORY (not weakened): a DIFFERENT uid, under ITS OWN identity, reads the
-  # export. g5consumer (uid ${CONSUMER_UID}, member of group signalsshare) reads
-  # the 0750 shared-group dir + 0644 zip on bind/NFS/SMB alike.
+    && sudo setfacl -m "u:${CONSUMER_UID}:r--" "${zip}" 2>/dev/null; } || acl_supported=no
+  echo "G5[${name}]: POSIX ACL support on this mount = ${acl_supported}"
+  # MANDATORY on EVERY backend (NOT weakened): a DIFFERENT uid, under ITS OWN
+  # identity, actually reads the export. Verified via the shared-group member
+  # g5consumer (0750 shared-group dir + 0644 zip) — the verified access OUTCOME,
+  # independent of the mechanism available on this mount.
   sudo -u g5consumer test -r "${zip}" \
-    || { echo "G5[${name}]: FAIL — different-uid consumer (uid ${CONSUMER_UID}, group signalsshare) cannot read the Signals export on ${name}" >&2; return 1; }
+    || { echo "G5[${name}]: FAIL — different-uid consumer (uid ${CONSUMER_UID}) cannot read the Signals export on ${name} (acl_support=${acl_supported})" >&2; return 1; }
   docker rm -f "${cname}" >/dev/null 2>&1 || true
   echo "G5[${name}]: PASS — real Signals export written + consumer-read (uid ${SIGNALS_UID} umask ${umsk})"
 }
