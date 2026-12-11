@@ -205,3 +205,14 @@ sudo mount -t cifs //localhost/g5share /mnt/g5-smb \
 signals_export_onto /mnt/g5-smb smb 077
 
 echo "G5: PASS — real Signals exports on bind + NFS + SMB, umask 022/077, different-uid consumer read via group+ACL, no 0777/root/privileged-container-for-signals"
+
+# #944: record REAL-execution evidence (digest-bound), replacing the bare
+# G5_NFS_SMB_WIRED env flag. Reaching this line means signals_export_onto
+# succeeded fail-loud for EVERY backend (bind umask 022/077 + NFS + SMB), each
+# with a real Signals export (0644) read by a different consumer uid. The
+# reviewer entrypoint verifies this file (digest + nfs/smb backends present).
+python3 "$(dirname "$0")/emit-provision-evidence.py" \
+  --out "${GATE_DIAG_DIR:-$(pwd)/gate-diagnostics}/g5-storage/g5-storage-evidence.json" \
+  --digest "${CANDIDATE_IMAGE_DIGEST}" --gate G5.storage \
+  --assertions real_export_written,mode_0644,consumer_read_ok,no_root_no_0777 \
+  --backends bind-022,bind-077,nfs,smb

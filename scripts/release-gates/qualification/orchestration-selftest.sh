@@ -75,6 +75,24 @@ else
   bad "R2 requalified contract-v2 evidence not accepted"
 fi
 
+# --- R2c: --require-contract-version enforces the CURRENT version for EVERY gate
+# (#941/#944). The live qualify aggregate passes this by default, so a harness
+# correction (which bumps GATE_CONTRACT_VERSION) invalidates ALL stale evidence
+# at once — not just one named gate.
+d="${work}/contractver"; mkdir -p "$d"
+for g in G1 G2 G3 G4 G5 G6; do emit "$d" "$g" success "$H2"; done   # all at contract v1
+if rejected "$d" "gate_contract_version '1' != required '2'" "$H2" --require-contract-version 2; then
+  ok "R2c --require-contract-version 2 rejects stale v1 evidence for EVERY gate (harness bump forces requalification)"
+else
+  bad "R2c --require-contract-version did not reject stale v1 evidence"
+fi
+for g in G1 G2 G3 G4 G5 G6; do emit "$d" "$g" success "$H2" 2; done   # requalify every gate at v2
+if qualified "$d" "$H2" --require-contract-version 2; then
+  ok "R2c requalifying every gate at contract v2 -> qualified"
+else
+  bad "R2c v2 evidence not accepted under --require-contract-version 2"
+fi
+
 # --- R2b: TWO independent gate failures are BOTH reported in one execution -----
 # The parallel architecture must surface every failing gate at once (not stop at
 # the first), so a single qualification run diagnoses all failures together.

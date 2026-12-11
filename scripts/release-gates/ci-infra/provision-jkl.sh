@@ -249,3 +249,15 @@ assert_advanced partial-failure mysql-orders "${base_mo}" || exit 1
 assert_stale    partial-failure pg-reporting "${base_pr}" || exit 1
 
 echo "G4 JKL: PASS — one instance, 2xPG+1xMySQL, independent config, external admin, per-target engine identity, shared export + cross-uid read, restart persistence, snapshot_id freshness (healthy advance, down stale), partial-failure isolation — against ${CANDIDATE_IMAGE_DIGEST}"
+
+# #944: record REAL-execution evidence (digest-bound), replacing the bare
+# G4_JKL_WIRED env flag. Reaching this line means every fail-loud assertion above
+# passed (external admin, per-target engine identity, cross-uid read, restart
+# persistence, snapshot_id freshness, partial-failure isolation). Emitted before
+# the EXIT trap tears the fixtures down; the reviewer entrypoint verifies it.
+python3 "$(dirname "$0")/emit-provision-evidence.py" \
+  --out "${GATE_DIAG_DIR:-$(pwd)/gate-diagnostics}/g4-jkl/g4-jkl-evidence.json" \
+  --digest "${CANDIDATE_IMAGE_DIGEST}" --gate G4.jkl \
+  --assertions external_admin_ok,per_target_engine_identity_ok,cross_uid_read_ok,restart_persistence_ok,snapshot_freshness_ok,partial_failure_isolation_ok \
+  --targets pg-primary,pg-reporting,mysql-orders \
+  --observed "sid_pg_primary=${base_pp},sid_pg_reporting=${base_pr},sid_mysql_orders=${base_mo}"
