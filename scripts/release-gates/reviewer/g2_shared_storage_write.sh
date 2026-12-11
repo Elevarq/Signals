@@ -52,7 +52,7 @@ sleep 4
 # no-op (started, writes nothing, no error) is a FAIL.
 logs="$(docker logs "$NAME" 2>&1 | tail -40)"
 running="$(docker inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null || echo false)"
-wrote="$(ls -1 "$HOSTDIR/inbox"/*.zip 2>/dev/null | grep -c . || echo 0)"
+wrote="$(find "$HOSTDIR/inbox" -maxdepth 1 -name '*.zip' -type f 2>/dev/null | wc -l | tr -d ' ')"
 
 fail=0
 if [ "$wrote" -gt 0 ]; then

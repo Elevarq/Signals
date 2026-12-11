@@ -34,7 +34,7 @@ rev="$(docker manifest inspect "ghcr.io/elevarq/signals:${TAG#v}" >/dev/null 2>&
   docker buildx imagetools inspect --format '{{json .}}' "ghcr.io/elevarq/signals:${TAG#v}" 2>/dev/null | grep -oE 'image.revision[^,]*' | head -1 || echo unknown)"
 echo "  [G6.3] published image revision label: ${rev} (must equal $commit)"
 
-poc=$(git branch -r 2>/dev/null | grep -cE 'origin/poc' || echo 0)
+poc=$(git branch -r 2>/dev/null | grep -cE 'origin/poc' || true); poc="${poc:-0}"
 echo "  [G6.4] remaining poc* remote branches: $poc (must be 0 after consolidation)"
 
 [ "$fail" = 0 ] && echo "G6: PASS" || echo "G6: FAIL"
