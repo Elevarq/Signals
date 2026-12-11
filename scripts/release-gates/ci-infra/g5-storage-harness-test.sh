@@ -65,6 +65,14 @@ else
   ok "G5 resolves the zip via sudo find (no pre-sudo glob on the signals-owned dir)"
 fi
 
+# 6c) NFS/SMB mount points under root-owned /mnt must be created with sudo
+#     (a bare `mkdir -p /mnt/...` is Permission denied on the hosted runner).
+if printf '%s' "$code" | grep -qE '(^|[^o] )mkdir -p /mnt/'; then
+  bad "G5 creates a /mnt mount point without sudo (Permission denied on the runner)"
+else
+  ok "G5 creates /mnt mount points with sudo"
+fi
+
 # 7) a crash-looped candidate is detected (running-state check), not waited out.
 if printf '%s' "$code" | grep -q 'State.Running'; then
   ok "G5 detects a non-running (crash-looped) candidate and surfaces its logs"

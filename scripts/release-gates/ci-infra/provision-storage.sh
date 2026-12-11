@@ -188,7 +188,7 @@ b2="$(mktemp -d)"; signals_export_onto "${b2}" bind 077
 
 echo "=== G5.nfs (kernel nfsd, else userspace nfs-ganesha; #4) ==="
 sudo apt-get install -y -qq nfs-kernel-server >/dev/null || true
-nfs_root="$(mktemp -d)"; sudo chown "${SIGNALS_UID}:${SHARED_GID}" "${nfs_root}"; mkdir -p /mnt/g5-nfs
+nfs_root="$(mktemp -d)"; sudo chown "${SIGNALS_UID}:${SHARED_GID}" "${nfs_root}"; sudo mkdir -p /mnt/g5-nfs
 nfs_ok=0
 if sudo modprobe nfsd 2>/dev/null && sudo systemctl start nfs-kernel-server 2>/dev/null; then
   echo "${nfs_root} localhost(rw,sync,no_subtree_check,all_squash,anonuid=${SIGNALS_UID},anongid=${SHARED_GID})" | sudo tee /etc/exports.d/g5.exports >/dev/null
@@ -223,7 +223,7 @@ fi
 signals_export_onto /mnt/g5-nfs nfs 077
 
 echo "=== G5.smb (Samba) ==="
-smb_root="$(mktemp -d)"; sudo chown "${SIGNALS_UID}:${SHARED_GID}" "${smb_root}"; mkdir -p /mnt/g5-smb
+smb_root="$(mktemp -d)"; sudo chown "${SIGNALS_UID}:${SHARED_GID}" "${smb_root}"; sudo mkdir -p /mnt/g5-smb
 (echo "smbpass"; echo "smbpass") | sudo smbpasswd -s -a root >/dev/null 2>&1 || true
 sudo tee -a /etc/samba/smb.conf >/dev/null <<SMB
 [g5share]
