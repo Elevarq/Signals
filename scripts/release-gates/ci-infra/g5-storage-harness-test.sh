@@ -56,6 +56,15 @@ else
   ok "G5 candidate container start is fail-loud (no '|| true' on the candidate docker run)"
 fi
 
+# 6b) zip resolution must not expand a `*.zip` glob in the UNPRIVILEGED shell on a
+#     0750 signals-owned dir (that leaves a literal glob -> ls error under set -e);
+#     resolve via `sudo find`, consistent with the count.
+if printf '%s' "$code" | grep -qE 'sudo ls .*\*\.zip'; then
+  bad "G5 resolves the zip via a pre-sudo glob ('sudo ls \${dir}/*.zip') — use sudo find"
+else
+  ok "G5 resolves the zip via sudo find (no pre-sudo glob on the signals-owned dir)"
+fi
+
 # 7) a crash-looped candidate is detected (running-state check), not waited out.
 if printf '%s' "$code" | grep -q 'State.Running'; then
   ok "G5 detects a non-running (crash-looped) candidate and surfaces its logs"

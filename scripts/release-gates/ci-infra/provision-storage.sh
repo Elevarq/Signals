@@ -136,7 +136,12 @@ signals_export_onto() {
     docker rm -f "${cname}" >/dev/null 2>&1 || true
     return 1
   fi
-  local zip; zip="$(sudo ls -1 "${dir}"/*.zip | head -1)"
+  # Resolve the zip with `sudo find` (NOT `sudo ls "${dir}"/*.zip`): the backend
+  # dir is 0750 owned by the signals uid, so a `*.zip` glob would be expanded by
+  # the UNPRIVILEGED runner shell (which cannot traverse the dir) before sudo —
+  # leaving a literal `*.zip` and an `ls: No such file` under set -e. find runs the
+  # traversal as root, consistent with the count above.
+  local zip; zip="$(sudo find "${dir}" -maxdepth 1 -name '*.zip' -type f | head -1)"
   local mode; mode="$(sudo stat -c '%a' "${zip}")"
   [ "${mode}" = "644" ] || { echo "G5[${name}]: FAIL — Signals export mode ${mode}, want 644" >&2; return 1; }
   sudo setfacl -m "u:${CONSUMER_UID}:r-x" "${dir}"
