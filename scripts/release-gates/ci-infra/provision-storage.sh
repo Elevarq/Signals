@@ -72,17 +72,34 @@ signals_export_onto() {
   sudo chmod 0750 "${dir}"                     # pre-existing, NOT world-writable, not 777
   docker rm -f "${cname}" >/dev/null 2>&1 || true
   echo "G5[${name}]: candidate Signals exports a REAL snapshot onto ${name} (uid ${SIGNALS_UID}, umask ${umsk})"
-  docker run -d --name "${cname}" --network "${net}" --user "${SIGNALS_UID}:${SHARED_GID}" \
-    -e SIGNALS_API_TOKEN="${TOKEN}" -e SIGNALS_LISTEN_ADDR="0.0.0.0:8081" \
-    -e SIGNALS_ENV=dev -e SIGNALS_ALLOW_INSECURE_PG_TLS=true \
-    -e SIGNALS_EXPORT_DEST="/inbox" -e SIGNALS_EXPORT_ON_COLLECT=true \
-    -e UMASK="${umsk}" \
-    -v "${dir}:/inbox" "${CANDIDATE_IMAGE_DIGEST}" >/dev/null 2>&1 || true
-  # Wait for the candidate API to be ready before administering it (no blind sleep).
+  # FAIL LOUD on container start (#942 class): the suppressed `|| true` hid an
+  # image-pull / invalid-flag start failure and left only an opaque readiness
+  # timeout. Surface the docker error instead of swallowing it.
+  if ! docker run -d --name "${cname}" --network "${net}" --user "${SIGNALS_UID}:${SHARED_GID}" \
+      -e SIGNALS_API_TOKEN="${TOKEN}" -e SIGNALS_LISTEN_ADDR="0.0.0.0:8081" \
+      -e SIGNALS_ENV=dev -e SIGNALS_ALLOW_INSECURE_PG_TLS=true \
+      -e SIGNALS_EXPORT_DEST="/inbox" -e SIGNALS_EXPORT_ON_COLLECT=true \
+      -e UMASK="${umsk}" \
+      -v "${dir}:/inbox" "${CANDIDATE_IMAGE_DIGEST}" >/tmp/g5-run.log 2>&1; then
+    echo "G5[${name}]: FAIL — candidate container did not start:" >&2
+    sed 's/^/  docker-run: /' /tmp/g5-run.log >&2 || true
+    return 1
+  fi
+  # Wait for the candidate API to be ready (no blind sleep). A crash-looped
+  # container never becomes ready — detect it (running=false) and surface its
+  # logs + exit code loud rather than waiting out the full timeout silently.
+  local ready=""
   for _ in $(seq 1 20); do
-    docker exec "${cname}" signalsctl --api-token "${TOKEN}" status >/dev/null 2>&1 && break
+    if docker exec "${cname}" signalsctl --api-token "${TOKEN}" status >/dev/null 2>&1; then ready=1; break; fi
+    [ "$(docker inspect -f '{{.State.Running}}' "${cname}" 2>/dev/null)" = "true" ] || break
     sleep 2
   done
+  if [ -z "${ready}" ]; then
+    echo "G5[${name}]: FAIL — candidate API never became ready (running=$(docker inspect -f '{{.State.Running}}' "${cname}" 2>/dev/null) exit=$(docker inspect -f '{{.State.ExitCode}}' "${cname}" 2>/dev/null)):" >&2
+    docker logs --tail 40 "${cname}" 2>&1 | sed 's/^/  signals: /' >&2 || true
+    docker rm -f "${cname}" >/dev/null 2>&1 || true
+    return 1
+  fi
   # Register the LEAST-PRIV signals_ro target + trigger a collect so Signals
   # produces a real export. FAIL LOUD (the #942 defect swallowed these with
   # `|| true`, so a rejected target — e.g. the old postgres-superuser DSN — was

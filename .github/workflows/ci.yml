@@ -860,8 +860,19 @@ jobs:
       - name: Requalification + promotion-consumption behavioural selftest
         run: bash scripts/release-gates/qualification/orchestration-selftest.sh
 
+  # #942: regression guarding the G5 storage-harness invariants (least-priv target,
+  # authenticated readiness, fail-loud add-target/collect AND candidate container
+  # start, robust export count, crash-loop detection). Mandatory via ci-gate.
+  g5-storage-harness-selftest:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: G5 storage-harness regression
+        run: bash scripts/release-gates/ci-infra/g5-storage-harness-test.sh
+
   ci-gate:
-    needs: [test, integration-pg, integration-timescaledb, integration-mysql, integration-mariadb, integration-clickhouse, integration-clickhouse-replicated, integration-singlestore, built-image-smoke, security-scan, g3-verifier-negatives, g3-producer-verifier-compat, integration-mysql-replica-lag, gate-diagnostics-selftest, deploy-resolver-selftest, jkl-export-match-selftest, jkl-clear-exports-selftest, jkl-db-readiness-selftest, qualification-selftest, qualification-orchestration-selftest]
+    needs: [test, integration-pg, integration-timescaledb, integration-mysql, integration-mariadb, integration-clickhouse, integration-clickhouse-replicated, integration-singlestore, built-image-smoke, security-scan, g3-verifier-negatives, g3-producer-verifier-compat, integration-mysql-replica-lag, gate-diagnostics-selftest, deploy-resolver-selftest, jkl-export-match-selftest, jkl-clear-exports-selftest, jkl-db-readiness-selftest, qualification-selftest, qualification-orchestration-selftest, g5-storage-harness-selftest]
     if: always()
     runs-on: ubuntu-24.04
     steps:
@@ -887,6 +898,7 @@ jobs:
           RESULT_JKLDBREADY: ${{ needs.jkl-db-readiness-selftest.result }}
           RESULT_QUALSELF: ${{ needs.qualification-selftest.result }}
           RESULT_QUALORCH: ${{ needs.qualification-orchestration-selftest.result }}
+          RESULT_G5HARNESS: ${{ needs.g5-storage-harness-selftest.result }}
         run: |
           set -euo pipefail
           echo "test=$RESULT_TEST integration-pg=$RESULT_PG integration-timescaledb=$RESULT_TSDB integration-mysql=$RESULT_MYSQL integration-mariadb=$RESULT_MARIADB integration-clickhouse=$RESULT_CLICKHOUSE integration-clickhouse-replicated=$RESULT_CLICKHOUSE_REPL integration-singlestore=$RESULT_SINGLESTORE built-image-smoke=$RESULT_SMOKE security-scan=$RESULT_SECURITY"
@@ -911,7 +923,8 @@ jobs:
             "jkl-clear-exports-selftest:$RESULT_JKLCLEAR" \
             "jkl-db-readiness-selftest:$RESULT_JKLDBREADY" \
             "qualification-selftest:$RESULT_QUALSELF" \
-            "qualification-orchestration-selftest:$RESULT_QUALORCH"; do
+            "qualification-orchestration-selftest:$RESULT_QUALORCH" \
+            "g5-storage-harness-selftest:$RESULT_G5HARNESS"; do
             name="${pair%%:*}"
             res="${pair#*:}"
             if [ "$res" != "success" ]; then

@@ -42,5 +42,21 @@ else
   ok "G5 uses a robust export count (no double-zero bug)"
 fi
 
+# 6) candidate container START is FAIL-LOUD — the `docker run` of the candidate
+#    image must not be suppressed with `|| true` (that hid a start failure behind
+#    an opaque readiness timeout; reviewer finding on PR #946).
+if printf '%s' "$code" | grep 'CANDIDATE_IMAGE_DIGEST' | grep -q '|| true'; then
+  bad "G5 candidate container start is still suppressed with '|| true'"
+else
+  ok "G5 candidate container start is fail-loud (no '|| true' on the candidate docker run)"
+fi
+
+# 7) a crash-looped candidate is detected (running-state check), not waited out.
+if printf '%s' "$code" | grep -q 'State.Running'; then
+  ok "G5 detects a non-running (crash-looped) candidate and surfaces its logs"
+else
+  bad "G5 does not detect a crash-looped candidate (no running-state check)"
+fi
+
 echo "G5-STORAGE-HARNESS SELFTEST: ${pass} passed, ${fail} failed"
 [ "${fail}" = 0 ] || exit 1
