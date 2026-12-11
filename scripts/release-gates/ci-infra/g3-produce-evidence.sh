@@ -273,12 +273,25 @@ except ValueError:
 if len(raw) != 32:
     print("public_key is not a 32-byte Ed25519 key", file=sys.stderr); sys.exit(1)
 spki = bytes.fromhex("302a300506032b6570032100") + raw
+# #955: manifest.json.sig is a HEX-encoded 64-byte Ed25519 signature (same encoding
+# as public_key). openssl pkeyutl -verify -sigfile expects the RAW 64 bytes, so
+# feeding the 128-char hex file directly was a FALSE "signature verification failed"
+# on a VALID signature (confirmed via an independent cryptography verify; g3-verify.py
+# already hex-decodes). Decode to raw before verifying.
+try:
+    sigraw = bytes.fromhex(open(sigp).read().strip())
+except ValueError:
+    print("manifest.json.sig is not hex", file=sys.stderr); sys.exit(1)
+if len(sigraw) != 64:
+    print("manifest.json.sig is not a 64-byte Ed25519 signature (got %d bytes)" % len(sigraw), file=sys.stderr); sys.exit(1)
 with tempfile.TemporaryDirectory() as t:
     kp = os.path.join(t, "key.der")
     open(kp, "wb").write(spki)
+    sp = os.path.join(t, "sig.raw")
+    open(sp, "wb").write(sigraw)
     r = subprocess.run(
         ["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", kp, "-keyform", "DER",
-         "-rawin", "-in", mpath, "-sigfile", sigp],
+         "-rawin", "-in", mpath, "-sigfile", sp],
         capture_output=True, text=True)
     if r.returncode != 0:
         print("Ed25519 signature verification failed: %s %s" % (r.stdout, r.stderr), file=sys.stderr); sys.exit(1)

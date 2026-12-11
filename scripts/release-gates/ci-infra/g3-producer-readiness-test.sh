@@ -80,5 +80,35 @@ if [ "${cfg_mode}" = 644 ]; then ok "behavioural: config is candidate-readable (
 if [ "${key_mode}" = 600 ]; then ok "behavioural: secret seed stays 0600 (not other-readable)"; else bad "behavioural: seed mode ${key_mode} exposes the secret"; fi
 rm -rf "${tdir}"
 
+# 5) #955 signature-ENCODING regression (BEHAVIOURAL): manifest.json.sig is a
+#    hex-encoded 64-byte Ed25519 signature; openssl -sigfile expects RAW bytes, so
+#    the verifier MUST hex-decode first. Reproduce the defect + prove the fix with a
+#    throwaway key: hex fed raw -> FAIL (the bug); hex-decoded -> PASS (the fix).
+if command -v openssl >/dev/null 2>&1; then
+  sdir="$(mktemp -d)"
+  openssl genpkey -algorithm ed25519 -out "${sdir}/k.pem" 2>/dev/null
+  printf 'manifest-bytes-under-test' > "${sdir}/msg"
+  openssl pkeyutl -sign -inkey "${sdir}/k.pem" -rawin -in "${sdir}/msg" -out "${sdir}/sig.raw" 2>/dev/null
+  xxd -p -c256 "${sdir}/sig.raw" | tr -d '\n' > "${sdir}/sig.hex"   # hex-encode, as the daemon writes it
+  openssl pkey -in "${sdir}/k.pem" -pubout -out "${sdir}/pub.pem" 2>/dev/null
+  if openssl pkeyutl -verify -pubin -inkey "${sdir}/pub.pem" -rawin -in "${sdir}/msg" -sigfile "${sdir}/sig.hex" >/dev/null 2>&1; then
+    bad "#955 repro: hex sig fed raw unexpectedly verified (cannot reproduce the defect)"
+  else
+    ok "#955 repro: hex .sig fed raw to openssl -sigfile FAILS (reproduces the producer defect)"
+  fi
+  if openssl pkeyutl -verify -pubin -inkey "${sdir}/pub.pem" -rawin -in "${sdir}/msg" -sigfile "${sdir}/sig.raw" >/dev/null 2>&1; then
+    ok "#955 fix: the hex-DECODED (raw 64-byte) sig verifies — the correction is sound"
+  else
+    bad "#955 fix: raw sig did not verify (openssl/environment issue)"
+  fi
+  rm -rf "${sdir}"
+fi
+# static: verify_manifest must hex-decode manifest.json.sig before openssl.
+if printf '%s' "$code" | grep -q 'bytes.fromhex(open(sigp)'; then
+  ok "G3 producer verify_manifest hex-decodes manifest.json.sig before openssl (#955)"
+else
+  bad "G3 producer verify_manifest does not hex-decode the sig (would feed hex raw to openssl)"
+fi
+
 echo "G3-PRODUCER-READINESS TEST: ${pass} passed, ${fail} failed"
 [ "${fail}" = 0 ] || exit 1
