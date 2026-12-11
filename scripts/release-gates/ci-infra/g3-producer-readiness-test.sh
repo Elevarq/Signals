@@ -47,5 +47,38 @@ fi
 if printf '%s' "$code" | grep -q 'jkl-db-readiness.sh'; then ok "G3 producer sources the shared #934 DB-readiness helpers"; else bad "G3 producer does not source jkl-db-readiness.sh"; fi
 if printf '%s' "$code" | grep -q 'pg_server_ready'; then ok "G3 producer PG readiness uses pg_server_ready (authenticated)"; else bad "G3 producer PG readiness does not use pg_server_ready"; fi
 
+# 4) config-permissions across CONSECUTIVE legs (#943/#950 class): the restrictive
+#    umask for the secret seed must be SCOPED (subshell) so it does not leak and
+#    make later legs' configs 0600; and the per-leg config must be made readable by
+#    the candidate uid. A bare 'umask 077' not in a subshell is the defect.
+if printf '%s' "$code" | grep -qE '\(\s*umask 077\s*;'; then
+  ok "G3 producer scopes 'umask 077' to the seed file (subshell) — no leak to later legs"
+else
+  bad "G3 producer sets a bare 'umask 077' that leaks process-wide to later legs' configs"
+fi
+if printf '%s' "$code" | grep -q 'chmod 0644 "${work}/signals.yaml"'; then
+  ok "G3 producer makes the per-leg config readable by the candidate uid (chmod 0644)"
+else
+  bad "G3 producer does not ensure the per-leg config is candidate-readable"
+fi
+
+# 4b) BEHAVIOURAL: reproduce the exact write-then-chmod pattern under a restrictive
+#     umask and assert the config ends up OTHER-readable (what uid 10001 needs),
+#     while a 0600 seed written under the same umask is NOT other-readable.
+tdir="$(mktemp -d)"; ( umask 077
+  printf 'seed\n' > "${tdir}/export-signing.key"     # (scoped) secret stays 0600
+)
+umask 077                                            # simulate the leaked ambient umask of a later leg
+cat > "${tdir}/signals.yaml" <<'YML'
+signals: {}
+YML
+chmod 0644 "${tdir}/signals.yaml"                    # the producer's remedy
+cfg_mode="$(stat -c '%a' "${tdir}/signals.yaml" 2>/dev/null || stat -f '%Lp' "${tdir}/signals.yaml")"
+key_mode="$(stat -c '%a' "${tdir}/export-signing.key" 2>/dev/null || stat -f '%Lp' "${tdir}/export-signing.key")"
+umask 022
+if [ "${cfg_mode}" = 644 ]; then ok "behavioural: config is candidate-readable (0644) even under a 077 umask"; else bad "behavioural: config mode ${cfg_mode} not candidate-readable under 077 umask"; fi
+if [ "${key_mode}" = 600 ]; then ok "behavioural: secret seed stays 0600 (not other-readable)"; else bad "behavioural: seed mode ${key_mode} exposes the secret"; fi
+rm -rf "${tdir}"
+
 echo "G3-PRODUCER-READINESS TEST: ${pass} passed, ${fail} failed"
 [ "${fail}" = 0 ] || exit 1

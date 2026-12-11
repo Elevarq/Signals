@@ -145,6 +145,11 @@ run_candidate_collect() {
   local sig="g3sig-$$" exportdir="${work}/export-zips"
   local rawdir="${G3_EVIDENCE_DIR}/raw/${leg}"
   mkdir -p "${exportdir}" "${work}/data" "${work}/export" "${rawdir}"
+  # #943: the per-leg config was written by the caller; ensure it is readable by
+  # the candidate's runtime uid (10001) regardless of the ambient umask — there is
+  # NO secret in it (the DB password is supplied via SIGNALS_TARGET_PW env). This
+  # makes consecutive legs robust to any restrictive umask. Mirrors #950 (G5).
+  chmod 0644 "${work}/signals.yaml"
   # Use the documented runtime identity: the mounted dirs are owned by the
   # candidate's uid (10001), NOT world-writable. This honours the storage
   # contract instead of bypassing it with chmod 0777.
@@ -157,8 +162,13 @@ run_candidate_collect() {
   # SIGNING_KEY points the candidate at it (SAR-R005). The seed value is never
   # echoed.
   : "${SIGNALS_SNAPSHOT_SIGNING_SEED:?G3 producer requires SIGNALS_SNAPSHOT_SIGNING_SEED (hex 32-byte Ed25519 seed) — the candidate must sign with the pinned key so --pubkey is verifiable}"
-  umask 077
-  printf '%s' "${SIGNALS_SNAPSHOT_SIGNING_SEED}" > "${work}/export-signing.key"
+  # Scope the restrictive umask to ONLY the secret seed file (subshell) so it does
+  # NOT leak process-wide to subsequent legs' config writes. That leak made every
+  # leg AFTER the first create signals.yaml at 0600 -> the candidate uid could not
+  # read the mounted config -> "permission denied" -> "daemon not reachable"
+  # (PG14 passed because its config was written before the leaked umask). The seed
+  # file itself stays 0600 (it is the only secret).
+  ( umask 077; printf '%s' "${SIGNALS_SNAPSHOT_SIGNING_SEED}" > "${work}/export-signing.key" )
   sudo chown -R "${SIGNALS_UID}:${SIGNALS_UID}" "${exportdir}" "${work}/data" "${work}/export-signing.key" || return 1
   docker rm -f "${sig}" >/dev/null 2>&1 || true
   docker run -d --name "${sig}" --network "${net}" --user "${SIGNALS_UID}:${SIGNALS_UID}" \
