@@ -30,9 +30,21 @@ net="g5net"
 sudo apt-get update -qq
 sudo apt-get install -y -qq nfs-common cifs-utils acl samba >/dev/null
 
+# #942: reuse the #934 shared DB-fixture readiness/provisioning helpers so the G5
+# target is an authenticated, least-privilege role — never the postgres superuser
+# (Signals hard-refuses rolsuper). pg_isready alone does not prove the role can
+# log in, and the old target DSN used the superuser, which Signals rejects.
+# shellcheck source=scripts/release-gates/ci-infra/jkl-db-readiness.sh
+. "$(dirname "$0")/jkl-db-readiness.sh"
+
 docker network create "${net}" >/dev/null 2>&1 || true
 docker run -d --name g5-pg --network "${net}" -e POSTGRES_PASSWORD=pw postgres:17 >/dev/null
-for _ in $(seq 1 30); do docker exec g5-pg pg_isready -U postgres >/dev/null 2>&1 && break; sleep 2; done
+# Prove the real server is serving (authenticated TCP), provision the least-priv
+# signals_ro monitoring role FAIL-LOUD, and prove it authenticates — BEFORE any
+# add-target. Each fails closed (set -e).
+pg_server_ready g5-pg postgres pw
+pg_provision_ro g5-pg postgres pw signals_ro pw
+pg_verify_ro    g5-pg signals_ro pw postgres
 
 sudo groupadd -g "${SHARED_GID}" signalsshare 2>/dev/null || true
 
@@ -66,20 +78,47 @@ signals_export_onto() {
     -e SIGNALS_EXPORT_DEST="/inbox" -e SIGNALS_EXPORT_ON_COLLECT=true \
     -e UMASK="${umsk}" \
     -v "${dir}:/inbox" "${CANDIDATE_IMAGE_DIGEST}" >/dev/null 2>&1 || true
-  sleep 4
-  # Register the PG target + trigger a collect so Signals produces a real export.
-  docker exec "${cname}" signalsctl --api-token "${TOKEN}" add-target \
-    "postgres://postgres:pw@g5-pg:5432/postgres?sslmode=disable" >/dev/null 2>&1 || true
-  docker exec "${cname}" signalsctl --api-token "${TOKEN}" collect >/dev/null 2>&1 || true
+  # Wait for the candidate API to be ready before administering it (no blind sleep).
+  for _ in $(seq 1 20); do
+    docker exec "${cname}" signalsctl --api-token "${TOKEN}" status >/dev/null 2>&1 && break
+    sleep 2
+  done
+  # Register the LEAST-PRIV signals_ro target + trigger a collect so Signals
+  # produces a real export. FAIL LOUD (the #942 defect swallowed these with
+  # `|| true`, so a rejected target — e.g. the old postgres-superuser DSN — was
+  # invisible). Capture the error and surface it.
+  if ! docker exec "${cname}" signalsctl --api-token "${TOKEN}" add-target \
+       "postgres://signals_ro:pw@g5-pg:5432/postgres?sslmode=disable" >/tmp/g5-addtarget.log 2>&1; then
+    echo "G5[${name}]: FAIL — signalsctl add-target did not register the target:" >&2
+    sed 's/^/  add-target: /' /tmp/g5-addtarget.log >&2 || true
+    docker rm -f "${cname}" >/dev/null 2>&1 || true
+    return 1
+  fi
+  # Verify the target is actually registered before expecting an export.
+  if ! docker exec "${cname}" signalsctl --api-token "${TOKEN}" status 2>/dev/null | grep -qiE 'target|signals_ro|g5-pg'; then
+    echo "G5[${name}]: FAIL — target not present after add-target (signalsctl status)" >&2
+    docker exec "${cname}" signalsctl --api-token "${TOKEN}" status >&2 2>&1 || true
+    docker rm -f "${cname}" >/dev/null 2>&1 || true
+    return 1
+  fi
+  if ! docker exec "${cname}" signalsctl --api-token "${TOKEN}" collect >/tmp/g5-collect.log 2>&1; then
+    echo "G5[${name}]: FAIL — signalsctl collect failed:" >&2
+    sed 's/^/  collect: /' /tmp/g5-collect.log >&2 || true
+    docker rm -f "${cname}" >/dev/null 2>&1 || true
+    return 1
+  fi
   # Wait for a Signals-written ZIP (the #882 preflight + scheduled export path).
+  # Robust count (the #942 `grep -c . || echo 0` double-zero yielded "0\n0" ->
+  # `[: integer expression expected`): count matching files directly.
   local wrote=0
   for _ in $(seq 1 20); do
-    wrote="$(sudo ls -1 "${dir}"/*.zip 2>/dev/null | grep -c . || echo 0)"
-    [ "${wrote}" -gt 0 ] && break; sleep 2
+    wrote="$(sudo find "${dir}" -maxdepth 1 -name '*.zip' -type f 2>/dev/null | wc -l | tr -d ' ')"
+    [ "${wrote:-0}" -gt 0 ] && break
+    sleep 2
   done
-  if [ "${wrote}" -eq 0 ]; then
+  if [ "${wrote:-0}" -eq 0 ]; then
     echo "G5[${name}]: FAIL — Signals produced no export onto the ${name} backend" >&2
-    docker logs "${cname}" 2>&1 | grep -iE 'export|writ|permission|uid|nfs|smb' | tail -5 >&2 || true
+    docker logs "${cname}" 2>&1 | grep -iE 'export|writ|permission|uid|nfs|smb|collect|snapshot' | tail -8 >&2 || true
     docker rm -f "${cname}" >/dev/null 2>&1 || true
     return 1
   fi

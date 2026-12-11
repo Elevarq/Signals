@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# g5-storage-harness-test.sh — static regression for the #942 G5 harness defect.
+# Guards the invariants of provision-storage.sh so the swallowed-failure /
+# superuser-target / double-zero-count defect cannot silently return. (The live
+# G5 behaviour — real NFS/SMB/ACL export — runs in CI's G5 job and the
+# qualify-candidate g5 gate; this guards the harness contract everywhere.)
+# Run as CI job `g5-storage-harness-selftest`.
+set -uo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+ps="${here}/provision-storage.sh"
+pass=0; fail=0
+ok()  { echo "  OK  $1"; pass=$((pass + 1)); }
+bad() { echo "  FAIL $1"; fail=$((fail + 1)); }
+
+[ -f "$ps" ] || { echo "provision-storage.sh not found"; exit 1; }
+code="$(grep -vE '^\s*#' "$ps")"   # executable lines only (ignore explanatory comments)
+
+# 1) least-privilege target — never the postgres superuser (Signals hard-refuses rolsuper)
+if printf '%s' "$code" | grep -q 'postgres://signals_ro:'; then ok "G5 target DSN uses the least-priv signals_ro role"; else bad "G5 target DSN does not use signals_ro"; fi
+if printf '%s' "$code" | grep -q 'postgres://postgres:'; then bad "G5 still targets the postgres SUPERUSER (Signals refuses rolsuper)"; else ok "G5 does not target the postgres superuser"; fi
+
+# 2) authenticated readiness + least-priv provisioning via the shared #934 helpers
+if printf '%s' "$code" | grep -q 'jkl-db-readiness.sh'; then ok "G5 sources the shared DB-readiness helpers"; else bad "G5 does not source jkl-db-readiness.sh"; fi
+for fn in pg_server_ready pg_provision_ro pg_verify_ro; do
+  if printf '%s' "$code" | grep -q "$fn"; then ok "G5 calls ${fn} (authenticated readiness/provisioning)"; else bad "G5 does not call ${fn}"; fi
+done
+
+# 3) add-target / collect must FAIL LOUD (no `|| true` swallow on them)
+if printf '%s' "$code" | grep -E 'signalsctl .*(add-target|collect)' | grep -q '|| true'; then
+  bad "G5 add-target/collect still swallowed with '|| true'"
+else
+  ok "G5 add-target/collect are fail-loud (no '|| true' swallow)"
+fi
+
+# 4) target registration verified before expecting an export
+if printf '%s' "$code" | grep -q 'signalsctl .*status'; then ok "G5 verifies target registration (signalsctl status) before export"; else bad "G5 does not verify target registration"; fi
+
+# 5) robust zip count — no `grep -c . || echo 0` double-zero bug
+if printf '%s' "$code" | grep -q 'grep -c . || echo 0'; then
+  bad "G5 still uses the 'grep -c . || echo 0' double-zero count (integer-expression bug)"
+else
+  ok "G5 uses a robust export count (no double-zero bug)"
+fi
+
+echo "G5-STORAGE-HARNESS SELFTEST: ${pass} passed, ${fail} failed"
+[ "${fail}" = 0 ] || exit 1
