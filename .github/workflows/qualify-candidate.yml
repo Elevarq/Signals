@@ -289,6 +289,8 @@ jobs:
       HARNESS_SHA: ${{ needs.verify-inventory.outputs.harness_sha }}
       RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      GATE_DIAG_DIR: ${{ github.workspace }}/gate-diagnostics
+      REL: ${{ inputs.release_version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -300,11 +302,15 @@ jobs:
         with:
           name: qualification-candidate-${{ inputs.release_version }}
           path: cand/
-      - name: Run G6
+      - name: Run G6 (REAL Docker named-volume populated upgrade + offline data-layer)
         id: gate
         run: |
           set +e
-          bash scripts/release-gates/g6-upgrade.sh
+          # #945: real populated-volume upgrade (1.9.0/beta.1/beta.2/beta.3 + clean)
+          # against the candidate image, THEN the offline data-layer suite. Both
+          # fail-loud; G6 is success only when BOTH pass (no hollow offline-only G6).
+          bash scripts/release-gates/ci-infra/provision-g6-upgrade.sh \
+            && bash scripts/release-gates/g6-upgrade.sh
           echo "$?" > "${RUNNER_TEMP}/gate.rc"
       - name: Emit G6 evidence (always)
         if: always()
@@ -316,6 +322,7 @@ jobs:
             --gate G6 --result "$res" --candidate-file cand/candidate.json \
             --harness-sha "$HARNESS_SHA" --contract-version "$GATE_CONTRACT_VERSION" \
             --run-id "$RUN_ID" --run-url "$RUN_URL" \
+            --diagnostics-artifact "gate-diagnostics-G6-${REL}" \
             --out "evidence/gate-evidence-G6.json"
       - name: Upload G6 evidence (always)
         if: always()
@@ -323,6 +330,13 @@ jobs:
         with:
           name: gate-evidence-G6-${{ inputs.release_version }}
           path: evidence/
+      - name: Upload G6 diagnostics (always)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: gate-diagnostics-G6-${{ inputs.release_version }}
+          path: ${{ github.workspace }}/gate-diagnostics
+          if-no-files-found: ignore
       - name: Reflect gate result in job status
         if: always()
         run: |
