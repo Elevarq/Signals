@@ -257,6 +257,10 @@ jobs:
           bash scripts/release-gates/g3-matrix.sh
           bash scripts/release-gates/g4-install.sh
           bash scripts/release-gates/g5-storage.sh
+          # #945: real populated DOCKER named-volume upgrade (1.9.0/beta.1/beta.2/
+          # beta.3 + clean) against the candidate image, then the offline data-layer
+          # suite. Both fail-loud; no hollow offline-only G6.
+          bash scripts/release-gates/ci-infra/provision-g6-upgrade.sh
           bash scripts/release-gates/g6-upgrade.sh
       # #923: preserve the provisioning diagnostic bundle as an artifact even when
       # qualification FAILS (if: always()), so an install/storage failure is

@@ -196,9 +196,25 @@ Populated-volume upgrade acceptance to beta.4 from **1.9.0, beta.1, beta.2,
 beta.3**, plus a **clean** beta.4 install. Verifies: registered databases,
 configuration, credential references, collection history, snapshot metadata,
 and existing data are preserved; migrations are idempotent; restart is clean;
-no data loss, no duplicate migration, no migration failure. The data-layer
-logic is covered offline by `internal/db/upgrade_acceptance_test.go`; the
-container-volume (PVC) variant runs against the candidate image in CI.
+no data loss, no duplicate migration, no migration failure.
+
+Three distinct, non-interchangeable proofs (a Docker named-volume result MUST NOT
+be reported as a Kubernetes PVC result):
+
+1. **Data-layer (offline)** — `internal/db/upgrade_acceptance_test.go`, the Go
+   migration/preservation logic.
+2. **Docker named-volume (container, against the candidate image)** — #945
+   `scripts/release-gates/ci-infra/provision-g6-upgrade.sh`: runs the ACTUAL
+   previously-distributed immutable images (1.9.0/beta.1/beta.2/beta.3) on a real
+   Docker named volume, populates real state, upgrades to the candidate image on
+   the same volume, and asserts preservation + migration completeness + idempotent
+   restart; plus a clean candidate install. Wired into the `qualify-candidate.yml`
+   G6 job and `release-staged.yml`. Its preservation oracle is behaviourally
+   regression-tested (`g6-upgrade-helpers-test.sh`, CI `g6-upgrade-helpers-selftest`).
+3. **Kubernetes PVC (helm upgrade, Recreate strategy)** — governed by
+   `specifications/singleton-store-upgrade.md` (STO-R001/R002). This is a SEPARATE
+   acceptance; (2) does NOT establish it, and no gate may claim K8s-PVC
+   qualification from the Docker named-volume result.
 
 ## Permanent enforcement (release workflow)
 
