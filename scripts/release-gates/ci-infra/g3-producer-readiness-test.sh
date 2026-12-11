@@ -110,5 +110,17 @@ else
   bad "G3 producer verify_manifest does not hex-decode the sig (would feed hex raw to openssl)"
 fi
 
+# 6) #956 per-leg PINNED-KEY guard: the ORIGINAL PG14 failure had embedded==pinned
+#    (hex-vs-raw, fixed above); the reviewer's "unpinned key" mode (signer uses an
+#    instance key != pinned) is a DISTINCT class. Guard it: verify_manifest must
+#    reject a manifest whose public_key != the pinned SIGNALS_EXPECTED_SIGNING_PUBKEY
+#    (so an instance-key signature is caught), and the candidate's SAR-R005 fail-loud
+#    (signkey.go) prevents a silent instance-key fallback when the seed is set.
+if printf '%s' "$code" | grep -q 'SIGNALS_EXPECTED_SIGNING_PUBKEY' && printf '%s' "$code" | grep -qE 'pub != exp|public_key.*!=.*trusted|!= trusted'; then
+  ok "G3 producer verify_manifest pins public_key == SIGNALS_EXPECTED_SIGNING_PUBKEY (rejects an unpinned/instance-key signer, #956)"
+else
+  bad "G3 producer does not pin the manifest public_key to the expected key (#956 unpinned-key mode unguarded)"
+fi
+
 echo "G3-PRODUCER-READINESS TEST: ${pass} passed, ${fail} failed"
 [ "${fail}" = 0 ] || exit 1
