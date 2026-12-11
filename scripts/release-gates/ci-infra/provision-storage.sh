@@ -191,6 +191,9 @@ sudo apt-get install -y -qq nfs-kernel-server >/dev/null || true
 nfs_root="$(mktemp -d)"; sudo chown "${SIGNALS_UID}:${SHARED_GID}" "${nfs_root}"; sudo mkdir -p /mnt/g5-nfs
 nfs_ok=0
 if sudo modprobe nfsd 2>/dev/null && sudo systemctl start nfs-kernel-server 2>/dev/null; then
+  # /etc/exports.d is not guaranteed to exist on the runner (tee failed: "No such
+  # file or directory"); create it before writing the export fragment.
+  sudo mkdir -p /etc/exports.d
   echo "${nfs_root} localhost(rw,sync,no_subtree_check,all_squash,anonuid=${SIGNALS_UID},anongid=${SHARED_GID})" | sudo tee /etc/exports.d/g5.exports >/dev/null
   sudo exportfs -ra && sudo mount -t nfs -o vers=4 localhost:"${nfs_root}" /mnt/g5-nfs && nfs_ok=1
 fi
