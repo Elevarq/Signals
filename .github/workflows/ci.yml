@@ -919,6 +919,31 @@ jobs:
       - name: G3 producer readiness/credential regression
         run: bash scripts/release-gates/ci-infra/g3-producer-readiness-test.sh
 
+  # #962/#963: BEHAVIOURAL fixture-client regression against the ACTUAL pinned
+  # SingleStore + ClickHouse images — reproduces the failed readiness operation and
+  # demonstrates the corrected client/warm-up (a source assertion alone is
+  # insufficient to establish successful authentication).
+  g3-fixture-client-selftest:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: SingleStore + ClickHouse fixture-client behavioural selftest
+        run: bash scripts/release-gates/ci-infra/g3-fixture-client-test.sh
+
+  # #962/#963: completeness control — the independent g3-matrix.sh verifier MUST
+  # require all 24 authoritative legs and fail closed, naming the exact config, when
+  # a mandatory configuration silently produces no evidence.
+  g3-matrix-completeness-selftest:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: G3 matrix completeness (silent-gap rejection) selftest
+        run: bash scripts/release-gates/reviewer/g3-matrix-completeness-test.sh
+
   # #945: BEHAVIOURAL regression for the G6 populated-volume upgrade preservation
   # ORACLE (instance identity / registered targets / credential refs / collection
   # history preserved; migration completeness; restart idempotency) over SQLite
@@ -934,7 +959,7 @@ jobs:
         run: bash scripts/release-gates/ci-infra/g6-upgrade-helpers-test.sh
 
   ci-gate:
-    needs: [test, integration-pg, integration-timescaledb, integration-mysql, integration-mariadb, integration-clickhouse, integration-clickhouse-replicated, integration-singlestore, built-image-smoke, security-scan, g3-verifier-negatives, g3-producer-verifier-compat, integration-mysql-replica-lag, gate-diagnostics-selftest, deploy-resolver-selftest, jkl-export-match-selftest, jkl-clear-exports-selftest, jkl-db-readiness-selftest, qualification-selftest, qualification-orchestration-selftest, promote-authz-negatives-selftest, g5-storage-harness-selftest, g1-inbound-listener-selftest, provision-evidence-selftest, g3-producer-readiness-selftest, g6-upgrade-helpers-selftest]
+    needs: [test, integration-pg, integration-timescaledb, integration-mysql, integration-mariadb, integration-clickhouse, integration-clickhouse-replicated, integration-singlestore, built-image-smoke, security-scan, g3-verifier-negatives, g3-producer-verifier-compat, integration-mysql-replica-lag, gate-diagnostics-selftest, deploy-resolver-selftest, jkl-export-match-selftest, jkl-clear-exports-selftest, jkl-db-readiness-selftest, qualification-selftest, qualification-orchestration-selftest, promote-authz-negatives-selftest, g5-storage-harness-selftest, g1-inbound-listener-selftest, provision-evidence-selftest, g3-producer-readiness-selftest, g6-upgrade-helpers-selftest, g3-fixture-client-selftest, g3-matrix-completeness-selftest]
     if: always()
     runs-on: ubuntu-24.04
     steps:
@@ -965,6 +990,8 @@ jobs:
           RESULT_G1LISTENER: ${{ needs.g1-inbound-listener-selftest.result }}
           RESULT_PROVEVIDENCE: ${{ needs.provision-evidence-selftest.result }}
           RESULT_G3PRODREADY: ${{ needs.g3-producer-readiness-selftest.result }}
+          RESULT_G3FIXCLIENT: ${{ needs.g3-fixture-client-selftest.result }}
+          RESULT_G3MATRIXCOMPLETE: ${{ needs.g3-matrix-completeness-selftest.result }}
           RESULT_G6UPGRADE: ${{ needs.g6-upgrade-helpers-selftest.result }}
         run: |
           set -euo pipefail
@@ -996,6 +1023,8 @@ jobs:
             "g1-inbound-listener-selftest:$RESULT_G1LISTENER" \
             "provision-evidence-selftest:$RESULT_PROVEVIDENCE" \
             "g3-producer-readiness-selftest:$RESULT_G3PRODREADY" \
+            "g3-fixture-client-selftest:$RESULT_G3FIXCLIENT" \
+            "g3-matrix-completeness-selftest:$RESULT_G3MATRIXCOMPLETE" \
             "g6-upgrade-helpers-selftest:$RESULT_G6UPGRADE"; do
             name="${pair%%:*}"
             res="${pair#*:}"
