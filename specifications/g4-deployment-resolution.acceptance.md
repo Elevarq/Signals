@@ -266,3 +266,43 @@ explicit SKIP elsewhere). Plus a static wiring assertion in `deploy-resolver-tes
 
 **Expected Result:** Pass — fence refusals deterministic; on Linux the bare rm
 fails and the fenced cleanup succeeds.
+
+---
+
+### TC-G4DR-14: DB-fixture readiness, fail-loud provisioning, pre-start auth verification (normal/boundary/failure)
+
+**Rule:** G4DR-R011
+
+**Given:** the shared `jkl-db-readiness.sh` functions and a stub `docker` modelling
+the candidate-#6 shape — the temporary init server answers the local socket (and a
+bare `mysqladmin ping`) immediately while the real server is not yet listening on
+TCP 3306, and `signals_ro` does not exist until provisioned (an authenticated-TCP
+probe as `signals_ro` fails until then); plus, on hosted Linux, a real `mysql:8.4`.
+
+**When:** the ACTUAL functions run (the same ones `provision-jkl.sh` invokes).
+
+**Then:** both original defects are REPRODUCED and then rejected by the fix:
+- *Defect 1 (false readiness during temp init):* a bare socket `mysqladmin ping`
+  (the old signal) reports READY while the real TCP 3306 server is not yet serving;
+  `mysql_server_ready` FAILS closed when the real server never appears and becomes
+  ready only after the real TCP 3306 handshake succeeds;
+- *Defect 2 (suppressed provisioning):* the raw provisioning command fails but
+  `|| true` suppresses it to success, whereas `mysql_provision_ro` FAILS loud;
+- `mysql_provision_ro` FAILS loud on a provisioning error (never swallowed — the
+  `|| true` defect is gone);
+- `mysql_verify_ro` FAILS before provisioning (the Error 1045 condition) and PASSES
+  only after `signals_ro` is provisioned (authenticated TCP to db `orders`);
+- the PostgreSQL functions behave identically (the fixtures are audited the same
+  way); and `provision-jkl.sh` sources the shared file, no longer uses a bare socket
+  `mysqladmin ping`, calls all six functions, swallows nothing with `|| true`, and
+  runs the pre-start verification BEFORE the Signals container is started.
+  On hosted Linux the real `mysql:8.4` path confirms `signals_ro` cannot
+  authenticate before provisioning and authenticates over TCP to `orders` after.
+
+**Verified by:** `scripts/release-gates/ci-infra/jkl-db-readiness-test.sh` (CI job
+`jkl-db-readiness-selftest`), exercising the real functions — Part A (stub docker)
+runs anywhere; Part B (real `mysql:8.4`) runs on hosted Linux + Docker (an explicit
+SKIP elsewhere).
+
+**Expected Result:** Pass — each negative is an actual non-zero rejection; the fix
+is demonstrated end to end.

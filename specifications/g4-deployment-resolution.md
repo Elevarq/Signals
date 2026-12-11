@@ -36,6 +36,14 @@ assumption about resource names.
     on the RESOLVED name.
 - `provision-k8s.sh` sources the helper and calls `assert_deployment_ready` in
   BOTH G4 legs (zero-target install; unreachable-target upgrade).
+- `scripts/release-gates/ci-infra/jkl-db-readiness.sh` — the shared G4-JKL
+  DB-fixture readiness / collection-account provisioning / pre-start verification
+  functions: `mysql_server_ready`, `mysql_provision_ro`, `mysql_verify_ro`, and the
+  PostgreSQL equivalents `pg_server_ready`, `pg_provision_ro`, `pg_verify_ro`.
+  `provision-jkl.sh` sources this and calls them for every fixture before starting
+  Signals; the behavioural regression (`jkl-db-readiness-test.sh`) sources the SAME
+  file — one code path, no reimplementation. `${DOCKER:-docker}` indirection keeps
+  the functions driveable by the regression with a stubbed docker.
 
 ## Rules
 
@@ -125,6 +133,36 @@ assumption about resource names.
   only; no product or chart behaviour changes; no customer instruction requires
   privileged snapshot deletion (#932/#933).
 
+- **G4DR-R011** — Before Signals is started, the G4-JKL harness MUST, for EVERY
+  DB fixture (MySQL AND both PostgreSQL), prove the REAL networked server is
+  serving, provision the least-privilege collection account FAIL-LOUD, and prove
+  that EXACT account authenticates over TCP to its EXACT target database. This
+  closes the candidate-#6 failure proven from the preserved diagnostics
+  (`container-g4-mysql.log`: the official mysql image's temporary init server is
+  ready on the socket at `port: 0` before the real server is ready on TCP 3306;
+  `container-g4-signals.log`: `connection refused` then `Error 1045 Access denied
+  for user 'signals_ro'`, `collectors_total=0`, `circuit_opened`, no MySQL export):
+  - **Readiness** — a bare socket `mysqladmin ping` is PROHIBITED as the MySQL
+    readiness signal because it answers the temporary init server. Readiness is
+    `mysql_server_ready`: an authenticated root SELECT over the socket AND a TCP
+    `127.0.0.1:3306` handshake — the forced-TCP probe is the real-vs-temp
+    discriminator (the temp server listens on port 0 only, never on TCP). For
+    PostgreSQL, `pg_server_ready` requires an authenticated TCP SELECT (not
+    `pg_isready` alone, which does not prove the role can log in).
+  - **Provisioning** — `mysql_provision_ro` / `pg_provision_ro` create the
+    collection account + grants idempotently and FAIL LOUD; a `|| true`-swallowed
+    provisioning step (the exact #934 defect that left `signals_ro` missing) is
+    PROHIBITED.
+  - **Pre-start verification** — `mysql_verify_ro` / `pg_verify_ro` run
+    authenticated SQL as the collection account over TCP against the configured
+    target database; Signals MUST NOT start unless this passes for every target.
+  - All phases run through the single shared `jkl-db-readiness.sh` functions the
+    behavioural regression (`jkl-db-readiness-test.sh`) exercises — no
+    reimplementation. No arbitrary sleeps (each wait is a bounded poll gated on the
+    probe outcome and fails closed) and no weakened authentication; credentials are
+    passed via `MYSQL_PWD`/`PGPASSWORD` and never appear on the argv or in logs.
+    Harness-execution only — no product or chart behaviour changes.
+
 ## Invariants
 
 - **INV-G4DR-01** — The gate never asserts on a hardcoded Deployment name; the
@@ -141,6 +179,9 @@ assumption about resource names.
 | Match not owned by the Helm release/ns | fail (managed-by / release-name / release-namespace mismatch) |
 | `signals` container runs a non-candidate image | fail with actual vs expected image |
 | Rollout or readiness does not complete in time | fail (gate stays red) |
+| A DB fixture's real server never becomes ready (temp init server only / no TCP) | fail closed before Signals starts (`mysql_server_ready`/`pg_server_ready`) |
+| Collection-account provisioning errors | fail LOUD, never swallowed (`mysql_provision_ro`/`pg_provision_ro`) |
+| The collection account cannot authenticate over TCP to its target db | fail closed before Signals starts (`mysql_verify_ro`/`pg_verify_ro`) — the candidate-#6 Error 1045 is caught pre-start |
 
 ## Non-functional requirements
 
@@ -151,4 +192,4 @@ assumption about resource names.
 
 ## Traceability
 
-See `features/signals/traceability.md` (G4DR-R001..R005).
+See `features/signals/traceability.md` (G4DR-R001..R011).
