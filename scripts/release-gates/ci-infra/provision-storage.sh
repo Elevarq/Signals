@@ -172,6 +172,10 @@ targets:
     password_env: PGPW
     enabled: true
 YAML
+# mktemp creates the file mode 0600 (owner-only); the candidate runs as uid 10001
+# and must READ the mounted config, so make it world-readable. No secret lives in
+# it — the credential is supplied via the PGPW env (password_env), never the file.
+chmod 0644 "${CFG}"
 
 echo "=== G5.bind (umask 022 and 077) ==="
 b="$(mktemp -d)"; signals_export_onto "${b}" bind 022
