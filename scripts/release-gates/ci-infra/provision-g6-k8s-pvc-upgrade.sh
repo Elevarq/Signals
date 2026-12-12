@@ -346,6 +346,12 @@ upgrade_leg() { # label old_image_ref
   echo "G6-PVC[${label}]: PASS — ${old} -> candidate on a real PVC: migrated, state preserved, collect works, restart idempotent"
 }
 
+# Load the candidate image into kind ONCE, up front — BEFORE the historical upgrade
+# legs, because each leg's `helm upgrade` to g6cand:cand runs with pullPolicy=Never
+# and would otherwise ErrImageNeverPull (the image must already be on the node). It
+# is reused by every upgrade leg + the clean-install leg.
+load_image "${CANDIDATE_IMAGE_DIGEST}" "g6cand:cand" || exit 1
+
 # Historical upgrade matrix (shared pinned digests).
 while IFS='|' read -r label old; do
   [ -n "${label}" ] || continue
@@ -361,7 +367,7 @@ kubectl create namespace "${ns}" >/dev/null
 kubectl -n "${ns}" create secret generic pg-pw --from-literal=password="${PGPW}" >/dev/null
 kubectl -n "${ns}" create secret generic api-token --from-literal=token="${TOKEN}" >/dev/null
 pg_up "${ns}" || exit 1
-load_image "${CANDIDATE_IMAGE_DIGEST}" "g6cand:cand" || exit 1
+# g6cand:cand was loaded into kind up front (before the historical legs).
 helm_release install "${ns}" "${REPO_CHART}" "g6cand" "cand" || { echo "G6-PVC[clean]: FAIL — clean candidate install not ready" >&2; exit 1; }
 start_pf "${ns}" || exit 1
 curl -fsS -o /dev/null "http://127.0.0.1:${LOCALPORT}/readyz" || { echo "G6-PVC[clean]: FAIL — clean /readyz" >&2; exit 1; }
