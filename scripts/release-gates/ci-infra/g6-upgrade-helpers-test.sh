@@ -72,59 +72,58 @@ DESC="empty-volume pre-state (no instance_id) REJECTED";          expect_fail as
 seed_db "${tmp}/post2_drift.db" "inst-ABC" "01SNAPA 01SNAPB 01SNAPC" "${POST_LEDGER} 012_unexpected.sql"
 DESC="ledger drift on restart REJECTED (not idempotent)";         expect_fail assert_idempotent drift "${tmp}/post.db" "${tmp}/post2_drift.db"
 
-# --- #966: SQLite WAL — db_copy_out must bring the -wal/-shm sidecars ----------
-# Static: db_copy_out copies the WAL sidecars, not signals.db alone. (db_copy_out is
-# defined after the source-guard, so grep the file rather than `declare -f`.)
-dcobody="$(awk '/^db_copy_out\(\)/{f=1} f{print} /^}/{if(f)exit}' "${here}/provision-g6-upgrade.sh")"
-if printf '%s' "${dcobody}" | grep -q 'signals.db-wal'; then
-  ok "db_copy_out copies the SQLite -wal sidecar (WAL-consistent hot copy, #966)"
+# --- #966: TRANSACTIONALLY CONSISTENT SQLite capture via GRACEFUL SHUTDOWN --------
+# db_capture_consistent gracefully stops the writer (docker stop = SIGTERM, which
+# checkpoints the WAL on clean close), REJECTS a non-clean exit (SIGKILL/137) and a
+# still-running writer, and gates on PRAGMA integrity_check — never a live, possibly
+# torn file copy. (Defined after the source-guard, so grep the file.)
+dccbody="$(awk '/^db_capture_consistent\(\)/{f=1} f{print} /^}/{if(f)exit}' "${here}/provision-g6-upgrade.sh")"
+if printf '%s' "${dccbody}" | grep -q 'docker stop' \
+   && printf '%s' "${dccbody}" | grep -q 'integrity_check'; then
+  ok "db_capture_consistent graceful-stops the writer + gates on PRAGMA integrity_check (#966)"
 else
-  bad "db_copy_out copies only signals.db — would miss WAL-mode committed data (#966)"
+  bad "db_capture_consistent does not graceful-stop + integrity_check (#966)"
 fi
-# Consistency under concurrent writes/checkpoints: db_copy_out must CONSOLIDATE the
-# trio on the host (wal_checkpoint) and VALIDATE (quick_check) with a retry, so a
-# torn hot-copy is rejected, not trusted.
-if printf '%s' "${dcobody}" | grep -q 'wal_checkpoint' && printf '%s' "${dcobody}" | grep -q 'quick_check'; then
-  ok "db_copy_out consolidates (wal_checkpoint) + integrity-checks (quick_check) the copy — torn concurrent copy rejected (#966)"
+if printf '%s' "${dccbody}" | grep -q '137' && printf '%s' "${dccbody}" | grep -q 'State.Running'; then
+  ok "db_capture_consistent fails closed on a forced kill (137) / still-running writer (#966)"
 else
-  bad "db_copy_out does not consolidate+quick_check the copy (torn concurrent-write copy could be trusted, #966)"
+  bad "db_capture_consistent does not reject SIGKILL/still-running capture (#966)"
 fi
-# Behavioural: a WAL-mode DB with an OPEN connection (like the live daemon) keeps
-# committed rows in the -wal, leaving the main file a bare header. Copying the main
-# file ALONE reads empty; copying it WITH the -wal (the fix) sees the data. python3
-# holds the connection open so the WAL is never checkpointed (reproduces the live case).
+# No live file-copy of the running DB remains in the capture path (the rejected approach).
+if ! printf '%s' "${dccbody}" | grep -q 'db_copy_out'; then
+  ok "capture path uses graceful shutdown, not a live file-copy helper (#966)"
+else
+  bad "capture path still references the live-copy helper (#966)"
+fi
+# Behavioural (concurrent-write/checkpoint consistency): a WAL-mode DB with an OPEN
+# writer + uncheckpointed commits leaves the main file inconsistent/empty — a naive
+# live copy is NOT trustworthy (the reviewer's concern). A capture taken AFTER a
+# graceful close (the daemon checkpoints the WAL on SIGTERM) is integrity-ok + complete.
 waltmp="$(mktemp -d)"
 python3 - "${waltmp}" <<'PY'
 import sqlite3, shutil, os, sys
 d = sys.argv[1]; live = os.path.join(d, "live.db")
 c = sqlite3.connect(live)
 c.execute("PRAGMA journal_mode=WAL"); c.execute("PRAGMA wal_autocheckpoint=0")
-c.execute("CREATE TABLE snapshots(id TEXT)"); c.execute("INSERT INTO snapshots VALUES('01SNAPX')"); c.commit()
-# connection still OPEN -> WAL not checkpointed -> the main file has no committed table yet
-shutil.copy(live, os.path.join(d, "mainonly.db"))                 # OLD db_copy_out (signals.db only)
-shutil.copy(live, os.path.join(d, "full.db"))                     # FIX: main + sidecars
-for ext in ("-wal", "-shm"):
-    if os.path.exists(live + ext):
-        shutil.copy(live + ext, os.path.join(d, "full.db" + ext))
-c.close()
+c.execute("CREATE TABLE snapshots(id TEXT)")
+c.execute("INSERT INTO snapshots VALUES('01SNAPX')"); c.commit()
+c.execute("INSERT INTO snapshots VALUES('01SNAPY')"); c.commit()   # concurrent write churn, WAL uncheckpointed
+shutil.copy(live, os.path.join(d, "live_copy.db"))                 # naive live main-file copy (mid-flight)
+c.execute("PRAGMA wal_checkpoint(TRUNCATE)"); c.close()            # GRACEFUL shutdown = checkpoint + close
+shutil.copy(live, os.path.join(d, "graceful.db"))                  # capture AFTER clean close
 PY
-mo="$(sqlite3 "${waltmp}/mainonly.db" 'SELECT COUNT(*) FROM snapshots' 2>/dev/null || echo MISSING)"
-fu="$(sqlite3 "${waltmp}/full.db" 'SELECT COUNT(*) FROM snapshots' 2>/dev/null || echo MISSING)"
-if [ "${mo}" != "1" ] && [ "${fu}" = "1" ]; then
-  ok "behavioural: main-only copy misses WAL data (got '${mo}'); main+wal copy sees it (snapshots=${fu}) (#966)"
+live_mo="$(sqlite3 "${waltmp}/live_copy.db" 'SELECT COUNT(*) FROM snapshots' 2>/dev/null || echo MISSING)"
+g_ic="$(sqlite3 "${waltmp}/graceful.db" 'PRAGMA integrity_check;' 2>/dev/null | tail -1)"
+g_cnt="$(sqlite3 "${waltmp}/graceful.db" 'SELECT COUNT(*) FROM snapshots' 2>/dev/null || echo MISSING)"
+if [ "${live_mo}" != "2" ]; then
+  ok "behavioural: a live mid-write main-file copy is inconsistent/incomplete (got '${live_mo}', not 2) — why quiescing is required (#966)"
 else
-  bad "behavioural WAL: main-only='${mo}' full='${fu}' (expected main-only!=1 + full=1)"
+  bad "behavioural: live mid-write copy unexpectedly complete ('${live_mo}') — concurrent-consistency scenario not reproduced (#966)"
 fi
-# Behavioural: the consolidation db_copy_out performs (wal_checkpoint TRUNCATE +
-# quick_check) must yield a SELF-CONTAINED consistent copy — data present, quick_check
-# ok, with the -wal/-shm removed (no sidecar dependency).
-cons="$(sqlite3 "${waltmp}/full.db" 'PRAGMA wal_checkpoint(TRUNCATE); PRAGMA quick_check;' 2>/dev/null | tail -1)"
-rm -f "${waltmp}/full.db-wal" "${waltmp}/full.db-shm" 2>/dev/null || true
-cc="$(sqlite3 "${waltmp}/full.db" 'SELECT COUNT(*) FROM snapshots' 2>/dev/null || echo MISSING)"
-if [ "${cons}" = "ok" ] && [ "${cc}" = "1" ]; then
-  ok "behavioural: consolidated copy is self-contained + integrity-ok (quick_check=${cons}, snapshots=${cc} with no -wal) (#966)"
+if [ "${g_ic}" = "ok" ] && [ "${g_cnt}" = "2" ]; then
+  ok "behavioural: capture AFTER graceful close is integrity-ok + complete (integrity_check=${g_ic}, snapshots=${g_cnt}) (#966)"
 else
-  bad "behavioural consolidation: quick_check='${cons}' snapshots-after='${cc}' (expected ok + 1)"
+  bad "behavioural graceful capture: integrity='${g_ic}' snapshots='${g_cnt}' (expected ok + 2)"
 fi
 rm -rf "${waltmp}"
 
