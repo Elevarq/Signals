@@ -287,12 +287,17 @@ run_candidate_collect() {
     docker rm -f "${sig}" >/dev/null 2>&1 || true
     echo "G3 producer: candidate daemon not reachable" >&2; return 1
   fi
-  # MANDATORY: collect must succeed.
+  # MANDATORY: an EXPLICIT manual collection must succeed. #975: the verb is
+  # `collect now` — bare `collect` is a cobra command-group (no Run) that prints
+  # help and exits 0, so it was a silent no-op and this step only passed because the
+  # daemon's autonomous scheduler collected. `collect now` actually triggers a cycle
+  # (POST /collect/now), so manual collection is genuinely exercised here and
+  # scheduled collection does not substitute for it.
   if ! docker run --rm --network "${net}" "${CANDIDATE_IMAGE_DIGEST}" \
-       signalsctl --api-addr "http://${sig}:8081" --api-token "${TOKEN}" collect >"${rawdir}/collect.log" 2>&1; then
+       signalsctl --api-addr "http://${sig}:8081" --api-token "${TOKEN}" collect now >"${rawdir}/collect.log" 2>&1; then
     docker logs "${sig}" >"${rawdir}/daemon.log" 2>&1 || true
     docker rm -f "${sig}" >/dev/null 2>&1 || true
-    echo "G3 producer: candidate 'signalsctl collect' failed" >&2; return 1
+    echo "G3 producer: candidate 'signalsctl collect now' failed" >&2; return 1
   fi
   local zip=""
   for _ in $(seq 1 30); do
