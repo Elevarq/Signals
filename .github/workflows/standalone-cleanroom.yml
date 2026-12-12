@@ -28,6 +28,14 @@ on:
         description: "Candidate image digest (ghcr.io/elevarq/signals@sha256:...). Empty = immutable candidate #8."
         required: false
         type: string
+      build_run_id:
+        description: "Build run id whose release-artifacts-<version> bundle holds the native binaries. Empty = candidate #8 (48885678983)."
+        required: false
+        type: string
+      version:
+        description: "Release version of the native binary bundle. Empty = candidate #8 (2.0.0-beta.4)."
+        required: false
+        type: string
   pull_request:
     paths:
       - ".github/workflows/standalone-cleanroom.yml"
@@ -69,3 +77,26 @@ jobs:
         env:
           IMAGE_DIGEST: ${{ inputs.image_digest }}
         run: bash scripts/release-gates/ci-infra/standalone-cleanroom.sh helm "$IMAGE_DIGEST"
+
+  native-cleanroom:
+    name: Native-binary clean-room (3 targets, candidate #8)
+    runs-on: ubuntu-24.04
+    # The runner is linux/amd64, so the distributed linux/amd64 binaries run
+    # NATIVELY — no container, no QEMU. `actions: read` is the ONLY extra scope
+    # over the docker/helm jobs: it lets `gh run download` fetch the build run's
+    # release-artifacts-<version> bundle (the native binaries + SHA256SUMS). It
+    # is NOT a secret, NOT packages:write, and grants NO write to main.
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout (harness script only — NOT an install dependency)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Run standalone clean-room (native binaries, sha256-verified)
+        env:
+          # Empty inputs fall back to the harness defaults (candidate #8:
+          # build run 48885678983, version 2.0.0-beta.4).
+          BUILD_RUN_ID: ${{ inputs.build_run_id }}
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/release-gates/ci-infra/standalone-cleanroom.sh native "$BUILD_RUN_ID" "$VERSION"
