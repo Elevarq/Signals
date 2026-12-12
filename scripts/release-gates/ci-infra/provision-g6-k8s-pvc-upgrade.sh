@@ -203,35 +203,44 @@ api() { curl -fsS -H "Authorization: Bearer ${TOKEN}" "$@"; }  # authenticated A
 # and gate on PRAGMA integrity_check. This is the K8s equivalent of the Docker
 # variant's db_capture_consistent (graceful-stop → consistent copy).
 capture_consistent() {
-  local ns="$1" label="$2" dst="$3" pod ec
+  local ns="$1" label="$2" dst="$3" pod ec reason j cid0 rc0
   pod="$(kubectl -n "${ns}" get pod -l app.kubernetes.io/name=signals -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
   [ -n "${pod}" ] || { echo "G6-PVC[${label}]: FAIL — no signals pod to quiesce" >&2; return 1; }
+  # Record the EXACT running container instance (containerID) + restartCount BEFORE
+  # stopping it, so the terminated status we later read is unambiguously THIS
+  # instance's shutdown — never an earlier restart's. A running containerID must
+  # exist up front.
+  cid0="$(kubectl -n "${ns}" get pod "${pod}" -o jsonpath='{.status.containerStatuses[0].containerID}' 2>/dev/null || true)"
+  rc0="$(kubectl -n "${ns}" get pod "${pod}" -o jsonpath='{.status.containerStatuses[0].restartCount}' 2>/dev/null || true)"
+  [ -n "${cid0}" ] || { echo "G6-PVC[${label}]: FAIL — could not identify the running container instance to quiesce" >&2; return 1; }
   kubectl -n "${ns}" scale deploy/"${RELEASE}-signals" --replicas=0 >/dev/null
-  # Capture the terminated exit code BEFORE the pod object is removed. A pod that
-  # disappears without our observing a terminated state is NOT accepted as graceful.
-  # A scale-to-0 deletes a fast-exiting pod quickly, so poll SUB-SECOND with a single
-  # `-o json --ignore-not-found` read and accept state.terminated OR
-  # lastState.terminated (the exit code persists in lastState as the pod winds down)
-  # — this is what the earlier 1s/iteration loop missed. A pod that vanishes with NO
-  # observed terminated state is still NOT accepted as graceful (fail closed).
-  ec=""; local reason="" j
+  # Capture the terminated exit status of THAT EXACT instance (containerID match)
+  # BEFORE the pod is garbage-collected. Read ONLY state.terminated of the matching
+  # container — never lastState (which would be a previous restart), so the evidence
+  # is unambiguous. Poll sub-second. Fail CLOSED if the pod vanishes with no observed
+  # terminated state for this instance, or if the containerID does not match — pod
+  # disappearance and an earlier restart's exit are NOT proof of a graceful stop.
+  ec=""; reason=""
   for _ in $(seq 1 300); do
     j="$(kubectl -n "${ns}" get pod "${pod}" -o json --ignore-not-found 2>/dev/null || true)"
     [ -n "${j}" ] || break   # pod object gone
     read -r ec reason <<EOF2
-$(printf '%s' "${j}" | python3 -c 'import json,sys
+$(printf '%s' "${j}" | G6_CID="${cid0}" python3 -c 'import json,os,sys
 try: d=json.load(sys.stdin)
 except Exception: sys.exit(0)
 cs=(d.get("status",{}).get("containerStatuses") or [{}])[0]
-t=cs.get("state",{}).get("terminated") or cs.get("lastState",{}).get("terminated") or {}
-ec=t.get("exitCode"); print("" if ec is None else ec, t.get("reason","") or "-")' 2>/dev/null)
+if cs.get("containerID") != os.environ.get("G6_CID"): sys.exit(0)   # exact instance only
+t=cs.get("state",{}).get("terminated") or {}                        # current state only, never an earlier restart
+ec=t.get("exitCode")
+if ec is None: sys.exit(0)
+print(ec, t.get("reason","") or "-")' 2>/dev/null)
 EOF2
     [ -n "${ec}" ] && break
     sleep 0.2
   done
-  [ -n "${ec}" ] || { echo "G6-PVC[${label}]: FAIL — signals pod ${pod} was removed before a terminated exit status could be observed (pod disappearance is not proof of a graceful stop)" >&2; return 1; }
-  [ "${ec}" = "0" ] || { echo "G6-PVC[${label}]: FAIL — signals pod ${pod} did not shut down gracefully (exit=${ec} reason=${reason}; 137=SIGKILL) — not a writer-quiesced capture" >&2; return 1; }
-  echo "G6-PVC[${label}]: graceful stop confirmed before pod removal (exit=0 reason=${reason})" >&2
+  [ -n "${ec}" ] || { echo "G6-PVC[${label}]: FAIL — did not observe a terminated exit status for the exact running instance (${pod} container ${cid0##*/}, restartCount=${rc0}) before pod removal — pod disappearance / an earlier restart's state is not proof of a graceful stop" >&2; return 1; }
+  [ "${ec}" = "0" ] || { echo "G6-PVC[${label}]: FAIL — the quiesced instance did not shut down gracefully (exit=${ec} reason=${reason}; 137=SIGKILL) — not a writer-quiesced capture" >&2; return 1; }
+  echo "G6-PVC[${label}]: graceful stop confirmed for the exact instance (container ${cid0##*/} exit=0 reason=${reason}) before pod removal" >&2
   # Pod fully gone + NO remaining writer references the claim (do NOT assume RWO => single-pod).
   kubectl -n "${ns}" wait --for=delete "pod/${pod}" --timeout=90s >/dev/null 2>&1 || true
   local holders

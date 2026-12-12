@@ -60,14 +60,16 @@ else
   bad "captures from a live/unquiesced pod (torn-copy risk) or never scales the writer down"
 fi
 
-# 5) Terminated container exit status captured BEFORE pod removal; pod disappearance
-#    is NOT accepted as graceful; a non-zero/137 exit fails.
-if printf '%s' "${code}" | grep -qE 'state.*terminated|terminated.*exitCode' \
-   && printf '%s' "${code}" | grep -qi 'removed before' \
-   && printf '%s' "${code}" | grep -qE '\[ "\$\{ec\}" = "0" \]'; then
-  ok "captures the terminated exit status BEFORE pod removal and rejects a non-graceful (137/SIGKILL) stop"
+# 5) Terminated exit status of the EXACT instance (containerID match) captured BEFORE
+#    pod removal, reading state.terminated only (NEVER the ambiguous lastState of an
+#    earlier restart); pod disappearance / mismatch fails closed; non-zero/137 fails.
+if printf '%s' "${code}" | grep -q 'containerID' \
+   && printf '%s' "${code}" | grep -qiE 'before pod removal|removed before' \
+   && printf '%s' "${code}" | grep -qE '\[ "\$\{ec\}" = "0" \]' \
+   && ! printf '%s' "${code}" | grep -q 'lastState'; then
+  ok "captures the exact instance's terminated exit status (containerID match, state.terminated only, no lastState) before pod removal; fails closed otherwise"
 else
-  bad "does not capture the terminated exit status before pod removal / accepts a vanished pod as graceful"
+  bad "capture is ambiguous (uses lastState / no containerID match) or does not fail closed on pod disappearance"
 fi
 
 # 6) Exclusive PVC access verified before mounting a reader (does NOT assume
