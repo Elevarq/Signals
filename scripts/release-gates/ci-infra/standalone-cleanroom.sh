@@ -93,6 +93,11 @@ readonly CLEANROOM_LOCAL_IMAGE="signals-cleanroom:candidate"
 # The chart actually used by the current run (set by run_helm; checked by the
 # no-commercial-dependency assertion). Empty in the docker/native paths.
 ACTIVE_CHART=""
+# PID of the Helm-path kubectl port-forward (set by run_helm). Killed by the
+# EXIT cleanup — NOT a RETURN trap, which would re-fire on every later function
+# return and reference this out-of-scope under set -u (that aborted the run with
+# rc=1 AFTER the clean-room had already passed).
+PF_PID=""
 
 # High host ports only — NEVER 8080/8443 (conflict Frank's SSH forwards / CI
 # ergonomics). The in-container API always binds 8081; we publish it high.
@@ -805,11 +810,12 @@ EOF
 
   log "(a) Ready + first collection covers ALL THREE targets (Helm)"
   local base
-  # Port-forward on a HIGH host port (never 8080/8443).
+  # Port-forward on a HIGH host port (never 8080/8443). Record the PID globally
+  # so the EXIT cleanup tears it down; do NOT use a RETURN trap (it would re-fire
+  # on every later function return against an out-of-scope local under set -u).
   kubectl -n "$ns" port-forward "svc/${release}-signals" "${HOST_API_PORT}:8081" \
     >/dev/null 2>&1 &
-  local pf_pid=$!
-  trap 'kill "$pf_pid" 2>/dev/null || true' RETURN
+  PF_PID=$!
   base="http://127.0.0.1:${HOST_API_PORT}"
   sleep 5
   wait_ready "$base"
@@ -1160,6 +1166,10 @@ cleanup() {
       kubectl logs -l app.kubernetes.io/name=signals --all-containers --tail=150 >&2 2>&1 || true
       kubectl logs -l app.kubernetes.io/name=signals --all-containers --previous --tail=150 >&2 2>&1 || true
     fi
+  fi
+  # Stop the Helm-path port-forward (if any).
+  if [ -n "${PF_PID:-}" ]; then
+    kill "$PF_PID" 2>/dev/null || true
   fi
   # Stop the native daemon process (if any) before removing its fixtures.
   if [ -n "${NATIVE_PID:-}" ] && kill -0 "$NATIVE_PID" 2>/dev/null; then
