@@ -17,6 +17,42 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   result), reuses the shared preservation oracle, and captures the writer's
   terminated exit status before pod removal + verifies exclusive PVC access before
   reading the store (#961).
+- Standalone clean-room acceptance for Elevarq Signals as a GitHub-hosted CI
+  workflow (`.github/workflows/standalone-cleanroom.yml`) and harness
+  (`scripts/release-gates/ci-infra/standalone-cleanroom.sh`). On a stock
+  `ubuntu-24.04` runner with `contents: read` only (no secrets, no
+  `packages:write`, no environment), it installs the PUBLISHED candidate image
+  pulled ANONYMOUSLY from public ghcr — never a source build and with no
+  commercial dependency (no Analyzer/Workbench/Insight, no commercial license,
+  no `registry.elevarq.com` credentials). The scenario runs ONE Signals
+  instance simultaneously monitoring two PostgreSQL targets plus one MySQL
+  target (least-privilege roles: PG `pg_monitor`, MySQL `SELECT, PROCESS`) and
+  asserts: documented install reaching Ready (authenticated `/status` +
+  `/readyz`), first collection covering all three targets, manual
+  collect+export, a genuinely scheduled unattended export (new ZIP with no
+  manual trigger), a different-UID non-root consumer reading the `0644` handoff
+  ZIP, config/targets/history surviving a restart on the same volume, and
+  recorded elapsed install time. Primary path is Docker; a second job exercises
+  the Helm path on kind, installing the corrected #976 chart (per-target engine
+  rendering) from the in-repo OSS source with the candidate image loaded by
+  digest (`CLEANROOM_CHART_VERSION` installs a published OCI chart tag instead,
+  once candidate #9 publishes one); a third job runs the native linux/amd64
+  binaries SHA-256-verified against the distributed `SHA256SUMS`.
+  The standalone clean-room is a MANDATORY gate at BOTH authorization points
+  (#980): all three installation methods run as `ci.yml` jobs aggregated by
+  `ci-gate` (a failed/cancelled/skipped leg blocks merge), and a `G_CLEANROOM`
+  gate in `qualify-candidate.yml` runs them against the candidate image+chart
+  digests and is in `MANDATORY_GATES` + the fail-closed aggregator (missing or
+  failed standalone evidence rejects promotion). Bidirectional enforcement is
+  regression-guarded (`tests/release_enforcement_contract_test.go` audits from
+  the required gate set toward its enforcement; `RAG-R005`/`INV-RAG-02`). The
+  on-demand `standalone-cleanroom.yml` is `workflow_dispatch`-only. Fixture
+  readiness reuses the #934/#943 authenticated-TCP helpers (`pg_server_ready`,
+  `mysql_server_ready`) for both PostgreSQL and MySQL — readiness is proven by
+  authenticated SQL over the networked endpoint, never `pg_isready`, a socket
+  ping, or an open port, so the monitoring-role grants cannot race the
+  database's first-boot init (the `ERROR 2002` class); guarded by the new
+  `cleanroom-readiness-selftest`. (#947, #980)
 
 ### Fixed
 

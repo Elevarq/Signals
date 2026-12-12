@@ -176,6 +176,19 @@ if assert_rejected "$d" "G6_PVC: no evidence" --full; then
 else
   bad "aggregate(full) did not reject a missing G6_PVC — gate wired but not release-mandatory"
 fi
+# standalone clean-room gate (#947/#980): missing OR failed G_CLEANROOM -> rejected
+d="${work}/cr-missing"; emit_all "$d"; rm -f "${d}/gate-evidence-G_CLEANROOM.json"
+if assert_rejected "$d" "G_CLEANROOM: no evidence" --full; then
+  ok "aggregate(full): MISSING G_CLEANROOM -> release rejected (#947/#980)"
+else
+  bad "aggregate(full) did not reject a missing G_CLEANROOM — standalone acceptance not release-mandatory"
+fi
+d="${work}/cr-fail"; emit_all "$d" "G_CLEANROOM=failure"
+if assert_rejected "$d" "G_CLEANROOM: result='failure'" --full; then
+  ok "aggregate(full): FAILED G_CLEANROOM -> release rejected (#947/#980)"
+else
+  bad "aggregate(full) did not reject a failed G_CLEANROOM — standalone acceptance is hollow"
+fi
 
 # --- aggregate: AMBIGUOUS (duplicate) gate evidence -> rejected ----------------
 d="${work}/dup"; emit_all "$d"; cp "${d}/gate-evidence-G3.json" "${d}/gate-evidence-G3-dup.json"
@@ -247,10 +260,10 @@ if [ -f "${wf}" ]; then
       bad "C ${g} is not an independent verify-inventory-only job"
     fi
   done
-  # #961/#978 hollow-gate prevention: the recovery runtime gates (G6_PVC,
-  # G_HELM_HET) must be LISTED as mandatory AND fanned into the aggregate, or
-  # they run green yet cannot block a release — the exact class this guards.
-  for g in G6_PVC G_HELM_HET; do
+  # #961/#978/#980 hollow-gate prevention: the recovery gates (G6_PVC,
+  # G_HELM_HET, G_CLEANROOM) must be LISTED as mandatory AND fanned into the
+  # aggregate, or they run green yet cannot block a release — the class guarded.
+  for g in G6_PVC G_HELM_HET G_CLEANROOM; do
     case ",${MG}," in
       *",${g},"*) ok "C MANDATORY_GATES lists ${g} (release-enforced)" ;;
       *) bad "C MANDATORY_GATES does NOT list ${g} — gate runs but is not release-mandatory (hollow)" ;;
@@ -275,10 +288,35 @@ if [ -f "${wf}" ]; then
   else
     bad "C helm-het-runtime does not bind the candidate chart by digest"
   fi
+  # cleanroom (#947/#980): an independent verify-inventory-only job that runs ALL
+  # THREE standalone install methods against the candidate (image+chart digests).
+  crblk="$(awk -v job="  cleanroom:" '$0==job{inj=1;next} inj&&/^  [a-z]/{inj=0} inj' "${wf}")"
+  if printf '%s\n' "${crblk}" | grep -q 'needs: verify-inventory'; then
+    ok "C cleanroom is an independent verify-inventory-only job"
+  else
+    bad "C cleanroom is not an independent verify-inventory-only job"
+  fi
+  # grepping for the LITERAL shell tokens "$cr" docker/native/helm in the workflow
+  # — the $cr must stay literal, so single quotes are intentional.
+  # shellcheck disable=SC2016
+  if printf '%s\n' "${crblk}" | grep -q 'standalone-cleanroom.sh' \
+     && printf '%s\n' "${crblk}" | grep -qE '"\$cr" docker' \
+     && printf '%s\n' "${crblk}" | grep -qE '"\$cr" native' \
+     && printf '%s\n' "${crblk}" | grep -qE 'CLEANROOM_CHART=.*"\$cr" helm'; then
+    ok "C cleanroom runs all three methods (docker + native + helm-by-digest) via the shared harness"
+  else
+    bad "C cleanroom does not run all three standalone install methods via the shared harness"
+  fi
+  if printf '%s\n' "${crblk}" | grep -q 'validate-digest.sh' \
+     && printf '%s\n' "${crblk}" | grep -q 'CANDIDATE_CHART_DIGEST'; then
+    ok "C cleanroom validates + binds the candidate image+chart BY DIGEST"
+  else
+    bad "C cleanroom does not bind the candidate artifacts by digest"
+  fi
   # the aggregate must fan in on the recovery gate jobs so their evidence reaches
   # the decision (a gate whose job result is never collected is hollow).
   aggneeds="$(awk '/^  aggregate:/{a=1} a&&/needs:/{print;exit}' "${wf}")"
-  for j in g6-k8s-pvc helm-het-runtime; do
+  for j in g6-k8s-pvc helm-het-runtime cleanroom; do
     if printf '%s' "${aggneeds}" | grep -q "${j}"; then
       ok "C aggregate.needs includes ${j} (its evidence is fanned in)"
     else
