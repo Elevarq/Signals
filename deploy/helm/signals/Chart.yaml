@@ -1,14 +1,22 @@
 apiVersion: v2
 name: signals
-description: Read-only PostgreSQL diagnostic collector
+description: Read-only multi-engine database diagnostic collector (PostgreSQL, MySQL, MariaDB, SingleStore, ClickHouse)
 type: application
-# Policy: chart `version`, `appVersion`, and `image.tag` in values.yaml
-# are kept in lockstep with the released container image. Bump all three
-# together at release time; do not float chart version independently.
-version: 2.0.0-beta.4
+# Policy: chart `version`, `appVersion`, and `image.tag` in values.yaml are
+# kept in lockstep with the released container image and bumped together at an
+# image release. A CHART-ONLY fix that needs NO new image (e.g. a template
+# correction) floats `version` ahead of `appVersion`/`image.tag`, which stay
+# pinned to the unchanged image. #976 is such a fix: the daemon/config schema
+# already accepts per-target `engine`; only the chart templates changed, so the
+# app image (appVersion / image.tag) is unchanged and only the chart `version`
+# advances (2.0.0-beta.4 -> 2.0.0-beta.5).
+version: 2.0.0-beta.5
 appVersion: "2.0.0-beta.4"
 keywords:
   - postgresql
+  - mysql
+  - mariadb
+  - clickhouse
   - monitoring
   - diagnostics
   - database

@@ -1,0 +1,198 @@
+#!/usr/bin/env bash
+# helm-heterogeneous-runtime-test.sh — CI-ONLY runtime acceptance for #976.
+#
+# DESIGN / SCOPE
+#   This is the HEAVY counterpart to helm-target-engine-render-test.sh. It
+#   helm-INSTALLS the chart with the heterogeneous 2x PostgreSQL + 1x MySQL
+#   `targets[]` configuration onto a kind cluster and asserts that the daemon
+#   actually CONNECTS to and COLLECTS from all three targets with the correct
+#   per-engine backend — i.e. that the `engine` the chart now renders (#976) is
+#   honoured end to end, not merely present in the ConfigMap. The render test
+#   proves the YAML is correct; this proves the running daemon acts on it.
+#
+#   It brings up PostgreSQL and MySQL inside the cluster, mounts a password for
+#   each via a Secret (the single target uses the chart-managed
+#   passwordSecretName -> PG_PASSWORD path; the MySQL list target uses
+#   passwordEnv supplied through extraEnv), installs the chart, then polls the
+#   Signals control-plane /status API until all three enabled targets report a
+#   non-empty last_collected. A MySQL target that the chart had silently
+#   rendered as PostgreSQL (the pre-#976 defect) connects with the wrong wire
+#   protocol and never collects, so this test fails closed on the regression.
+#
+# WHY CI-ONLY (do NOT run on a developer laptop)
+#   It needs a running kind cluster plus two in-cluster database StatefulSets
+#   and the real Signals image — several GB of containers. The dev Mac's ~6 GB
+#   Docker VM cannot host that fleet; running it locally OOMs the host. It is
+#   wired as the GitHub-hosted CI job `helm-heterogeneous-runtime`
+#   (ubuntu-24.04 + helm/kind-action) and is intended to execute ONLY there.
+#   The light render selftest is the one that runs everywhere, including the
+#   local preflight.
+#
+# INPUTS (env)
+#   SIGNALS_IMAGE   image ref to install (default: the chart's pinned image).
+#                   CI sets this to the candidate/released beta image; the
+#                   chart itself is unchanged by image selection.
+#   KUBE_NS         namespace (default: signals-het-976).
+#
+# EXIT: 0 all three targets collected with their engine; non-zero otherwise.
+set -euo pipefail
+
+ns="${KUBE_NS:-signals-het-976}"
+rel="het976"
+here="$(cd "$(dirname "$0")" && pwd)"
+chart="${here}/../../../deploy/helm/signals"
+pgpw="pg-$(date +%s)"
+mypw="my-$(date +%s)"
+
+require() { command -v "$1" >/dev/null 2>&1 || { echo "missing required tool: $1" >&2; exit 1; }; }
+require kubectl
+require helm
+
+cleanup() { kubectl delete ns "$ns" --ignore-not-found --wait=false >/dev/null 2>&1 || true; }
+trap cleanup EXIT
+
+kubectl create ns "$ns" >/dev/null
+
+# --- in-cluster databases ---------------------------------------------------
+# PostgreSQL (the single `target`) and MySQL (a `targets[]` entry) — distinct
+# engines in one install. Minimal single-pod Deployments are sufficient for a
+# connect-and-collect acceptance.
+kubectl -n "$ns" create secret generic pg-secret --from-literal=password="$pgpw" >/dev/null
+kubectl -n "$ns" create secret generic my-secret --from-literal=password="$mypw" >/dev/null
+
+kubectl -n "$ns" apply -f - >/dev/null <<YAML
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: pg, labels: { app: pg } }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: pg } }
+  template:
+    metadata: { labels: { app: pg } }
+    spec:
+      containers:
+        - name: pg
+          image: postgres:17
+          env:
+            - { name: POSTGRES_PASSWORD, valueFrom: { secretKeyRef: { name: pg-secret, key: password } } }
+            - { name: POSTGRES_USER, value: signals }
+            - { name: POSTGRES_DB, value: postgres }
+          ports: [ { containerPort: 5432 } ]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: pg }
+spec: { selector: { app: pg }, ports: [ { port: 5432, targetPort: 5432 } ] }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: mysql, labels: { app: mysql } }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: mysql } }
+  template:
+    metadata: { labels: { app: mysql } }
+    spec:
+      containers:
+        - name: mysql
+          image: mysql:8
+          env:
+            - { name: MYSQL_ROOT_PASSWORD, valueFrom: { secretKeyRef: { name: my-secret, key: password } } }
+            - { name: MYSQL_USER, value: signals }
+            - { name: MYSQL_PASSWORD, valueFrom: { secretKeyRef: { name: my-secret, key: password } } }
+            - { name: MYSQL_DATABASE, value: appdb }
+          ports: [ { containerPort: 3306 } ]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: mysql }
+spec: { selector: { app: mysql }, ports: [ { port: 3306, targetPort: 3306 } ] }
+YAML
+
+echo "waiting for databases to become ready..."
+kubectl -n "$ns" rollout status deploy/pg --timeout=180s
+kubectl -n "$ns" rollout status deploy/mysql --timeout=240s
+
+# --- install the chart with the heterogeneous config ------------------------
+# The single `target` is PostgreSQL (chart-managed password Secret -> PG_PASSWORD).
+# The `targets[]` list adds a second PostgreSQL (same server, a second logical
+# target) and a MySQL target whose engine MUST be honoured; its password comes
+# from an env var supplied through extraEnv (the list-target password path).
+image_args=()
+if [ -n "${SIGNALS_IMAGE:-}" ]; then
+  image_args=(--set "image.repository=${SIGNALS_IMAGE%%:*}" --set "image.tag=${SIGNALS_IMAGE##*:}")
+fi
+
+helm install "$rel" "$chart" -n "$ns" --wait --timeout 240s "${image_args[@]}" \
+  --set env=dev \
+  --set persistence.enabled=false \
+  --set target.host=pg \
+  --set target.port=5432 \
+  --set target.dbname=postgres \
+  --set target.user=signals \
+  --set target.sslmode=disable \
+  --set target.passwordSecretName=pg-secret \
+  --set target.passwordSecretKey=password \
+  --set collector.pollInterval=15s \
+  --set "targets[0].name=pg-second" \
+  --set "targets[0].host=pg" \
+  --set "targets[0].engine=postgresql" \
+  --set "targets[0].port=5432" \
+  --set "targets[0].dbname=postgres" \
+  --set "targets[0].user=signals" \
+  --set "targets[0].sslmode=disable" \
+  --set "targets[0].passwordEnv=PG_PASSWORD" \
+  --set "targets[1].name=my-report" \
+  --set "targets[1].host=mysql" \
+  --set "targets[1].engine=mysql" \
+  --set "targets[1].port=3306" \
+  --set "targets[1].user=signals" \
+  --set "targets[1].sslmode=disable" \
+  --set "targets[1].passwordEnv=MYSQL_PASSWORD" \
+  --set "extraEnv[0].name=MYSQL_PASSWORD" \
+  --set "extraEnv[0].valueFrom.secretKeyRef.name=my-secret" \
+  --set "extraEnv[0].valueFrom.secretKeyRef.key=password"
+
+kubectl -n "$ns" rollout status "deploy/${rel}-signals" --timeout=180s
+
+# --- assert all three targets collected via the API -------------------------
+# Confirm the mounted config carries all three engines (defence in depth: the
+# render test proves this statically; here it must match the LIVE ConfigMap).
+cfg="$(kubectl -n "$ns" get configmap "${rel}-signals-config" -o jsonpath='{.data.signals\.yaml}')"
+printf '%s\n' "$cfg" | grep -q 'engine: mysql'       || { echo "live ConfigMap missing engine: mysql"; exit 1; }
+printf '%s\n' "$cfg" | grep -q 'engine: postgresql'  || { echo "live ConfigMap missing engine: postgresql"; exit 1; }
+
+pod="$(kubectl -n "$ns" get pod -l app.kubernetes.io/name=signals -o jsonpath='{.items[0].metadata.name}')"
+
+# Poll /status (loopback, in-pod) until every enabled target has last_collected.
+deadline=$(( $(date +%s) + 240 ))
+collected=0
+while [ "$(date +%s)" -lt "$deadline" ]; do
+  status="$(kubectl -n "$ns" exec "$pod" -c signals -- \
+    sh -c 'wget -qO- http://127.0.0.1:8081/status 2>/dev/null || true')"
+  # count targets carrying a last_collected timestamp
+  collected="$(printf '%s' "$status" | grep -o 'last_collected' | wc -l | tr -d ' ')"
+  names="$(printf '%s' "$status" | grep -o '"name":"[^"]*"' | sort -u | tr '\n' ' ')"
+  echo "poll: collected=${collected}/3 names=[${names}]"
+  if [ "${collected:-0}" -ge 3 ]; then
+    break
+  fi
+  sleep 10
+done
+
+if [ "${collected:-0}" -lt 3 ]; then
+  echo "FAIL: only ${collected}/3 targets collected — a mis-engined target (the #976 regression) never connects"
+  kubectl -n "$ns" logs "$pod" -c signals --tail=120 || true
+  exit 1
+fi
+
+# The MySQL target must be reachable; a target silently collected as PostgreSQL
+# would log a wire-protocol/connection error and carry a last_error. Assert the
+# daemon reports no per-target failure for the MySQL target.
+logs="$(kubectl -n "$ns" logs "$pod" -c signals --tail=400 || true)"
+if printf '%s' "$logs" | grep -iE 'my-report.*(protocol|parse|unsupported|EOF|refused)' ; then
+  echo "FAIL: MySQL target 'my-report' logged a connection/protocol error (likely collected as the wrong engine)"
+  exit 1
+fi
+
+echo "PASS: all 3 heterogeneous targets (2 PostgreSQL + 1 MySQL) collected with their configured engines (#976)."

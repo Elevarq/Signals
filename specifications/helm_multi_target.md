@@ -26,8 +26,9 @@ Input: `.Values.targets` — an optional array. Each item mirrors the
 |------------|-----------------------------|-------|
 | `name` | `name` | required, identifies the target |
 | `host` | `host` | required, enables the entry |
-| `port` | `port` | default 5432 |
-| `dbname` | `dbname` | default `postgres` |
+| `engine` | `engine` | optional; empty = `postgresql`; one of `SupportedEngines` (#976) |
+| `port` | `port` | engine-aware default (5432 PostgreSQL / 3306 MySQL-wire / 9000 ClickHouse) |
+| `dbname` | `dbname` | default `postgres` for PostgreSQL only; omitted for non-PostgreSQL engines |
 | `user` | `user` | default `signals` |
 | `sslmode` | `sslmode` | default `prefer` |
 | `sslRootCertFile` | `sslrootcert_file` | path only |
@@ -36,10 +37,15 @@ Input: `.Values.targets` — an optional array. Each item mirrors the
 | `azureClientId` | `azure_client_id` | |
 | `gcpImpersonateServiceAccount` | `gcp_impersonate_service_account` | |
 | `secretRef` | `secret_ref` | reference, not a secret |
+| `secretJsonKey` | `secret_json_key` | secret_store: JSON key holding the password |
+| `maxCacheTtl` | `max_cache_ttl` | secret_store: secret-cache upper bound (duration) |
 | `sslCertFile` | `sslcert` | mtls path |
 | `sslKeyFile` | `sslkey` | mtls path (unencrypted; encrypted keys unsupported, #654) |
 | `passwordFile` | `password_file` | path to a mounted password file |
 | `passwordEnv` | `password_env` | name of an env var (user-provided via `extraEnv`) |
+| `pgpassFile` | `pgpass_file` | path to a mounted pgpass-format file |
+| `enabled` | `enabled` | render `enabled: false` to disable a target (default: enabled) |
+| `collectors` | `collectors` | per-target sensitivity profile (`profile`/`include`/`exclude`, R098) |
 
 Output: the `signals.yaml` ConfigMap `targets:` list.
 
@@ -63,6 +69,19 @@ Output: the `signals.yaml` ConfigMap `targets:` list.
   `sslCertFile` + `sslKeyFile`) so the Amazon EKS add-on configuration schema
   exposes the multi-target surface (parity with
   [`marketplace-eks-addon-delivery`](marketplace-eks-addon-delivery.md)).
+- HMT-R008 (#976): Both the single `.Values.target` block and every
+  `.Values.targets[]` item MUST render the per-target `engine` when set,
+  mapped to the `signals.yaml` `engine` key. An empty/omitted engine renders
+  no `engine` key (the daemon's `EffectiveEngine` defaults it to
+  `postgresql`, INV-HMT-03). The same shared render path serves both surfaces
+  so no supported per-target field can be dropped from one but not the other.
+- HMT-R009 (#976): When `port` is unset, the rendered port MUST be the
+  engine-aware default from `DefaultPortForEngine` (5432 PostgreSQL / 3306
+  mysql, mariadb, singlestore / 9000 clickhouse). When `dbname` is unset, the
+  `postgres` default MUST render ONLY for PostgreSQL (empty/`postgresql`
+  engine); a non-PostgreSQL target MUST render no `dbname` key (ECONN-R002 —
+  it monitors server-wide and never borrows the PostgreSQL `postgres`
+  database). An explicitly set `port`/`dbname` always wins.
 
 ## Invariants
 
@@ -73,12 +92,21 @@ Output: the `signals.yaml` ConfigMap `targets:` list.
 - INV-HMT-02: No credential contents ever enter values or the ConfigMap —
   only filesystem paths, cloud references, and env-var names (same guarantee
   as the single `target` block).
+- INV-HMT-03 (#976): The chart NEVER silently downgrades an engine. A target's
+  engine is rendered verbatim (or omitted when empty, meaning PostgreSQL); a
+  value outside `SupportedEngines` fails rendering (see Failure conditions)
+  rather than defaulting to PostgreSQL.
 
 ## Failure conditions
 
 - A `targets` item missing `name` or `host`, or an `mtls` item missing
   `sslCertFile`/`sslKeyFile`, MUST fail `helm template` schema validation
   (fail-closed) rather than render an unusable target.
+- FC-HMT-ENGINE (#976): A target `engine` value outside `SupportedEngines`
+  (`postgresql`, `singlestore`, `mysql`, `mariadb`, `clickhouse`) MUST fail
+  `helm template` — enforced by both the `values.schema.json` enum and a
+  template `fail` guard — never silently defaulting to PostgreSQL (INV-HMT-03,
+  EID-R002).
 
 ## Constraints
 

@@ -16,7 +16,8 @@
       "type": "object",
       "description": "PostgreSQL target. Set host to enable collection; token/secret/mtls auth methods require sslmode verify-full.",
       "properties": {
-        "host": { "type": "string", "description": "PostgreSQL hostname (e.g. the RDS endpoint). Required to enable collection." },
+        "host": { "type": "string", "description": "Database hostname (e.g. the RDS endpoint). Required to enable collection." },
+        "engine": { "type": "string", "enum": ["", "postgresql", "singlestore", "mysql", "mariadb", "clickhouse"], "description": "Target database engine (#976). Empty = postgresql. A value outside the supported set fails rendering — the chart never silently downgrades an unknown engine to PostgreSQL. Drives the default port (5432 PostgreSQL / 3306 MySQL-wire / 9000 ClickHouse) and dbname (postgres only for PostgreSQL) when those are unset." },
         "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
         "dbname": { "type": "string" },
         "user": { "type": "string" },
@@ -26,11 +27,26 @@
         "azureClientId": { "type": "string" },
         "gcpImpersonateServiceAccount": { "type": "string" },
         "secretRef": { "type": "string" },
+        "secretJsonKey": { "type": "string", "description": "secret_store only: JSON key whose string value is used as the password when the fetched secret is a JSON object (e.g. \"password\" for an RDS-managed secret). Empty = use the fetched value verbatim." },
+        "maxCacheTtl": { "type": "string", "description": "secret_store only: upper bound (duration string, e.g. \"10m\") on how long a fetched secret is reused between reconnects when the vault supplies no TTL." },
         "sslRootCertFile": { "type": "string" },
         "sslCertFile": { "type": "string", "description": "mtls: filesystem PATH to the PEM client certificate (never its contents). Mount the cert via extraVolumes/extraVolumeMounts and point this at the mount path. Required for mtls." },
         "sslKeyFile": { "type": "string", "description": "mtls: filesystem PATH to the PEM client private key (never its contents). Must be unencrypted — encrypted keys are unsupported (#654). Mount the key via extraVolumes/extraVolumeMounts and point this at the mount path. Required for mtls." },
         "passwordSecretName": { "type": "string" },
-        "passwordSecretKey": { "type": "string" }
+        "passwordSecretKey": { "type": "string" },
+        "passwordFile": { "type": "string", "description": "Password method: filesystem PATH to a mounted password file (never the password itself). Alternative to passwordSecretName for the single target." },
+        "passwordEnv": { "type": "string", "description": "Password method: name of an environment variable holding the password (supply it via extraEnv). Alternative to passwordSecretName for the single target." },
+        "pgpassFile": { "type": "string", "description": "Password method: filesystem PATH to a mounted pgpass-format file (never the password itself)." },
+        "enabled": { "type": "boolean", "description": "Set false to render the target but disable collection (default true). Omit to keep it enabled." },
+        "collectors": {
+          "type": "object",
+          "description": "Per-target sensitivity profile (R098). Empty = inherit daemon-wide.",
+          "properties": {
+            "profile": { "type": "string", "enum": ["", "default", "restricted", "custom"] },
+            "include": { "type": "array", "items": { "type": "string" } },
+            "exclude": { "type": "array", "items": { "type": "string" } }
+          }
+        }
       },
       "allOf": [
         {
@@ -57,7 +73,8 @@
         "required": ["name", "host"],
         "properties": {
           "name": { "type": "string", "minLength": 1, "description": "Target identifier, unique within the install." },
-          "host": { "type": "string", "minLength": 1, "description": "PostgreSQL hostname (e.g. the RDS endpoint)." },
+          "host": { "type": "string", "minLength": 1, "description": "Database hostname (e.g. the RDS endpoint)." },
+          "engine": { "type": "string", "enum": ["", "postgresql", "singlestore", "mysql", "mariadb", "clickhouse"], "description": "Target database engine (#976). Empty = postgresql. A value outside the supported set fails rendering — the chart never silently downgrades an unknown engine to PostgreSQL. Drives the default port (5432 PostgreSQL / 3306 MySQL-wire / 9000 ClickHouse) and dbname (postgres only for PostgreSQL) when those are unset." },
           "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
           "dbname": { "type": "string" },
           "user": { "type": "string" },
@@ -67,11 +84,24 @@
           "azureClientId": { "type": "string" },
           "gcpImpersonateServiceAccount": { "type": "string" },
           "secretRef": { "type": "string" },
+          "secretJsonKey": { "type": "string", "description": "secret_store only: JSON key whose string value is used as the password when the fetched secret is a JSON object. Empty = use the fetched value verbatim." },
+          "maxCacheTtl": { "type": "string", "description": "secret_store only: upper bound (duration string) on how long a fetched secret is reused between reconnects when the vault supplies no TTL." },
           "sslRootCertFile": { "type": "string" },
           "sslCertFile": { "type": "string", "description": "mtls: filesystem PATH to the PEM client certificate (never its contents)." },
           "sslKeyFile": { "type": "string", "description": "mtls: filesystem PATH to the PEM client private key (never its contents). Must be unencrypted — encrypted keys are unsupported (#654)." },
           "passwordFile": { "type": "string", "description": "Password method: filesystem PATH to a mounted password file (never the password itself)." },
-          "passwordEnv": { "type": "string", "description": "Password method: name of an environment variable holding the password (supply it via extraEnv)." }
+          "passwordEnv": { "type": "string", "description": "Password method: name of an environment variable holding the password (supply it via extraEnv)." },
+          "pgpassFile": { "type": "string", "description": "Password method: filesystem PATH to a mounted pgpass-format file (never the password itself)." },
+          "enabled": { "type": "boolean", "description": "Set false to render the target but disable collection (default true). Omit to keep it enabled." },
+          "collectors": {
+            "type": "object",
+            "description": "Per-target sensitivity profile (R098). Empty = inherit daemon-wide.",
+            "properties": {
+              "profile": { "type": "string", "enum": ["", "default", "restricted", "custom"] },
+              "include": { "type": "array", "items": { "type": "string" } },
+              "exclude": { "type": "array", "items": { "type": "string" } }
+            }
+          }
         },
         "allOf": [
           {

@@ -109,6 +109,78 @@ func TestHelm_NoTargets_OmitsTargetsBlock(t *testing.T) {
 	}
 }
 
+// #976 — the chart renders per-target `engine` for BOTH the single target and
+// every list entry, with engine-aware port/dbname defaults, so a non-PostgreSQL
+// or heterogeneous install is expressible via Helm. Previously `engine` was
+// silently dropped and every Helm-configured target defaulted to PostgreSQL.
+
+// A single non-PostgreSQL target carries its engine, the engine-aware default
+// port, and NO PostgreSQL `postgres` dbname (ECONN-R002).
+func TestHelm_SingleTarget_EngineRendered(t *testing.T) {
+	body := configSignalsYAML(renderHelm(t,
+		"target.host=mysql.example",
+		"target.engine=mysql",
+		"target.sslmode=require",
+	))
+	for _, want := range []string{"engine: mysql", "port: 3306"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("single MySQL target render missing %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "dbname: postgres") {
+		t.Errorf("single MySQL target borrowed the PostgreSQL `postgres` dbname (ECONN-R002):\n%s", body)
+	}
+}
+
+// A heterogeneous list (PostgreSQL + MySQL) carries the correct engine on each
+// entry and the engine-aware port, plus the previously-dropped per-target
+// fields (secret_json_key, max_cache_ttl, enabled).
+func TestHelm_MultiTarget_HeterogeneousEngines(t *testing.T) {
+	body := configSignalsYAML(renderHelm(t,
+		"targets[0].name=pg1",
+		"targets[0].host=pg1.example",
+		"targets[0].engine=postgresql",
+		"targets[1].name=my1",
+		"targets[1].host=my1.example",
+		"targets[1].engine=mysql",
+		"targets[1].sslmode=verify-full",
+		"targets[1].authMethod=secret_store",
+		"targets[1].secretRef=arn:aws:secretsmanager:us-east-1:1:secret:x",
+		"targets[1].secretJsonKey=password",
+		"targets[1].maxCacheTtl=10m",
+		"targets[1].enabled=false",
+	))
+	for _, want := range []string{
+		"- name: pg1",
+		"engine: postgresql",
+		"port: 5432",
+		"- name: my1",
+		"engine: mysql",
+		"port: 3306",
+		"secret_json_key: password",
+		"max_cache_ttl: 10m",
+		"enabled: false",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("heterogeneous multi-target render missing %q:\n%s", want, body)
+		}
+	}
+}
+
+// An unsupported engine FAILS rendering — the chart never silently defaults an
+// unknown engine to PostgreSQL (EID-R002). Guarded by values.schema.json (enum)
+// and the template `fail`; renderHelmExpectError asserts the render errors.
+func TestHelm_Target_UnsupportedEngineFailsRender(t *testing.T) {
+	errOut := renderHelmExpectError(t,
+		"target.host=x",
+		"target.engine=cockroach",
+	)
+	if !strings.Contains(strings.ToLower(errOut), "engine") &&
+		!strings.Contains(strings.ToLower(errOut), "must be one of") {
+		t.Errorf("unsupported engine render error did not mention the engine:\n%s", errOut)
+	}
+}
+
 // configSignalsYAML returns just the ConfigMap's signals.yaml payload so
 // assertions on target entries are not confused by `- name:` container /
 // volume entries elsewhere in the render.

@@ -985,8 +985,45 @@ jobs:
       - name: G6 K8s-PVC upgrade-runner invariant selftest
         run: bash scripts/release-gates/ci-infra/g6-k8s-pvc-upgrade-test.sh
 
+  # #976: LIGHT behavioural render guard — `helm template` only, no containers.
+  # Asserts the chart renders the correct per-target `engine` (+ engine-aware
+  # port/dbname and the previously-dropped per-target fields) for a single
+  # non-PostgreSQL target and the heterogeneous 2x PostgreSQL + 1x MySQL list,
+  # and that an unsupported engine FAILS rendering. Runs everywhere (including
+  # the local preflight); the heavy runtime counterpart is below.
+  helm-target-engine-render-selftest:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Install Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e  # v5
+      - name: Helm target-engine render behavioural selftest
+        run: bash scripts/release-gates/ci-infra/helm-target-engine-render-test.sh
+
+  # #976: HEAVY runtime acceptance — helm-install the heterogeneous
+  # 2x PostgreSQL + 1x MySQL config onto kind with in-cluster databases and
+  # assert all three targets CONNECT and COLLECT with their configured engines
+  # (a mis-engined target never collects). CI-ONLY: it needs a kind cluster plus
+  # two database pods and the Signals image, which the dev Mac's ~6 GB Docker VM
+  # cannot host — never run it locally. Non-blocking relative to the gate
+  # (requires the published image); the render selftest is the blocking guard.
+  helm-heterogeneous-runtime:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Install Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e  # v5
+      - name: Create kind cluster
+        uses: helm/kind-action@a1b0e391336a6ee6713a0583f8c6240d70863de3  # v1.12.0
+      - name: Helm heterogeneous runtime acceptance (2 PostgreSQL + 1 MySQL)
+        env:
+          SIGNALS_IMAGE: ${{ vars.SIGNALS_RUNTIME_IMAGE || 'ghcr.io/elevarq/signals:2.0.0-beta.4' }}
+        run: bash scripts/release-gates/ci-infra/helm-heterogeneous-runtime-test.sh
+
   ci-gate:
-    needs: [test, integration-pg, integration-timescaledb, integration-mysql, integration-mariadb, integration-clickhouse, integration-clickhouse-replicated, integration-singlestore, built-image-smoke, security-scan, g3-verifier-negatives, g3-producer-verifier-compat, integration-mysql-replica-lag, gate-diagnostics-selftest, deploy-resolver-selftest, jkl-export-match-selftest, jkl-clear-exports-selftest, jkl-db-readiness-selftest, qualification-selftest, qualification-orchestration-selftest, promote-authz-negatives-selftest, g5-storage-harness-selftest, g1-inbound-listener-selftest, provision-evidence-selftest, g3-producer-readiness-selftest, g6-upgrade-helpers-selftest, g3-fixture-client-selftest, g3-collect-verb-selftest, g3-matrix-completeness-selftest, g6-k8s-pvc-upgrade-selftest]
+    needs: [test, integration-pg, integration-timescaledb, integration-mysql, integration-mariadb, integration-clickhouse, integration-clickhouse-replicated, integration-singlestore, built-image-smoke, security-scan, g3-verifier-negatives, g3-producer-verifier-compat, integration-mysql-replica-lag, gate-diagnostics-selftest, deploy-resolver-selftest, jkl-export-match-selftest, jkl-clear-exports-selftest, jkl-db-readiness-selftest, qualification-selftest, qualification-orchestration-selftest, promote-authz-negatives-selftest, g5-storage-harness-selftest, g1-inbound-listener-selftest, provision-evidence-selftest, g3-producer-readiness-selftest, g6-upgrade-helpers-selftest, g3-fixture-client-selftest, g3-collect-verb-selftest, g3-matrix-completeness-selftest, g6-k8s-pvc-upgrade-selftest, helm-target-engine-render-selftest]
     if: always()
     runs-on: ubuntu-24.04
     steps:
@@ -1022,6 +1059,7 @@ jobs:
           RESULT_G3MATRIXCOMPLETE: ${{ needs.g3-matrix-completeness-selftest.result }}
           RESULT_G6UPGRADE: ${{ needs.g6-upgrade-helpers-selftest.result }}
           RESULT_G6PVC: ${{ needs.g6-k8s-pvc-upgrade-selftest.result }}
+          RESULT_HELMRENDER: ${{ needs.helm-target-engine-render-selftest.result }}
         run: |
           set -euo pipefail
           echo "test=$RESULT_TEST integration-pg=$RESULT_PG integration-timescaledb=$RESULT_TSDB integration-mysql=$RESULT_MYSQL integration-mariadb=$RESULT_MARIADB integration-clickhouse=$RESULT_CLICKHOUSE integration-clickhouse-replicated=$RESULT_CLICKHOUSE_REPL integration-singlestore=$RESULT_SINGLESTORE built-image-smoke=$RESULT_SMOKE security-scan=$RESULT_SECURITY"
@@ -1056,7 +1094,8 @@ jobs:
             "g3-collect-verb-selftest:$RESULT_G3COLLECTVERB" \
             "g3-matrix-completeness-selftest:$RESULT_G3MATRIXCOMPLETE" \
             "g6-upgrade-helpers-selftest:$RESULT_G6UPGRADE" \
-            "g6-k8s-pvc-upgrade-selftest:$RESULT_G6PVC"; do
+            "g6-k8s-pvc-upgrade-selftest:$RESULT_G6PVC" \
+            "helm-target-engine-render-selftest:$RESULT_HELMRENDER"; do
             name="${pair%%:*}"
             res="${pair#*:}"
             if [ "$res" != "success" ]; then

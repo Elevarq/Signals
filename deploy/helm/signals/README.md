@@ -1,11 +1,19 @@
 # signals Helm chart
 
-Deploys the signals collector. The collector reads its PostgreSQL
-targets from the mounted `signals.yaml` ConfigMap. Set `target.host`
-to render a single target; leave it empty and no target block is
-emitted. To monitor **several databases** from one install, add a
-`targets:` list (see below) — it renders in addition to the single
-`target`.
+Deploys the signals collector. The collector reads its database targets
+from the mounted `signals.yaml` ConfigMap. Set `target.host` to render a
+single target; leave it empty and no target block is emitted. To monitor
+**several databases** from one install, add a `targets:` list (see below) —
+it renders in addition to the single `target`.
+
+Each target has an `engine` (default `postgresql`; also `mysql`, `mariadb`,
+`singlestore`, `clickhouse`). A single install can collect from a
+**heterogeneous** mix of engines (#976) — e.g. two PostgreSQL databases and a
+MySQL database in one `targets:` list. `engine` drives the default connection
+port (5432 PostgreSQL / 3306 MySQL-wire / 9000 ClickHouse) and, for PostgreSQL
+only, the default `postgres` dbname; a non-PostgreSQL target monitors
+server-wide and carries no implicit database. An unsupported `engine` value
+fails `helm template` rather than silently defaulting to PostgreSQL.
 
 > Cloud-side setup (DB roles, IAM bindings, CA bundles) lives in
 > [`docs/database-connections.md`](../../../docs/database-connections.md).
@@ -17,30 +25,37 @@ emitted. To monitor **several databases** from one install, add a
 from a single Signals install, add a `targets:` list; every entry is
 rendered into `signals.yaml` alongside the single `target` (if set).
 Each item mirrors the `target` fields — `name` and `host` are required;
-`port`/`dbname`/`user`/`sslmode` default to `5432`/`postgres`/`signals`/
-`prefer`.
+`engine` defaults to `postgresql`, `user`/`sslmode` default to
+`signals`/`prefer`, and `port`/`dbname` take engine-aware defaults when
+unset (see above).
 
 ```yaml
-# One install, three databases.
+# One install, three databases — a heterogeneous mix (#976).
 target:
-  host: primary.example.com        # the single "default" target (optional)
+  host: primary.example.com        # the single "default" target (optional, PostgreSQL)
   authMethod: aws_rds_iam
   sslmode: verify-full
   region: us-east-1
   sslRootCertFile: /etc/signals/server-ca.crt
 
 targets:
-  - name: replica
+  - name: replica                  # PostgreSQL (engine omitted = postgresql)
     host: replica.example.com
     authMethod: aws_rds_iam
     sslmode: verify-full
     region: us-east-1
     sslRootCertFile: /etc/signals/server-ca.crt
+  - name: reporting                # MySQL in the SAME install
+    host: mysql.example.com
+    engine: mysql                  # port defaults to 3306; no implicit dbname
+    sslmode: require
+    passwordEnv: MYSQL_PASSWORD    # supply the value via extraEnv
   - name: analytics
     host: analytics.example.com
     authMethod: secret_store
     sslmode: verify-full
     secretRef: arn:aws:secretsmanager:us-east-1:123456789012:secret:signals-analytics
+    secretJsonKey: password        # extract the password from the secret's JSON
 ```
 
 Only paths, cloud references, and env-var names ever reach values or

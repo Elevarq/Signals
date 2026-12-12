@@ -25,103 +25,51 @@ data:
     {{- end }}
     {{- if .Values.target.host }}
     {{- /*
-      #114 — single target rendered into the mounted config. The
-      collector reads auth_method and the cloud parameters
-      (region / azure_client_id / gcp_impersonate_service_account /
-      secret_ref) ONLY from this YAML block; the env single-target
-      builder does not populate them (internal/config/config.go).
-      Optional fields render only when set so the default password
-      target stays byte-for-byte minimal.
+      #114 — single target rendered into the mounted config. The collector
+      reads engine, auth_method and the cloud parameters (region /
+      azure_client_id / gcp_impersonate_service_account / secret_ref) ONLY
+      from this YAML block; the env single-target builder populates host /
+      port / engine / dbname / user / sslmode / credential source but NOT the
+      cloud/secret parameters (internal/config/config.go). Rendering is
+      delegated to the shared `signals.target.render` helper so the single
+      `target` and the `targets[]` list stay in lockstep and no supported
+      per-target field (critically `engine`, #976) is silently dropped.
+
+      Password source: the chart-managed passwordSecretName injects the
+      password as PG_PASSWORD, so when it is set (and the method is the
+      default password method) we render password_env: PG_PASSWORD. The
+      operator may also use the generic passwordFile / passwordEnv / pgpassFile
+      references directly (mirroring the targets[] surface). Token / secret /
+      mtls methods are passwordless (FC005) and carry no password source.
     */}}
-      - name: default
-        host: {{ .Values.target.host }}
-        port: {{ .Values.target.port }}
-        dbname: {{ .Values.target.dbname }}
-        user: {{ .Values.target.user }}
-        sslmode: {{ .Values.target.sslmode }}
-        {{- with .Values.target.sslRootCertFile }}
-        sslrootcert_file: {{ . }}
-        {{- end }}
-        {{- with .Values.target.authMethod }}
-        auth_method: {{ . }}
-        {{- end }}
-        {{- with .Values.target.region }}
-        region: {{ . }}
-        {{- end }}
-        {{- with .Values.target.azureClientId }}
-        azure_client_id: {{ . }}
-        {{- end }}
-        {{- with .Values.target.gcpImpersonateServiceAccount }}
-        gcp_impersonate_service_account: {{ . }}
-        {{- end }}
-        {{- with .Values.target.secretRef }}
-        secret_ref: {{ . }}
-        {{- end }}
-        {{- /*
-          #330 — mTLS client-certificate auth. Only PATHS are rendered
-          (sslcert / sslkey); the certificate and key CONTENTS never enter
-          values or this ConfigMap. Mount the corresponding Kubernetes
-          Secret via extraVolumes/extraVolumeMounts so the files land on
-          disk, then point these paths at the mount. The schema requires
-          cert+key when auth_method is mtls (FC-MTLS-001). The sslkey must
-          be unencrypted — encrypted keys are unsupported (#654).
-        */}}
-        {{- with .Values.target.sslCertFile }}
-        sslcert: {{ . }}
-        {{- end }}
-        {{- with .Values.target.sslKeyFile }}
-        sslkey: {{ . }}
-        {{- end }}
-        {{- /* Password source only for the default (password) method —
-               token/secret methods are passwordless (FC005). */}}
-        {{- if and (not .Values.target.authMethod) .Values.target.passwordSecretName }}
-        password_env: PG_PASSWORD
-        {{- end }}
+    {{- /* The single target has a fixed name of "default" (it has no `name`
+           value); merge it in so the shared renderer emits a non-empty name. */}}
+    {{- $t := merge (dict "name" "default") .Values.target }}
+    {{- $pw := dict }}
+    {{- if not $t.authMethod }}
+    {{- if $t.passwordSecretName }}
+    {{- $pw = dict "env" "PG_PASSWORD" }}
+    {{- else }}
+    {{- $pw = dict "env" $t.passwordEnv "file" $t.passwordFile "pgpass" $t.pgpassFile }}
+    {{- end }}
+    {{- end }}
+    {{- include "signals.target.render" (dict "target" $t "password" $pw) | nindent 6 }}
     {{- end }}
     {{- /*
-      #347 — additional targets from the .Values.targets list, so one
-      install can monitor several databases. Each entry mirrors the
-      single `target` field surface; optional fields render only when
-      set (INV-HMT-02: paths / references / env-var names only, never
-      credential contents). Password auth here is file/env based —
-      the chart-managed passwordSecretName -> PG_PASSWORD injection
-      stays scoped to the single `target` block (HMT-R006).
+      #347 — additional targets from the .Values.targets list, so one install
+      can monitor several databases. Each entry is rendered through the SAME
+      `signals.target.render` helper as the single `target` (INV-HMT-02: paths /
+      references / env-var names only, never credential contents), so every
+      supported field — including `engine` (#976) — is expressed. Password auth
+      here is file / env / pgpass based; the chart-managed passwordSecretName ->
+      PG_PASSWORD injection stays scoped to the single `target` block (HMT-R006).
+      Passwordless methods (aws_rds_iam / azure_entra / gcp_cloudsql_iam /
+      secret_store) and mtls carry no password source.
     */}}
     {{- range .Values.targets }}
-      - name: {{ .name }}
-        host: {{ .host }}
-        port: {{ .port | default 5432 }}
-        dbname: {{ .dbname | default "postgres" }}
-        user: {{ .user | default "signals" }}
-        sslmode: {{ .sslmode | default "prefer" }}
-        {{- with .sslRootCertFile }}
-        sslrootcert_file: {{ . }}
-        {{- end }}
-        {{- with .authMethod }}
-        auth_method: {{ . }}
-        {{- end }}
-        {{- with .region }}
-        region: {{ . }}
-        {{- end }}
-        {{- with .azureClientId }}
-        azure_client_id: {{ . }}
-        {{- end }}
-        {{- with .gcpImpersonateServiceAccount }}
-        gcp_impersonate_service_account: {{ . }}
-        {{- end }}
-        {{- with .secretRef }}
-        secret_ref: {{ . }}
-        {{- end }}
-        {{- with .sslCertFile }}
-        sslcert: {{ . }}
-        {{- end }}
-        {{- with .sslKeyFile }}
-        sslkey: {{ . }}
-        {{- end }}
-        {{- with .passwordFile }}
-        password_file: {{ . }}
-        {{- end }}
-        {{- with .passwordEnv }}
-        password_env: {{ . }}
-        {{- end }}
+    {{- $pw := dict }}
+    {{- if not .authMethod }}
+    {{- $pw = dict "env" .passwordEnv "file" .passwordFile "pgpass" .pgpassFile }}
+    {{- end }}
+    {{- include "signals.target.render" (dict "target" . "password" $pw) | nindent 6 }}
     {{- end }}

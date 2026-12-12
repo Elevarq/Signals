@@ -20,6 +20,26 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **Helm chart now renders every supported per-target field, including
+  `engine`** (chart `2.0.0-beta.5`, #976). The config template previously
+  emitted no `engine` for either the single `target` block or the `targets[]`
+  list, so a MySQL/MariaDB/SingleStore/ClickHouse target configured through the
+  chart was silently treated as PostgreSQL (`config.go`: empty engine =>
+  postgresql) and a heterogeneous install (e.g. PostgreSQL + MySQL in one
+  instance) was impossible via Helm. Both target surfaces now render through a
+  single shared `signals.target.render` helper that: renders `engine` validated
+  against `SupportedEngines` (an unsupported value FAILS `helm template` — via
+  both `values.schema.json` and a template `fail`, never a silent downgrade to
+  PostgreSQL); applies the engine-aware default port (5432 PostgreSQL / 3306
+  MySQL-wire / 9000 ClickHouse) and dbname (`postgres` for PostgreSQL only — a
+  non-PostgreSQL target no longer borrows the PostgreSQL `postgres` database,
+  ECONN-R001/R002); and renders the previously-dropped `secret_json_key`,
+  `max_cache_ttl`, `pgpass_file`, per-target `enabled`, and the `collectors`
+  sensitivity profile (`profile`/`include`/`exclude`). The single `target` also
+  gains the generic `passwordFile`/`passwordEnv`/`pgpassFile` references. This
+  is a chart-only change; the daemon/config schema already accepted these
+  fields, so the app image is unchanged (appVersion / image.tag stay beta.4).
+
 - **G3 qualification producer now selects the database client per engine from a
   single resolver**, so the SingleStore leg always uses the `singlestore` client
   (its image ships no mysql/mariadb client) across readiness, role creation,

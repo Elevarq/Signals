@@ -5,15 +5,30 @@ image:
   tag: "2.0.0-beta.4"
   pullPolicy: IfNotPresent
 
-# PostgreSQL target configuration. Rendered into the mounted
-# signals.yaml ConfigMap as a single `targets:` entry (the collector
-# reads auth_method and the cloud parameters only from that block, not
-# from env — internal/config/config.go). No target block is emitted
-# until `host` is set.
+# Database target configuration. Rendered into the mounted signals.yaml
+# ConfigMap as a single `targets:` entry named "default" (the collector reads
+# engine, auth_method and the cloud parameters only from that block, not from
+# env — internal/config/config.go). No target block is emitted until `host` is
+# set.
 target:
-  host: ""           # Required: PostgreSQL hostname
-  port: 5432
-  dbname: postgres
+  host: ""           # Required: database hostname
+
+  # engine (#976): the target's database engine. Empty = postgresql (back
+  # compatible). Supported: postgresql | singlestore | mysql | mariadb |
+  # clickhouse (internal/config/config.go SupportedEngines). An unsupported
+  # value FAILS `helm template` — the chart never silently downgrades to
+  # PostgreSQL. engine also drives the DEFAULT connection port (5432 PostgreSQL
+  # / 3306 MySQL-wire / 9000 ClickHouse) and the default dbname (only
+  # PostgreSQL defaults to `postgres`; non-PG targets monitor server-wide and
+  # carry no implicit database) when those are left unset.
+  engine: ""
+  # port / dbname are intentionally UNSET here so the engine-aware defaults
+  # apply: port -> 5432 (PostgreSQL) / 3306 (MySQL-wire) / 9000 (ClickHouse),
+  # dbname -> `postgres` for PostgreSQL only (a non-PostgreSQL engine monitors
+  # server-wide and carries no implicit database, ECONN-R002). Set either
+  # explicitly to override.
+  # port: 5432
+  # dbname: postgres
   user: signals
   sslmode: prefer    # token methods (below) require verify-full (FC006)
 
@@ -30,6 +45,8 @@ target:
   azureClientId: ""  # azure_entra: optional user-assigned MI disambiguation (also AZURE_CLIENT_ID)
   gcpImpersonateServiceAccount: ""  # gcp_cloudsql_iam: optional impersonation target
   secretRef: ""      # secret_store: cloud vault reference (NOT a secret — an ARN/URI/name)
+  secretJsonKey: ""  # secret_store: JSON key holding the password (e.g. "password" for an RDS-managed secret); empty = use the fetched value verbatim
+  maxCacheTtl: ""    # secret_store: upper bound on secret reuse between reconnects when the vault supplies no TTL (duration, e.g. "10m")
 
   # Client-certificate auth (authMethod: mtls, #98/#330). For on-prem /
   # self-managed PostgreSQL that mandates mutual TLS. These are
@@ -51,25 +68,52 @@ target:
   # Password method only (authMethod empty). The Secret is referenced
   # by name; the password never lands in a ConfigMap or rendered
   # manifest beyond the Secret reference (injected as PG_PASSWORD).
+  # passwordSecretName is mutually exclusive with the generic
+  # passwordFile/passwordEnv/pgpassFile references below — when it is set the
+  # chart injects PG_PASSWORD and renders password_env: PG_PASSWORD.
   passwordSecretName: ""    # Kubernetes secret containing the password
   passwordSecretKey: password
 
-# Additional PostgreSQL targets (#347). When non-empty, every entry here
-# is rendered into the mounted signals.yaml `targets:` list IN ADDITION to
-# the single `target:` above (if its host is set) — so one Signals install
-# can monitor several databases. Each item mirrors the `target:` fields
-# (name + host required; port/dbname/user/sslmode default to
-# 5432/postgres/signals/prefer). INV-HMT-02: only paths, cloud references,
-# and env-var names are rendered — never credential contents.
+  # Alternative (chart-unmanaged) password references for the single target,
+  # mirroring the targets[] surface. Supply the env var via extraEnv, or mount
+  # the file via extraVolumes/extraVolumeMounts. Only the NON-SECRET reference
+  # (env-var name or file path) is rendered — never the password itself. Ignored
+  # when passwordSecretName is set or a passwordless authMethod is selected.
+  passwordFile: ""   # PATH to a mounted password file (newline-trimmed)
+  passwordEnv: ""    # NAME of an env var holding the password
+  pgpassFile: ""     # PATH to a mounted pgpass-format file
+
+  # enabled (optional): set false to render the target but disable collection.
+  # Omit to keep it enabled (the daemon defaults enabled=true).
+  # enabled: true
+
+  # Per-target sensitivity profile (R098). Empty = inherit the daemon-wide
+  # setting. profile: default | restricted | custom; include/exclude are
+  # collector-id allow/deny lists.
+  # collectors:
+  #   profile: restricted
+  #   exclude: []
+
+# Additional database targets (#347). When non-empty, every entry here is
+# rendered into the mounted signals.yaml `targets:` list IN ADDITION to the
+# single `target:` above (if its host is set) — so one Signals install can
+# monitor several databases, including a HETEROGENEOUS mix of engines (#976).
+# Each item mirrors the `target:` fields (name + host required). `engine`
+# selects the database engine (empty = postgresql) and drives the default port
+# (5432 PostgreSQL / 3306 MySQL-wire / 9000 ClickHouse) and dbname (postgres
+# for PostgreSQL only) when those are unset; an unsupported engine FAILS
+# `helm template`. user/sslmode default to signals/prefer. INV-HMT-02: only
+# paths, cloud references, and env-var names are rendered — never credential
+# contents.
 #
-# Password auth for list entries is file/env based via `passwordFile` /
-# `passwordEnv` (supply the env var through `extraEnv` / mount the file
-# through `extraVolumes`). The chart-managed `target.passwordSecretName` ->
-# PG_PASSWORD injection stays scoped to the single `target:` block (HMT-R006).
+# Password auth for list entries is file/env/pgpass based via `passwordFile` /
+# `passwordEnv` / `pgpassFile` (supply the env var through `extraEnv` / mount
+# the file through `extraVolumes`). The chart-managed `target.passwordSecretName`
+# -> PG_PASSWORD injection stays scoped to the single `target:` block (HMT-R006).
 # Passwordless methods (aws_rds_iam, azure_entra, gcp_cloudsql_iam,
 # secret_store) and mtls need no password source.
 targets: []
-#  - name: replica
+#  - name: replica                 # a PostgreSQL target (engine omitted = postgresql)
 #    host: replica.example.com
 #    dbname: postgres
 #    user: signals
@@ -77,11 +121,18 @@ targets: []
 #    authMethod: aws_rds_iam
 #    region: us-east-1
 #    sslRootCertFile: /etc/signals/server-ca.crt
+#  - name: reporting               # a MySQL target in the SAME install (heterogeneous, #976)
+#    host: mysql.example.com
+#    engine: mysql                 # port defaults to 3306; no implicit dbname
+#    user: signals
+#    sslmode: require
+#    passwordEnv: MYSQL_PASSWORD   # supply via extraEnv
 #  - name: analytics
 #    host: analytics.example.com
 #    sslmode: verify-full
 #    authMethod: secret_store
 #    secretRef: arn:aws:secretsmanager:us-east-1:123456789012:secret:signals-analytics
+#    secretJsonKey: password       # extract the password from the secret's JSON
 
 # Collector settings
 collector:

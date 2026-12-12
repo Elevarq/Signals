@@ -5,11 +5,12 @@
   "properties": {
     "target": {
       "type": "object",
-      "description": "PostgreSQL target to collect from. Set host to enable collection. Token/secret/mtls auth methods require sslmode verify-full.",
+      "description": "Database target to collect from. Set host to enable collection. engine selects the database engine (default postgresql). Token/secret/mtls auth methods require sslmode verify-full.",
       "properties": {
-        "host": { "type": "string", "description": "PostgreSQL hostname, e.g. the RDS endpoint. Required to enable collection." },
-        "port": { "type": "integer", "minimum": 1, "maximum": 65535, "description": "PostgreSQL port. Defaults to 5432." },
-        "dbname": { "type": "string", "description": "Database name to connect to." },
+        "host": { "type": "string", "description": "Database hostname, e.g. the RDS endpoint. Required to enable collection." },
+        "engine": { "type": "string", "enum": ["", "postgresql", "singlestore", "mysql", "mariadb", "clickhouse"], "description": "Target database engine. Empty defaults to postgresql. Selects the default port (5432 PostgreSQL, 3306 MySQL/MariaDB/SingleStore, 9000 ClickHouse) and, for PostgreSQL only, the postgres database when those are unset." },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535, "description": "Database port. Defaults to the engine's standard port (5432 PostgreSQL, 3306 MySQL-wire, 9000 ClickHouse) when unset." },
+        "dbname": { "type": "string", "description": "Database name to connect to. PostgreSQL defaults to postgres; a non-PostgreSQL engine monitors server-wide and needs none." },
         "user": { "type": "string", "description": "PostgreSQL role the collector authenticates as (read-only monitoring role)." },
         "sslmode": { "type": "string", "enum": ["disable", "allow", "prefer", "require", "verify-ca", "verify-full"], "description": "TLS mode for the PostgreSQL connection. verify-full is required for token/secret/mtls auth." },
         "authMethod": { "type": "string", "enum": ["", "aws_rds_iam", "azure_entra", "gcp_cloudsql_iam", "secret_store", "mtls"], "description": "Connection auth method. Empty = password. aws_rds_iam / azure_entra / gcp_cloudsql_iam are passwordless (cloud identity)." },

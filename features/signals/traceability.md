@@ -1100,6 +1100,24 @@ watcher, so otherwise a changed ConfigMap would leave the old target set active
 | INV-CAU-01 | After a config-changing upgrade the running pod reflects the new ConfigMap | TestHelm_ConfigChangeRollsPod | COVERED | STRUCTURAL | New pod template → rollout. |
 | INV-CAU-02 | Config-triggered rollout preserves single-store ownership (Recreate) | TestHelm_ConfigChangeRollsPod | COVERED | DOC | Pairs with STO-R001 (#718). |
 
+## Helm Per-Target Engine & Config Mapping (`specifications/helm_multi_target.md`, #976)
+
+The Helm chart renders `engine` (and every other supported per-target field)
+for BOTH the single `.Values.target` and every `.Values.targets[]` item via one
+shared `signals.target.render` helper, with engine-aware port/dbname defaults,
+so non-PostgreSQL and heterogeneous installs are expressible through Helm.
+Previously `engine` (and `secret_json_key`/`max_cache_ttl`/`enabled`/
+`collectors`) were silently dropped, forcing every Helm-configured target to
+PostgreSQL. An unsupported engine fails rendering (schema enum + template
+`fail`), never a silent downgrade.
+
+| Rule ID | Rule Summary | Test ID(s) | Coverage Status | Evidence Type | Notes |
+|---------|-------------|------------|-----------------|---------------|-------|
+| HMT-R008 | Both target surfaces render per-target `engine` when set via a shared helper | TestHelm_SingleTarget_EngineRendered, TestHelm_MultiTarget_HeterogeneousEngines (`tests/signals_helm_multi_target_test.go`); helm-target-engine-render-test.sh | COVERED | BEHAVIORAL | Single MySQL target + heterogeneous 2 PostgreSQL + 1 MySQL list both carry the correct `engine`. |
+| HMT-R009 | Engine-aware default port (5432/3306/9000); `postgres` dbname only for PostgreSQL | TestHelm_SingleTarget_EngineRendered, TestHelm_MultiTarget_HeterogeneousEngines | COVERED | BEHAVIORAL | MySQL target renders port 3306 and NO `dbname: postgres` (ECONN-R002). |
+| INV-HMT-03 | Chart never silently downgrades an engine; verbatim render or explicit fail | TestHelm_Target_UnsupportedEngineFailsRender | COVERED | BEHAVIORAL | Unsupported engine fails render. |
+| FC-HMT-ENGINE | An engine outside SupportedEngines fails `helm template` (schema enum + template `fail`) | TestHelm_Target_UnsupportedEngineFailsRender; helm-target-engine-render-test.sh | COVERED | BEHAVIORAL | Fail-closed; actionable error names the engine. |
+
 ## GCP Startup Reconcile Idempotency (`specifications/gcp-startup-idempotency.md`, #732)
 
 The GCP startup reconcile reuses an existing operator token and reconciles the
