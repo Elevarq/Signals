@@ -121,6 +121,15 @@ assert_ge() {
   info "OK: $3 ('$1' >= '$2')"
 }
 
+# file_mode <path> — print a file's octal permission bits (e.g. 644),
+# portably across GNU coreutils stat (CI's ubuntu-24.04: `stat -c %a`) and
+# BSD stat (the local dev Mac: `stat -f %A`, which also prints the octal
+# mode). The host running this harness varies; the in-CONTAINER stat calls
+# (busybox / the pod shell) are GNU and are invoked separately, unaffected.
+file_mode() {
+  stat -c '%a' "$1" 2>/dev/null || stat -f '%A' "$1"
+}
+
 IMAGE_REF=""
 
 # ---------------------------------------------------------------------------
@@ -238,7 +247,7 @@ api:
   listen_addr: "0.0.0.0:8081"
 targets:
   - name: pg-primary
-    engine: postgres
+    engine: postgresql
     host: ${pg1}
     port: 5432
     dbname: postgres
@@ -247,7 +256,7 @@ targets:
     password_env: PG1_PASSWORD
     enabled: true
   - name: pg-analytics
-    engine: postgres
+    engine: postgresql
     host: ${pg2}
     port: 5432
     dbname: postgres
@@ -322,11 +331,12 @@ wait_ready() {
 # Scheduled handoff ZIPs are named <instanceID>-t<targetID>-<ts>.zip where
 # instanceID is the daemon's generated id (store.EnsureInstanceID()), NOT a
 # fixed "signals-" prefix (internal/export/scheduled.go exportFilenameAt). The
-# only other ZIP in the shared dir is the explicitly-named manual export
-# (manual-export.zip). So "scheduled ZIPs" = every *.zip except that one.
+# only other ZIPs in the shared dir are the explicitly-named manual exports
+# (manual-export-<target>.zip, step (b)). So "scheduled ZIPs" = every *.zip
+# except those.
 list_scheduled_zips() {
   # list_scheduled_zips <dir> — one path per line, scheduled handoff ZIPs only
-  find "$1" -maxdepth 1 -type f -name '*.zip' ! -name 'manual-export.zip' 2>/dev/null | sort
+  find "$1" -maxdepth 1 -type f -name '*.zip' ! -name 'manual-export-*.zip' 2>/dev/null | sort
 }
 
 count_scheduled_zips() {
@@ -421,11 +431,35 @@ sys.exit(0 if ok>=3 else 1)'; then
   assert_three_targets_collected "$status_json"
 
   log "(b) MANUAL collect + export via signalsctl"
+  # MANUAL collect is the real immediate-collection verb `collect now`
+  # (cmd/signalsctl/main.go:120 -> POST /collect/now). The bare `collect`
+  # parent is a cobra command GROUP with no Run (main.go:113-117); it only
+  # prints help and exits 0 (a no-op — see #975). We must trigger the verb.
   docker exec cr947-signals signalsctl collect now
-  docker exec cr947-signals signalsctl export -o /exports/manual-export.zip
-  [ -f "${EXPORT_DIR}/manual-export.zip" ] \
-    || die "manual export ZIP not written to shared dir"
-  info "OK: manual export present at exports/manual-export.zip"
+  # MANUAL export: this instance SIMULTANEOUSLY manages 2 PostgreSQL + 1 MySQL
+  # targets, so the resolved default scope spans >1 engine. The product
+  # correctly REFUSES an unscoped export with HTTP 400 heterogeneous_scope
+  # (internal/export/export.go:45,666 -> internal/api/server.go:906-920,
+  # MERC-R009: a report must truthfully represent ONE engine). The documented
+  # remedy is to scope the export to one target via `--target-id <id-or-name>`
+  # (docs/adoption-guide.md:96-103; cmd/signalsctl/main.go:304-312,355 resolves
+  # a target NAME to its id through /status). Exercise a real, readable,
+  # single-engine manual export for EACH target by name.
+  local tgt out_rel
+  for tgt in pg-primary pg-analytics mysql-reporting; do
+    out_rel="${EXPORT_DIR}/manual-export-${tgt}.zip"
+    docker exec cr947-signals signalsctl export \
+      --target-id "$tgt" -o "/exports/manual-export-${tgt}.zip"
+    [ -f "$out_rel" ] \
+      || die "manual export ZIP for target '${tgt}' not written to shared dir"
+    # A readable ZIP has the PK\x03\x04 local-file-header magic and non-zero size.
+    local magic bytes
+    magic="$(head -c 4 "$out_rel" | od -An -tx1 | tr -d ' ')"
+    assert_eq "$magic" "504b0304" "manual export '${tgt}' is a valid ZIP (PK magic)"
+    bytes="$(wc -c < "$out_rel" | tr -d '[:space:]')"
+    assert_ge "$bytes" "1" "manual export '${tgt}' is non-empty (${bytes} bytes)"
+    info "OK: scoped manual export present at exports/manual-export-${tgt}.zip (${bytes} bytes)"
+  done
 
   log "(c) GENUINELY SCHEDULED unattended collect + export (no manual trigger)"
   # Scheduled handoff ZIPs are named <instance>-t<id>-*.zip (distinct from the
@@ -459,13 +493,13 @@ sys.exit(0 if ok>=3 else 1)'; then
   local zip_rel zip_mode
   zip_rel="$(list_scheduled_zips "$EXPORT_DIR" | head -n1)"
   [ -n "$zip_rel" ] || die "no scheduled handoff ZIP to verify for cross-UID read"
-  zip_mode="$(stat -c '%a' "$zip_rel")"
+  zip_mode="$(file_mode "$zip_rel")"
   assert_eq "$zip_mode" "644" "scheduled handoff ZIP is world-readable 0644"
   docker run --rm --user 12345:12345 -v "${EXPORT_DIR}:/in:ro" \
     busybox:1.37 sh -c '
       set -e
       id
-      f="$(find /in -maxdepth 1 -type f -name "*.zip" ! -name "manual-export.zip" | sort | head -n1)"
+      f="$(find /in -maxdepth 1 -type f -name "*.zip" ! -name "manual-export-*.zip" | sort | head -n1)"
       [ -n "$f" ] || { echo "consumer found no handoff ZIP"; exit 1; }
       head -c 4 "$f" | od -An -tx1
       echo "consumer (uid $(id -u)) read $(wc -c < "$f") bytes from $f"
@@ -563,7 +597,7 @@ extraEnv:
     value: "${MYSQL_MON_PW}"
 targets:
   - name: pg-primary
-    engine: postgres
+    engine: postgresql
     host: ${host_ip}
     port: ${PG1_HOST_PORT}
     dbname: postgres
@@ -571,7 +605,7 @@ targets:
     sslmode: disable
     passwordEnv: PG1_PASSWORD
   - name: pg-analytics
-    engine: postgres
+    engine: postgresql
     host: ${host_ip}
     port: ${PG2_HOST_PORT}
     dbname: postgres
@@ -663,6 +697,18 @@ EOF
 cleanup() {
   local rc=$?
   log "Cleanup"
+  if [ "$rc" -ne 0 ]; then
+    # Capture the daemon + fixture logs BEFORE teardown — a "never reached Ready"
+    # failure is undiagnosable without the daemon's boot log (config validation,
+    # target connect, etc.). Also dump the pods for the Helm path.
+    echo "=== diagnostics (rc=${rc}): signals daemon log before teardown ===" >&2
+    docker logs --tail 150 cr947-signals >&2 2>&1 || true
+    if command -v kubectl >/dev/null 2>&1; then
+      kubectl get pods,events -A >&2 2>&1 || true
+      kubectl logs -l app.kubernetes.io/name=signals --all-containers --tail=150 >&2 2>&1 || true
+      kubectl logs -l app.kubernetes.io/name=signals --all-containers --previous --tail=150 >&2 2>&1 || true
+    fi
+  fi
   docker rm -f cr947-signals cr947-pg1 cr947-pg2 cr947-mysql >/dev/null 2>&1 || true
   docker volume rm cr947-data >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
