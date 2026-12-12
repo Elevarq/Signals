@@ -72,5 +72,41 @@ DESC="empty-volume pre-state (no instance_id) REJECTED";          expect_fail as
 seed_db "${tmp}/post2_drift.db" "inst-ABC" "01SNAPA 01SNAPB 01SNAPC" "${POST_LEDGER} 012_unexpected.sql"
 DESC="ledger drift on restart REJECTED (not idempotent)";         expect_fail assert_idempotent drift "${tmp}/post.db" "${tmp}/post2_drift.db"
 
+# --- #966: SQLite WAL — db_copy_out must bring the -wal/-shm sidecars ----------
+# Static: db_copy_out copies the WAL sidecars, not signals.db alone. (db_copy_out is
+# defined after the source-guard, so grep the file rather than `declare -f`.)
+if awk '/^db_copy_out\(\)/{f=1} f{print} /^}/{if(f)exit}' "${here}/provision-g6-upgrade.sh" | grep -q 'signals.db-wal'; then
+  ok "db_copy_out copies the SQLite -wal sidecar (WAL-consistent hot copy, #966)"
+else
+  bad "db_copy_out copies only signals.db — would miss WAL-mode committed data (#966)"
+fi
+# Behavioural: a WAL-mode DB with an OPEN connection (like the live daemon) keeps
+# committed rows in the -wal, leaving the main file a bare header. Copying the main
+# file ALONE reads empty; copying it WITH the -wal (the fix) sees the data. python3
+# holds the connection open so the WAL is never checkpointed (reproduces the live case).
+waltmp="$(mktemp -d)"
+python3 - "${waltmp}" <<'PY'
+import sqlite3, shutil, os, sys
+d = sys.argv[1]; live = os.path.join(d, "live.db")
+c = sqlite3.connect(live)
+c.execute("PRAGMA journal_mode=WAL"); c.execute("PRAGMA wal_autocheckpoint=0")
+c.execute("CREATE TABLE snapshots(id TEXT)"); c.execute("INSERT INTO snapshots VALUES('01SNAPX')"); c.commit()
+# connection still OPEN -> WAL not checkpointed -> the main file has no committed table yet
+shutil.copy(live, os.path.join(d, "mainonly.db"))                 # OLD db_copy_out (signals.db only)
+shutil.copy(live, os.path.join(d, "full.db"))                     # FIX: main + sidecars
+for ext in ("-wal", "-shm"):
+    if os.path.exists(live + ext):
+        shutil.copy(live + ext, os.path.join(d, "full.db" + ext))
+c.close()
+PY
+mo="$(sqlite3 "${waltmp}/mainonly.db" 'SELECT COUNT(*) FROM snapshots' 2>/dev/null || echo MISSING)"
+fu="$(sqlite3 "${waltmp}/full.db" 'SELECT COUNT(*) FROM snapshots' 2>/dev/null || echo MISSING)"
+if [ "${mo}" != "1" ] && [ "${fu}" = "1" ]; then
+  ok "behavioural: main-only copy misses WAL data (got '${mo}'); main+wal copy sees it (snapshots=${fu}) (#966)"
+else
+  bad "behavioural WAL: main-only='${mo}' full='${fu}' (expected main-only!=1 + full=1)"
+fi
+rm -rf "${waltmp}"
+
 echo "G6-UPGRADE-HELPERS TEST: ${pass} passed, ${fail} failed"
 [ "${fail}" = 0 ] || exit 1

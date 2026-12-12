@@ -193,7 +193,18 @@ run_signals() { # name image hostport volume
     echo "G6: FAIL — ${name} (${image}) did not start:" >&2; sed 's/^/  docker-run: /' /tmp/g6-run.log >&2 || true; return 1
   fi
 }
-db_copy_out() { docker cp "$1:/data/signals.db" "$2" >/dev/null 2>&1; }  # container destfile
+# db_copy_out CONTAINER DESTFILE — copy the live SQLite store out WAL-consistently.
+# The daemon runs SQLite in WAL mode, so committed data (migrations, instance_id,
+# targets, snapshots) lives in the -wal sidecar until a checkpoint; the main
+# signals.db alone is a near-empty header (#966). Copy the main db PLUS -wal + -shm
+# so host sqlite3 replays the WAL on open and sees the full committed state.
+# Without this, every g6_* reader + wait_populated sees an empty DB and fails.
+db_copy_out() {
+  docker cp "$1:/data/signals.db" "$2" >/dev/null 2>&1 || return 1
+  docker cp "$1:/data/signals.db-wal" "$2-wal" >/dev/null 2>&1 || true  # absent if checkpointed
+  docker cp "$1:/data/signals.db-shm" "$2-shm" >/dev/null 2>&1 || true
+  return 0
+}
 wait_populated() { # container destfile -> wait until >=1 snapshot row persisted
   local c="$1" out="$2"
   for _ in $(seq 1 45); do
