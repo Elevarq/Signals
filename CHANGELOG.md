@@ -33,8 +33,13 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   manual trigger), a different-UID non-root consumer reading the `0644` handoff
   ZIP, config/targets/history surviving a restart on the same volume, and
   recorded elapsed install time. Primary path is Docker; a second job exercises
-  the Helm path on kind. Runs on `workflow_dispatch` and on pull requests that
-  touch the harness, workflow, or `deploy/helm/signals/**`. (#947)
+  the Helm path on kind, installing the corrected #976 chart (per-target engine
+  rendering) from the in-repo OSS source with the candidate image loaded by
+  digest (`CLEANROOM_CHART_VERSION` installs a published OCI chart tag instead,
+  once candidate #9 publishes one); a third job runs the native linux/amd64
+  binaries SHA-256-verified against the distributed `SHA256SUMS`. Runs on
+  `workflow_dispatch` and on pull requests that touch the harness, workflow, or
+  `deploy/helm/signals/**`. (#947)
 
 ### Fixed
 

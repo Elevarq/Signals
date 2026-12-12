@@ -34,7 +34,11 @@
 #   standalone-cleanroom.sh native  [BUILD_RUN_ID] [VERSION]
 #
 # IMAGE_DIGEST defaults to the immutable candidate #8 digest below. The Helm
-# chart is the public OCI chart (version pinned below). The `native` mode runs
+# path installs the CORRECTED #976 chart (per-target engine rendering) from the
+# in-repo OSS source by default — the pre-#976 published tag cannot render a
+# heterogeneous config; CLEANROOM_CHART_VERSION installs a published OCI chart
+# tag instead (candidate #9's, once published). The runtime image is still the
+# distributed candidate, loaded into kind by digest. The `native` mode runs
 # the actual independently-distributed signals/signalsctl BINARY artifacts from
 # the release inventory (the release-artifacts-<version> CI bundle of the build
 # run) — VERIFIED against their distributed SHA-256 checksums, NOT binaries
@@ -66,21 +70,29 @@
 set -euo pipefail
 
 # ---------------------------------------------------------------------------
-# Immutable candidate + public chart (no credentials; anonymous pull).
+# Immutable candidate image + the chart under test (no credentials; anonymous).
 # ---------------------------------------------------------------------------
 readonly DEFAULT_IMAGE_DIGEST="ghcr.io/elevarq/signals@sha256:ab53d6d44b8d1f748d0b75ce72e5a7c71b965c3775bb12fed4fba16e89ea7479"
+# Chart source for the Helm path. The corrected #976 chart (per-target `engine`
+# rendering, fail-closed on an unsupported engine) is NOT yet published as an OCI
+# tag — candidate #9's co-build publishes it. Until then the Helm clean-room
+# installs the corrected chart from the in-repo OSS source (`deploy/helm/signals`),
+# which is EXACTLY what candidate #9's published chart is built from; a pre-#976
+# published tag (e.g. 2.0.0-beta.3) cannot render a heterogeneous config and is
+# not a valid target. The RUNTIME IMAGE is still the distributed immutable
+# candidate, pulled ANONYMOUSLY from public ghcr and loaded into kind by digest
+# (pullPolicy Never), so what RUNS is the released artifact. A local OSS chart is
+# NOT a commercial dependency. Set CLEANROOM_CHART_VERSION to a published chart
+# tag (candidate #9's, once published) to install the published OCI chart instead.
 readonly PUBLIC_CHART="oci://ghcr.io/elevarq/charts/signals"
-# NOTE (verified 2026-12-11, anonymous ghcr tag list): the chart is published
-# under its OWN version scheme, NOT the image's. There is NO `2.0.0-beta.4`
-# chart TAG on ghcr (highest published chart tag = 2.0.0-beta.3); beta.4 charts
-# are referenced by DIGEST in the release machinery (beta4-acceptance.yml's
-# chart_digest), never by a `2.0.0-beta.4` version tag. The Helm path therefore
-# defaults to the newest PUBLISHED, anonymously-pullable chart tag that carries
-# the #347 targets[] list + the 0644 scheduled-export handoff. The candidate #8
-# IMAGE is always loaded into kind BY DIGEST and pinned onto the Deployment, so
-# the chart's own image default never governs what runs. Override with
-# CLEANROOM_CHART_VERSION (e.g. a 2.0.0-beta.4 tag once it is published).
-readonly PUBLIC_CHART_VERSION="${CLEANROOM_CHART_VERSION:-2.0.0-beta.3}"
+readonly CLEANROOM_CHART_VERSION="${CLEANROOM_CHART_VERSION:-}"   # empty => in-repo corrected chart
+REPO_CHART="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/deploy/helm/signals"
+readonly REPO_CHART
+# Local tag the candidate digest is loaded under in kind (never pulled at runtime).
+readonly CLEANROOM_LOCAL_IMAGE="signals-cleanroom:candidate"
+# The chart actually used by the current run (set by run_helm; checked by the
+# no-commercial-dependency assertion). Empty in the docker/native paths.
+ACTIVE_CHART=""
 
 # High host ports only — NEVER 8080/8443 (conflict Frank's SSH forwards / CI
 # ergonomics). The in-container API always binds 8081; we publish it high.
@@ -364,10 +376,15 @@ assert_no_commercial_dependency() {
     ghcr.io/*) info "OK: image is public ghcr ($IMAGE_REF)" ;;
     *) die "image ref is neither public ghcr nor expected ($IMAGE_REF)" ;;
   esac
-  case "$PUBLIC_CHART" in
-    oci://ghcr.io/*) info "OK: chart is public ghcr OCI ($PUBLIC_CHART)" ;;
-    *) die "chart ref is not public ghcr OCI ($PUBLIC_CHART)" ;;
-  esac
+  # Validate the chart ACTUALLY used by this run (empty in docker/native paths).
+  if [ -n "${ACTIVE_CHART:-}" ]; then
+    case "$ACTIVE_CHART" in
+      registry.elevarq.com*) die "chart from registry.elevarq.com (commercial)" ;;
+      oci://ghcr.io/*) info "OK: chart is public ghcr OCI ($ACTIVE_CHART)" ;;
+      */deploy/helm/signals) info "OK: chart is the in-repo OSS chart ($ACTIVE_CHART)" ;;
+      *) die "chart ref is neither the in-repo OSS chart nor public ghcr OCI ($ACTIVE_CHART)" ;;
+    esac
+  fi
 }
 
 # (g) native variant — the install surface is the config + the independently
@@ -653,26 +670,57 @@ run_helm() {
   host_ip="$(docker network inspect bridge -f '{{ (index .IPAM.Config 0).Gateway }}' 2>/dev/null || echo 172.17.0.1)"
   info "kind pods reach host fixtures via ${host_ip} (published high ports)"
 
-  log "Create kind cluster + load the candidate image anonymously"
+  log "Create kind cluster + load the candidate image anonymously (by digest)"
   kind create cluster --name "$release" --wait 120s
   docker pull "$IMAGE_REF"
-  kind load docker-image "$IMAGE_REF" --name "$release"
+  # Clean-room binding: what we load MUST be the immutable candidate. Verify the
+  # pulled image's repo digest equals the candidate digest; fail closed on drift.
+  local want_digest got_digest
+  want_digest="${IMAGE_REF#*@}"
+  got_digest="$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE_REF" 2>/dev/null | sed 's/.*@//')"
+  [ "$got_digest" = "$want_digest" ] || die "pulled image digest ${got_digest} != candidate ${want_digest}"
+  info "verified: pulled image == immutable candidate ${want_digest}"
+  # Tag locally + load into kind; the daemon runs THIS exact image with
+  # pullPolicy=Never, so the candidate artifact is what runs — no runtime
+  # registry pull, no tag/digest ambiguity, no post-install re-pin.
+  docker tag "$IMAGE_REF" "$CLEANROOM_LOCAL_IMAGE"
+  kind load docker-image "$CLEANROOM_LOCAL_IMAGE" --name "$release"
 
-  # Helm values: pin the candidate image by digest, register all 3 targets via
-  # the chart's targets[] list, enable scheduled export to a local dir on /data,
-  # supply monitoring passwords via extraEnv (non-secret CI values).
-  local repo digest
-  repo="${IMAGE_REF%@*}"
-  digest="${IMAGE_REF#*@}"
+  # Chart under test: the corrected #976 chart. In-repo OSS source by default
+  # (candidate #9's published chart is built from it); a published OCI tag when
+  # CLEANROOM_CHART_VERSION is set. ACTIVE_CHART feeds the no-commercial-dep check.
+  local chart verarg=()
+  if [ -n "$CLEANROOM_CHART_VERSION" ]; then
+    chart="$PUBLIC_CHART"; verarg=(--version "$CLEANROOM_CHART_VERSION")
+    info "chart: published OCI ${chart} ${CLEANROOM_CHART_VERSION}"
+  else
+    chart="$REPO_CHART"
+    [ -f "${chart}/Chart.yaml" ] || die "in-repo chart not found at ${chart}"
+    info "chart: in-repo corrected #976 chart (${chart})"
+  fi
+  ACTIVE_CHART="$chart"
+
+  # Helm values: run the loaded candidate image (pullPolicy Never proves no
+  # runtime registry pull), register all 3 targets via the chart's targets[]
+  # list, enable scheduled export to a local dir on /data, supply monitoring
+  # passwords via extraEnv (non-secret CI values). The API token is injected
+  # through the chart's MANAGED path (api.tokenSecretName -> SIGNALS_API_TOKEN);
+  # the corrected #976 chart denylists SIGNALS_API_TOKEN from extraEnv, so it
+  # MUST come from a Secret, exactly like a real install.
+  local lrepo ltag
+  lrepo="${CLEANROOM_LOCAL_IMAGE%:*}"
+  ltag="${CLEANROOM_LOCAL_IMAGE##*:}"
   mkdir -p "$WORK"
   cat >"${WORK}/values-helm.yaml" <<EOF
 image:
-  repository: ${repo}
-  tag: "${PUBLIC_CHART_VERSION}"
-  pullPolicy: IfNotPresent
+  repository: ${lrepo}
+  tag: "${ltag}"
+  pullPolicy: Never
 env: dev
 api:
   port: 8081
+  tokenSecretName: cr947-api
+  tokenSecretKey: token
 collector:
   pollInterval: 15s
 export:
@@ -682,8 +730,6 @@ persistence:
   enabled: true
   size: 1Gi
 extraEnv:
-  - name: SIGNALS_API_TOKEN
-    value: "${API_TOKEN}"
   - name: SIGNALS_ALLOW_INSECURE_PG_TLS
     value: "true"
   - name: SIGNALS_MIN_SNAPSHOT_INTERVAL
@@ -721,32 +767,28 @@ targets:
     passwordEnv: MYSQL_PASSWORD
 EOF
 
-  # Reuse the config assertion surface: render the chart and assert no
-  # commercial dependency + the candidate digest is what deploys.
+  # Render the chart, assert no commercial dependency, and prove the corrected
+  # #976 chart actually renders the per-target engine (a pre-#976 chart would
+  # drop it and silently treat the MySQL target as PostgreSQL).
   mkdir -p "$CFG_DIR"
-  helm template "$release" "$PUBLIC_CHART" --version "$PUBLIC_CHART_VERSION" \
+  helm template "$release" "$chart" "${verarg[@]}" \
     -f "${WORK}/values-helm.yaml" >"${CFG_DIR}/rendered.yaml"
   cp "${CFG_DIR}/rendered.yaml" "${CFG_DIR}/signals.yaml"
   assert_no_commercial_dependency
   grep -q 'engine: mysql' "${CFG_DIR}/rendered.yaml" \
-    || die "rendered chart config missing the mysql target"
-  grep -cE 'engine: (postgres|mysql)' "${CFG_DIR}/rendered.yaml"
+    || die "rendered chart config missing 'engine: mysql' — the chart under test must be the corrected #976 chart"
+  grep -q 'engine: postgresql' "${CFG_DIR}/rendered.yaml" \
+    || die "rendered chart config missing 'engine: postgresql'"
+  grep -cE 'engine: (postgresql|mysql)' "${CFG_DIR}/rendered.yaml"
 
-  log "Install via the PUBLIC OCI chart, candidate image by digest"
+  log "Install the corrected chart; candidate image loaded into kind (pullPolicy Never)"
   kubectl create namespace "$ns"
-  helm install "$release" "$PUBLIC_CHART" --version "$PUBLIC_CHART_VERSION" \
+  # Supply the API bearer token through the chart's managed Secret path — the
+  # same mechanism a real install uses; the chart injects it as SIGNALS_API_TOKEN.
+  kubectl -n "$ns" create secret generic cr947-api --from-literal=token="${API_TOKEN}"
+  helm install "$release" "$chart" "${verarg[@]}" \
     -n "$ns" -f "${WORK}/values-helm.yaml" \
-    --set-string "image.repository=${repo}" \
-    --set-string "image.tag=${PUBLIC_CHART_VERSION}" \
     --wait --timeout 180s || { kubectl -n "$ns" describe pods; die "helm install failed"; }
-
-  # Pin the exact candidate digest onto the deployment (chart uses tag; we load
-  # the digest-pinned image into kind and reference it so no registry pull is
-  # needed and the candidate #8 artifact is what runs).
-  kubectl -n "$ns" set image "deploy/${release}-signals" \
-    "signals=${repo}@${digest}" 2>/dev/null \
-    || kubectl -n "$ns" set image "deploy/${release}" "signals=${repo}@${digest}" 2>/dev/null \
-    || info "NOTE: could not re-pin by digest via set image; chart tag image in use"
   kubectl -n "$ns" rollout status deploy -l app.kubernetes.io/name=signals --timeout 180s \
     || kubectl -n "$ns" rollout status deploy --timeout 180s
 
