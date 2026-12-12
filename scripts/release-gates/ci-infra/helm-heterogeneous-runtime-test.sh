@@ -123,7 +123,26 @@ if [ -n "${SIGNALS_IMAGE:-}" ]; then
   image_args=(--set "image.repository=${SIGNALS_IMAGE%%:*}" --set "image.tag=${SIGNALS_IMAGE##*:}")
 fi
 
-helm install "$rel" "$chart" -n "$ns" --wait --timeout 240s "${image_args[@]}" \
+# diag_signals — dump everything needed to diagnose a not-ready signals pod
+# (describe + current and previous container logs + namespace events). Called on
+# any install/rollout failure so a CI red carries the ROOT CAUSE, never a bare
+# "context deadline exceeded".
+diag_signals() {
+  echo "=== DIAGNOSTICS: signals deployment did not become Ready ==="
+  kubectl -n "$ns" get pods -o wide || true
+  kubectl -n "$ns" describe deploy "${rel}-signals" || true
+  local p
+  p="$(kubectl -n "$ns" get pod -l app.kubernetes.io/name=signals -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
+  if [ -n "$p" ]; then
+    kubectl -n "$ns" describe pod "$p" || true
+    echo "--- current logs ---"; kubectl -n "$ns" logs "$p" -c signals --tail=200 || true
+    echo "--- previous logs (if crash-looped) ---"; kubectl -n "$ns" logs "$p" -c signals --previous --tail=200 2>/dev/null || true
+  fi
+  echo "--- events ---"; kubectl -n "$ns" get events --sort-by=.lastTimestamp | tail -40 || true
+}
+
+# Do NOT let --wait's non-zero abort the script before diagnostics run.
+if ! helm install "$rel" "$chart" -n "$ns" --wait --timeout 240s "${image_args[@]}" \
   --set env=dev \
   --set persistence.enabled=false \
   --set target.host=pg \
@@ -151,9 +170,16 @@ helm install "$rel" "$chart" -n "$ns" --wait --timeout 240s "${image_args[@]}" \
   --set "targets[1].passwordEnv=MYSQL_PASSWORD" \
   --set "extraEnv[0].name=MYSQL_PASSWORD" \
   --set "extraEnv[0].valueFrom.secretKeyRef.name=my-secret" \
-  --set "extraEnv[0].valueFrom.secretKeyRef.key=password"
+  --set "extraEnv[0].valueFrom.secretKeyRef.key=password"; then
+  diag_signals
+  echo "FAIL: signals install/rollout did not reach Ready — see diagnostics above"
+  exit 1
+fi
 
-kubectl -n "$ns" rollout status "deploy/${rel}-signals" --timeout=180s
+if ! kubectl -n "$ns" rollout status "deploy/${rel}-signals" --timeout=180s; then
+  diag_signals
+  exit 1
+fi
 
 # --- assert all three targets collected via the API -------------------------
 # Confirm the mounted config carries all three engines (defence in depth: the
