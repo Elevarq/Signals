@@ -111,5 +111,16 @@ else
   bad "does not cover the full source matrix + clean install"
 fi
 
+# 11) The in-cluster PG target is TLS-less (sslmode=disable); the daemon hard-fails
+#     config validation on a weak sslmode in non-prod unless SIGNALS_ALLOW_INSECURE_
+#     PG_TLS=true. The runner MUST inject it (else the pod crash-loops at boot and the
+#     helm install times out — the first live-run failure).
+if printf '%s' "${code}" | grep -q 'sslmode=disable' \
+   && printf '%s' "${code}" | grep -q 'SIGNALS_ALLOW_INSECURE_PG_TLS'; then
+  ok "runner injects SIGNALS_ALLOW_INSECURE_PG_TLS for the sslmode=disable target (no boot-time config-validation crash)"
+else
+  bad "runner uses sslmode=disable without SIGNALS_ALLOW_INSECURE_PG_TLS — daemon will hard-fail config validation at boot"
+fi
+
 echo "G6-K8S-PVC-UPGRADE TEST: ${pass} passed, ${fail} failed"
 [ "${fail}" = 0 ] || exit 1

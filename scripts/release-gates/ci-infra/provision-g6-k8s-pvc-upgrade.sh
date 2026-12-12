@@ -84,6 +84,19 @@ on_exit() {
   if [ "${rc}" != 0 ]; then
     echo "=== G6-PVC: capturing cluster diagnostics before teardown (#923) ===" >&2
     kubectl get pods,pvc,events -A >&2 2>&1 || true
+    # #961: a cluster-wide snapshot alone is not enough to diagnose a crash-looping
+    # daemon — capture, per signals namespace, the pod description + the current AND
+    # previous container logs (a crash-looped container's fatal reason is only in the
+    # PREVIOUS logs). Without this a boot-time config failure reads as an opaque
+    # "install did not become ready".
+    local dns
+    for dns in $(kubectl get ns -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null | grep -E '^g6-'); do
+      echo "--- diagnostics for namespace ${dns} ---" >&2
+      kubectl -n "${dns}" describe pods -l app.kubernetes.io/name=signals >&2 2>&1 || true
+      kubectl -n "${dns}" logs -l app.kubernetes.io/name=signals --all-containers --tail=120 >&2 2>&1 || true
+      echo "--- previous (pre-restart) container logs for ${dns} ---" >&2
+      kubectl -n "${dns}" logs -l app.kubernetes.io/name=signals --all-containers --previous --tail=120 >&2 2>&1 || true
+    done
   fi
   capture_gate_diagnostics g6-k8s-pvc || true
   cleanup
@@ -147,6 +160,11 @@ YAML
 # helm_install_or_upgrade MODE NS CHART IMAGE_REPO IMAGE_TAG [CHART_VERSION]
 #   MODE=install|upgrade. Drives the one value interface verified identical across
 #   1.9.0 / beta.* / candidate charts. Recreate strategy is hardcoded in the chart.
+#   The in-cluster PostgreSQL target has no TLS, so the target uses sslmode=disable;
+#   in the chart's default non-prod env the daemon hard-fails config validation on a
+#   weak sslmode unless SIGNALS_ALLOW_INSECURE_PG_TLS=true (internal/config/config.go)
+#   — injected via extraEnv (NOT in the chart's managed-env denylist; `--set-string`
+#   so the boolean is not dropped). This mirrors the proven Docker G6 runner.
 helm_release() {
   local mode="$1" ns="$2" chart="$3" repo="$4" tag="$5" cver="${6:-}"
   local verarg=(); [ -n "${cver}" ] && verarg=(--version "${cver}")
@@ -155,6 +173,7 @@ helm_release() {
     --set target.host=pg --set target.port=5432 --set target.dbname=postgres \
     --set target.user=signals_ro --set target.sslmode=disable \
     --set target.passwordSecretName=pg-pw --set target.passwordSecretKey=password \
+    --set 'extraEnv[0].name=SIGNALS_ALLOW_INSECURE_PG_TLS' --set-string 'extraEnv[0].value=true' \
     --set api.tokenSecretName=api-token --set api.tokenSecretKey=token \
     --set collector.pollInterval=5s \
     --set export.onCollect=true --set export.dest=/data/exports \
