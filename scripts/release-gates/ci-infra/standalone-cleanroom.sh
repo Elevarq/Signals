@@ -664,11 +664,6 @@ run_helm() {
   command -v helm >/dev/null || die "helm not installed"
 
   start_databases
-  # In the Helm path the 3 DB fixtures run as docker containers on the same host;
-  # kind reaches them via the host gateway. Resolve the host-reachable address.
-  local host_ip
-  host_ip="$(docker network inspect bridge -f '{{ (index .IPAM.Config 0).Gateway }}' 2>/dev/null || echo 172.17.0.1)"
-  info "kind pods reach host fixtures via ${host_ip} (published high ports)"
 
   log "Create kind cluster + load the candidate image anonymously (by digest)"
   kind create cluster --name "$release" --wait 120s
@@ -685,6 +680,22 @@ run_helm() {
   # registry pull, no tag/digest ambiguity, no post-install re-pin.
   docker tag "$IMAGE_REF" "$CLEANROOM_LOCAL_IMAGE"
   kind load docker-image "$CLEANROOM_LOCAL_IMAGE" --name "$release"
+
+  # Make the host DB fixtures reachable from inside the cluster. The fixtures
+  # live on docker network ${NET} and publish only to host loopback, so the kind
+  # node (a container on the separate 'kind' network) cannot reach them via any
+  # host gateway (172.17.0.1 gave connection refused). Join the kind node to
+  # ${NET} and address each DB by its ${NET} container IP on its INTERNAL port;
+  # pods route node -> ${NET} -> DB directly.
+  docker network connect "$NET" "${release}-control-plane" \
+    || die "could not join the kind node to ${NET}"
+  local pg1_ip pg2_ip mysql_ip
+  pg1_ip="$(docker inspect -f "{{ (index .NetworkSettings.Networks \"${NET}\").IPAddress }}" cr947-pg1)"
+  pg2_ip="$(docker inspect -f "{{ (index .NetworkSettings.Networks \"${NET}\").IPAddress }}" cr947-pg2)"
+  mysql_ip="$(docker inspect -f "{{ (index .NetworkSettings.Networks \"${NET}\").IPAddress }}" cr947-mysql)"
+  [ -n "$pg1_ip" ] && [ -n "$pg2_ip" ] && [ -n "$mysql_ip" ] \
+    || die "could not resolve DB fixture IPs on ${NET} (pg1='${pg1_ip}' pg2='${pg2_ip}' mysql='${mysql_ip}')"
+  info "DB fixtures on ${NET}: pg1=${pg1_ip}:5432 pg2=${pg2_ip}:5432 mysql=${mysql_ip}:3306"
 
   # Chart under test: the corrected #976 chart. In-repo OSS source by default
   # (candidate #9's published chart is built from it); a published OCI tag when
@@ -743,24 +754,24 @@ extraEnv:
 targets:
   - name: pg-primary
     engine: postgresql
-    host: ${host_ip}
-    port: ${PG1_HOST_PORT}
+    host: ${pg1_ip}
+    port: 5432
     dbname: postgres
     user: signals
     sslmode: disable
     passwordEnv: PG1_PASSWORD
   - name: pg-analytics
     engine: postgresql
-    host: ${host_ip}
-    port: ${PG2_HOST_PORT}
+    host: ${pg2_ip}
+    port: 5432
     dbname: postgres
     user: signals
     sslmode: disable
     passwordEnv: PG2_PASSWORD
   - name: mysql-reporting
     engine: mysql
-    host: ${host_ip}
-    port: ${MYSQL_HOST_PORT}
+    host: ${mysql_ip}
+    port: 3306
     dbname: signals_fixture
     user: signals_ro
     sslmode: disable
@@ -802,14 +813,33 @@ EOF
   base="http://127.0.0.1:${HOST_API_PORT}"
   sleep 5
   wait_ready "$base"
-  local status_json
+  # Trigger one immediate cycle for determinism (the scheduler also runs; (c)
+  # proves the scheduled path), then poll until all three targets report a
+  # completed collection — same bounded poll as the Docker leg, so a first cycle
+  # that has not finished yet does not race the assertion.
+  local pod status_json i
+  pod="$(kubectl -n "$ns" get pod -l app.kubernetes.io/name=signals -o jsonpath='{.items[0].metadata.name}')"
+  kubectl -n "$ns" exec "$pod" -c signals -- signalsctl collect now >/dev/null 2>&1 || true
+  for i in $(seq 1 30); do
+    status_json="$(api_status "$base" || true)"
+    if printf '%s' "$status_json" | python3 -c '
+import json,sys
+try:
+    d=json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+ok=sum(1 for t in d.get("targets",[]) if t.get("last_collected"))
+sys.exit(0 if ok>=3 else 1)'; then
+      break
+    fi
+    sleep 3
+  done
   status_json="$(api_status "$base")"
   printf '%s\n' "$status_json"
   assert_three_targets_collected "$status_json"
 
   log "(c) Scheduled unattended export inside the pod (no manual trigger)"
-  local pod sched_before sched_after _
-  pod="$(kubectl -n "$ns" get pod -l app.kubernetes.io/name=signals -o jsonpath='{.items[0].metadata.name}')"
+  local sched_before sched_after _
   # Scheduled handoff ZIPs land in /data/exports as <instanceID>-t<id>-<ts>.zip.
   # The Helm path issues NO manual export, so every *.zip there is scheduled.
   # shellcheck disable=SC2016
