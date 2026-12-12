@@ -48,6 +48,33 @@ require() { command -v "$1" >/dev/null 2>&1 || { echo "missing required tool: $1
 require kubectl
 require helm
 
+# --- bind this acceptance to the IMMUTABLE candidate by digest --------------
+# A floating tag is not reproducible for a qualification gate, and the running
+# daemon MUST be the immutable candidate — not whatever the tag happens to point
+# at when CI runs. Resolve the image's registry digest (metadata only, no layer
+# pull) and assert it equals the expected candidate digest; fail CLOSED on any
+# drift, or if the digest cannot be resolved at all. The pinned default is
+# candidate #8's manifest-list digest (verified 2026-12-12 that
+# ghcr.io/elevarq/signals:2.0.0-beta.4-staging resolves to exactly this). Set
+# SIGNALS_EXPECTED_DIGEST to re-pin to a future candidate's digest.
+exp_digest="${SIGNALS_EXPECTED_DIGEST:-sha256:ab53d6d44b8d1f748d0b75ce72e5a7c71b965c3775bb12fed4fba16e89ea7479}"
+if [ -n "${SIGNALS_IMAGE:-}" ]; then
+  echo "verifying ${SIGNALS_IMAGE} is the immutable candidate ${exp_digest}..."
+  got_digest=""
+  if command -v docker >/dev/null 2>&1; then
+    # Metadata-only: imagetools returns the manifest-list digest the tag points
+    # at without pulling any layer. Fall back to pull+inspect if buildx is absent.
+    got_digest="$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$SIGNALS_IMAGE" 2>/dev/null || true)"
+    if [ -z "$got_digest" ]; then
+      docker pull "$SIGNALS_IMAGE" >/dev/null 2>&1 || true
+      got_digest="$(docker inspect --format '{{index .RepoDigests 0}}' "$SIGNALS_IMAGE" 2>/dev/null | sed 's/.*@//' || true)"
+    fi
+  fi
+  [ -n "$got_digest" ] || { echo "FAIL: could not resolve the digest of ${SIGNALS_IMAGE} — refusing to run an acceptance not bound to the immutable candidate"; exit 1; }
+  [ "$got_digest" = "$exp_digest" ] || { echo "FAIL: ${SIGNALS_IMAGE} resolves to ${got_digest}, not the expected immutable candidate ${exp_digest} — refusing to run a non-candidate acceptance"; exit 1; }
+  echo "verified: ${SIGNALS_IMAGE} == immutable candidate ${exp_digest}"
+fi
+
 cleanup() { kubectl delete ns "$ns" --ignore-not-found --wait=false >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 
