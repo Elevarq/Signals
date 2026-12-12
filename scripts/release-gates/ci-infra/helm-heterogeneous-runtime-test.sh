@@ -241,35 +241,89 @@ printf '%s\n' "$cfg" | grep -q 'engine: mysql'       || { echo "live ConfigMap m
 printf '%s\n' "$cfg" | grep -q 'engine: postgresql'  || { echo "live ConfigMap missing engine: postgresql"; exit 1; }
 echo "live ConfigMap carries both engines"
 
+echo "STEP: resolve signals pod name"
 pod="$(kubectl -n "$ns" get pod -l app.kubernetes.io/name=signals -o jsonpath='{.items[0].metadata.name}')"
+if [ -z "$pod" ]; then
+  echo "FAIL: could not resolve the signals pod name"
+  diag_signals
+  exit 1
+fi
 echo "signals pod: ${pod}"
 
+# diag_poll — dump everything needed to diagnose a poll/collection failure: the
+# last /status payload captured, the signals logs, and namespace events. Called
+# when the deadline is reached without all three targets collecting so a CI red
+# carries the ROOT CAUSE, never a bare "only N/3 collected".
+diag_poll() {
+  echo "=== DIAGNOSTICS: heterogeneous collection did not reach 3/3 ==="
+  echo "--- last /status payload ---"; printf '%s\n' "${status:-<none captured>}"
+  echo "--- signals logs (tail 200) ---"
+  kubectl -n "$ns" logs "$pod" -c signals --tail=200 || true
+  echo "--- events ---"; kubectl -n "$ns" get events --sort-by=.lastTimestamp | tail -40 || true
+}
+
 # Poll /status (loopback, in-pod) until every enabled target has last_collected.
+#
+# COUNTING CONTRACT (internal/api/server.go handleStatus): the /status JSON
+# carries exactly ONE top-level `last_collected` field (the snapshot aggregate,
+# always serialised — collector.LastCollected()) PLUS one per-target
+# `last_collected` for each target that has completed a cycle (server.go:285).
+# So the number of COLLECTED TARGETS is the total `last_collected` occurrences
+# MINUS the one top-level field. Requiring (total-1) >= 3 therefore asserts that
+# all three enabled targets collected — not merely that two did while the
+# aggregate field padded the count. We ALSO require all three target NAMES to be
+# present, so a mis-engined MySQL target that connects with the wrong wire
+# protocol and never collects fails this gate closed.
+echo "STEP: poll /status until all 3 targets carry a per-target last_collected"
 deadline=$(( $(date +%s) + 240 ))
 collected=0
+status=""
 while [ "$(date +%s)" -lt "$deadline" ]; do
+  # kubectl exec can transiently fail (pod flip, API blip); the in-pod `|| true`
+  # yields an empty body if wget cannot reach the server yet. Guard the whole
+  # capture so a transient failure does not abort the loop under set -e.
   status="$(kubectl -n "$ns" exec "$pod" -c signals -- \
-    sh -c 'wget -qO- http://127.0.0.1:8081/status 2>/dev/null || true')"
-  # count targets carrying a last_collected timestamp
-  collected="$(printf '%s' "$status" | grep -o 'last_collected' | wc -l | tr -d ' ')"
-  names="$(printf '%s' "$status" | grep -o '"name":"[^"]*"' | sort -u | tr '\n' ' ')"
+    sh -c 'wget -qO- http://127.0.0.1:8081/status 2>/dev/null || true' 2>/dev/null || true)"
+  # Count per-target last_collected = total occurrences minus the always-present
+  # top-level aggregate field. grep returning no match (empty/partial payload)
+  # must NOT abort the script, so swallow its exit and floor at 0.
+  total_lc="$(printf '%s' "$status" | grep -o 'last_collected' | wc -l | tr -d ' ' || true)"
+  total_lc="${total_lc:-0}"
+  if [ "$total_lc" -gt 0 ]; then
+    collected=$(( total_lc - 1 ))
+  else
+    collected=0
+  fi
+  names="$(printf '%s' "$status" | grep -o '"name":"[^"]*"' | sort -u | tr '\n' ' ' || true)"
   echo "poll: collected=${collected}/3 names=[${names}]"
-  if [ "${collected:-0}" -ge 3 ]; then
+  if [ "$collected" -ge 3 ]; then
     break
   fi
   sleep 10
 done
 
-if [ "${collected:-0}" -lt 3 ]; then
+if [ "$collected" -lt 3 ]; then
   echo "FAIL: only ${collected}/3 targets collected — a mis-engined target (the #976 regression) never connects"
-  kubectl -n "$ns" logs "$pod" -c signals --tail=120 || true
+  diag_poll
   exit 1
 fi
+
+# All three CONFIGURED target names must be present and collecting; a silently
+# dropped target would reduce the name set even with the count satisfied.
+for want in '"name":"default"' '"name":"pg-second"' '"name":"my-report"'; do
+  printf '%s' "$status" | grep -q "$want" || {
+    echo "FAIL: target ${want} absent from /status — a configured target was dropped"
+    diag_poll
+    exit 1
+  }
+done
+echo "all 3 configured targets present and collecting"
 
 # The MySQL target must be reachable; a target silently collected as PostgreSQL
 # would log a wire-protocol/connection error and carry a last_error. Assert the
 # daemon reports no per-target failure for the MySQL target.
-logs="$(kubectl -n "$ns" logs "$pod" -c signals --tail=400 || true)"
+echo "STEP: assert the MySQL target logged no wire-protocol/connection error"
+logs="$(kubectl -n "$ns" logs "$pod" -c signals --tail=400 2>/dev/null || true)"
 if printf '%s' "$logs" | grep -iE 'my-report.*(protocol|parse|unsupported|EOF|refused)' ; then
   echo "FAIL: MySQL target 'my-report' logged a connection/protocol error (likely collected as the wrong engine)"
   exit 1
