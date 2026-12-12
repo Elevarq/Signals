@@ -34,7 +34,7 @@ permissions:
 
 env:
   IMAGE_NAME: ghcr.io/elevarq/signals
-  MANDATORY_GATES: G1,G2,G3,G4,G5,G6
+  MANDATORY_GATES: G1,G2,G3,G4,G5,G6,G6_PVC
   # #944: bumped 1 -> 2 for the corrected G1/G4/G5 harness. The aggregate enforces
   # this version for EVERY mandatory gate (--require-contract-version below), so
   # stale pre-fix (v1) evidence is rejected as obsolete and a harness correction
@@ -343,6 +343,75 @@ jobs:
           rc="$(cat "${RUNNER_TEMP}/gate.rc" 2>/dev/null || echo 1)"
           [ "$rc" = 0 ]
 
+  # --- Requirement 2: G6 Kubernetes-PVC upgrade (#961) — independent ------------
+  # The DISTINCT Kubernetes-PVC proof (#3): a REAL kind cluster, helm install of the
+  # prior chart+image on a real PersistentVolumeClaim, then helm upgrade to the
+  # candidate image on the SAME PVC (Recreate). Separate gate (G6_PVC) so a Docker
+  # named-volume result can never be reported as the K8s-PVC result (#898).
+  g6-k8s-pvc:
+    name: G6 upgrade (Kubernetes-PVC, independent)
+    needs: verify-inventory
+    runs-on: ubuntu-24.04
+    env:
+      CANDIDATE_IMAGE_DIGEST: ${{ needs.verify-inventory.outputs.image_ref }}
+      HARNESS_SHA: ${{ needs.verify-inventory.outputs.harness_sha }}
+      RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      GATE_DIAG_DIR: ${{ github.workspace }}/gate-diagnostics
+      REL: ${{ inputs.release_version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: qualification-candidate-${{ inputs.release_version }}
+          path: cand/
+      - name: Install Kubernetes tooling (kind / kubectl / helm)
+        uses: helm/kind-action@a1b0e391336a6ee6713a0583f8c6240d70863de3  # v1.12.0
+        with:
+          install_only: true
+      - name: Run G6 Kubernetes-PVC populated upgrade (real kind + helm upgrade on a PVC)
+        id: gate
+        run: |
+          set +e
+          bash scripts/release-gates/validate-digest.sh "$CANDIDATE_IMAGE_DIGEST" image \
+            && bash scripts/release-gates/ci-infra/provision-g6-k8s-pvc-upgrade.sh
+          echo "$?" > "${RUNNER_TEMP}/gate.rc"
+      - name: Emit G6_PVC evidence (always)
+        if: always()
+        run: |
+          set -euo pipefail
+          rc="$(cat "${RUNNER_TEMP}/gate.rc" 2>/dev/null || echo 1)"; res=success; [ "$rc" = 0 ] || res=failure
+          mkdir -p evidence
+          python3 scripts/release-gates/qualification/emit-gate-evidence.py \
+            --gate G6_PVC --result "$res" --candidate-file cand/candidate.json \
+            --harness-sha "$HARNESS_SHA" --contract-version "$GATE_CONTRACT_VERSION" \
+            --run-id "$RUN_ID" --run-url "$RUN_URL" \
+            --diagnostics-artifact "gate-diagnostics-G6_PVC-${REL}" \
+            --out "evidence/gate-evidence-G6_PVC.json"
+      - name: Upload G6_PVC evidence (always)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: gate-evidence-G6_PVC-${{ inputs.release_version }}
+          path: evidence/
+      - name: Upload G6_PVC diagnostics (always)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: gate-diagnostics-G6_PVC-${{ inputs.release_version }}
+          path: ${{ github.workspace }}/gate-diagnostics
+          if-no-files-found: ignore
+      - name: Reflect gate result in job status
+        if: always()
+        run: |
+          rc="$(cat "${RUNNER_TEMP}/gate.rc" 2>/dev/null || echo 1)"
+          [ "$rc" = 0 ]
+
   # --- Requirement 2: G3 (candidate image across the matrix) — independent ------
   # G3 is the ONLY gate behind the `qualification` protected environment, because
   # it is the only one that consumes the qualification signing secrets. An
@@ -423,7 +492,7 @@ jobs:
   # --- Requirement 4: FAIL-CLOSED aggregation (runs even if gates failed) -------
   aggregate:
     name: Aggregate a fail-closed qualification decision
-    needs: [verify-inventory, g1-g2, g3, g4, g5, g6]
+    needs: [verify-inventory, g1-g2, g3, g4, g5, g6, g6-k8s-pvc]
     if: always()
     runs-on: ubuntu-24.04
     env:

@@ -117,10 +117,16 @@ jobs:
           go-version-file: go.mod
       - name: G6 populated upgrade acceptance (data-layer)
         run: bash scripts/release-gates/g6-upgrade.sh
+      - name: Install Kubernetes tooling (kind / kubectl / helm)
+        uses: helm/kind-action@a1b0e391336a6ee6713a0583f8c6240d70863de3  # v1.12.0
+        with:
+          install_only: true
       - name: G6 container-volume (PVC) upgrade against the candidate image (fails closed)
         env:
           CANDIDATE_IMAGE_DIGEST: ${{ inputs.image_digest }}
-          G6_PVC_ENTRYPOINT: ${{ vars.G6_PVC_ENTRYPOINT }}
+          # #961: the K8s-PVC runner is now in-repo; default to it when the org var is
+          # unset. The var remains an override. Still fails closed if neither resolves.
+          G6_PVC_ENTRYPOINT: ${{ vars.G6_PVC_ENTRYPOINT || 'scripts/release-gates/ci-infra/provision-g6-k8s-pvc-upgrade.sh' }}
         run: |
           set -euo pipefail
           : "${CANDIDATE_IMAGE_DIGEST:?G6 PVC variant requires CANDIDATE_IMAGE_DIGEST — upgrade runs against the exact candidate image}"

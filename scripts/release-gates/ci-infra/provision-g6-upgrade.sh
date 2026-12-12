@@ -91,6 +91,16 @@ assert_idempotent() {
   return "${rc}"
 }
 
+# ACTUAL previously-distributed immutable artifacts (resolved index digests). Shared
+# with the Kubernetes-PVC variant (#961) — declared ABOVE the source-guard so that
+# runner can source this library and reuse the SAME pinned digests (one source of
+# truth; no drift between the Docker and K8s upgrade matrices).
+G6_HISTORICAL="\
+1.9.0|ghcr.io/elevarq/signals@sha256:d882993df1dec8140cda023a0a5ee90b1f7b9f5005de0e3194d1b22e270460c8
+beta.1|ghcr.io/elevarq/signals@sha256:ce4cfa0519c4f605405e695caa00c248047476fff671f415c6a463626907580b
+beta.2|ghcr.io/elevarq/signals@sha256:dfd059ee2814b170f06a3ee47a61d8d1bc27cdc0962dd70f0ffa870edcfb85dc
+beta.3|ghcr.io/elevarq/signals@sha256:813e2d315279532545629a7360afa7b5a83585d6487285a5bc3cbdd06e5e6447"
+
 # Stop here when sourced for unit testing (no container side effects).
 (return 0 2>/dev/null) && return 0
 
@@ -109,13 +119,8 @@ work="$(mktemp -d)"
 exportdir="${work}/exports"; mkdir -p "${exportdir}"
 exportdir="$(cd "${exportdir}" && pwd -P)"; sudo chown "${SIGNALS_UID}:${SIGNALS_UID}" "${exportdir}" 2>/dev/null || true
 
-# ACTUAL previously-distributed immutable artifacts (resolved index digests).
-HISTORICAL="\
-1.9.0|ghcr.io/elevarq/signals@sha256:d882993df1dec8140cda023a0a5ee90b1f7b9f5005de0e3194d1b22e270460c8
-beta.1|ghcr.io/elevarq/signals@sha256:ce4cfa0519c4f605405e695caa00c248047476fff671f415c6a463626907580b
-beta.2|ghcr.io/elevarq/signals@sha256:dfd059ee2814b170f06a3ee47a61d8d1bc27cdc0962dd70f0ffa870edcfb85dc
-beta.3|ghcr.io/elevarq/signals@sha256:813e2d315279532545629a7360afa7b5a83585d6487285a5bc3cbdd06e5e6447"
-
+# Previously-distributed immutable artifacts: G6_HISTORICAL (defined above the
+# source-guard; shared with the K8s-PVC variant, #961).
 VOLUMES=""
 containers=""
 cleanup() {
@@ -304,7 +309,7 @@ while IFS='|' read -r label old; do
   [ -n "${label}" ] || continue
   upgrade_leg "${label}" "${old}" || { echo "G6: FATAL — ${label} -> candidate upgrade failed" >&2; exit 1; }
 done <<EOF
-${HISTORICAL}
+${G6_HISTORICAL}
 EOF
 
 # Clean candidate install leg: fresh volume -> startup, migrate, collect, export, restart.

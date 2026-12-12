@@ -6,6 +6,18 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **G6 Kubernetes-PVC upgrade qualification gate** — a real kind cluster installs
+  each prior version (1.9.0, beta.1, beta.2, beta.3) on a real PersistentVolumeClaim
+  and `helm upgrade`s to the candidate image on the same PVC under the chart's
+  Recreate strategy, asserting migration completion, data preservation, post-upgrade
+  collection, and idempotent restart. It is a distinct, fail-closed proof from the
+  Docker named-volume variant (a Docker result can never be reported as a K8s-PVC
+  result), reuses the shared preservation oracle, and captures the writer's
+  terminated exit status before pod removal + verifies exclusive PVC access before
+  reading the store (#961).
+
 ### Fixed
 
 - **G3 qualification producer now selects the database client per engine from a
