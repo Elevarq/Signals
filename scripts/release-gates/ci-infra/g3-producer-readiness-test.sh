@@ -56,6 +56,7 @@ if printf '%s' "$code" | grep -qE '\(\s*umask 077\s*;'; then
 else
   bad "G3 producer sets a bare 'umask 077' that leaks process-wide to later legs' configs"
 fi
+# shellcheck disable=SC2016  # deliberate: grep the LITERAL ${work} string in $code
 if printf '%s' "$code" | grep -q 'chmod 0644 "${work}/signals.yaml"'; then
   ok "G3 producer makes the per-leg config readable by the candidate uid (chmod 0644)"
 else
@@ -170,6 +171,39 @@ if printf '%s' "$code" | grep -qE "sudo rm -rf '..work.'" \
   ok "G3 producer cleans the fixture temp dir with scoped 'sudo rm -rf \${work}' (no broad chmod)"
 else
   bad "G3 producer fixture cleanup is not a scoped sudo rm (or uses a broad chmod)"
+fi
+
+# 10) #975 COLLECT-VERB guard (STRUCTURAL): run_candidate_collect must trigger an
+#     EXPLICIT manual collection with `signalsctl ... collect now`, NOT the bare
+#     `signalsctl ... collect` cobra command-group (no Run -> prints help, exits 0 ->
+#     silent no-op; the leg then only passed because the daemon's autonomous
+#     scheduler collected). Assert (a) the explicit trigger IS `collect now` and
+#     (b) the bare form never returns as the trigger — i.e. no `collect` is
+#     immediately followed by a redirection / `;` / `|| …` / end-of-line WITHOUT a
+#     following `now`. We scan the signalsctl invocation lines (ignoring comments,
+#     already stripped from $code) for a `collect` token whose next non-space token
+#     is anything other than `now`.
+#     We examine only the ACTUAL signalsctl INVOCATION lines — the `docker run …
+#     signalsctl …` trigger — never the diagnostic `echo "… 'signalsctl collect
+#     now' failed"` strings (those carry the verb in prose, not as a command), so a
+#     reverted bare trigger cannot be masked by a prose echo.
+sctl_invoke="$(printf '%s\n' "$code" | grep -E 'signalsctl' | grep -vE '^\s*echo ')"
+sctl_collect="$(printf '%s\n' "${sctl_invoke}" | grep -E '\bcollect\b')"
+# (a) the explicit trigger is invoked as `collect now`.
+if printf '%s\n' "${sctl_collect}" | grep -qE 'signalsctl .*\bcollect[[:space:]][[:space:]]*now\b'; then
+  ok "G3 producer triggers manual collection with 'signalsctl ... collect now' (#975)"
+else
+  bad "G3 producer does not trigger 'signalsctl ... collect now' — the bare 'collect' group is a silent no-op (#975)"
+fi
+# (b) NO bare 'collect' used as the trigger. On the invocation lines, strip the
+#     legitimate `collect now`, then fail if a residual bare `collect` survives as a
+#     command (immediately followed by `>` / `;` / `|` / `&` / `\` / EOL).
+residual_bare="$(printf '%s\n' "${sctl_collect}" | sed 's/collect[[:space:]][[:space:]]*now//g' \
+  | grep -E '\bcollect[[:space:]]*(>|;|\||&|\\|$)')"
+if [ -n "${residual_bare}" ]; then
+  bad "G3 producer still invokes the bare 'signalsctl ... collect' as the trigger (silent no-op) (#975)"
+else
+  ok "G3 producer does not invoke the bare 'signalsctl ... collect' as the trigger (#975)"
 fi
 
 echo "G3-PRODUCER-READINESS TEST: ${pass} passed, ${fail} failed"

@@ -1,0 +1,181 @@
+name: G3 SingleStore leg — fresh inspectable evidence (isolated)
+
+# #974/#975 review Finding 2. Reproduces, FRESH and independently inspectable, the
+# G3 producer's SingleStore qualification leg against candidate #8 + the pinned
+# singlestoredb-dev fixture. The original Agent-A evidence was torn down; this
+# regenerates it as a downloadable artifact.
+#
+# ISOLATION: this job runs with `contents: read` ONLY and NO protected
+# environment, so it consumes NONE of the qualification signing secrets
+# (G3_QUAL_SIGNING_KEY / SIGNALS_SNAPSHOT_SIGNING_SEED live behind the
+# `qualification` environment in qualify-candidate.yml). Instead it mints
+# EPHEMERAL Ed25519 signing material in-run (a throwaway snapshot-signing seed +
+# a throwaway qualification key), derives the matching PUBLIC keys, and verifies
+# the produced evidence against those public keys end to end. The evidence is
+# therefore a real, self-contained, independently-verifiable record — it does NOT
+# attest promotion (promotion requires the trusted keys behind the environment).
+#
+# The uploaded artifact contains the candidate + fixture digests, the harness git
+# sha + exact command, the per-leg daemon.log + collect.log, collector_status.json,
+# metadata.json, the signed manifest.json + .sig, the signed binding.json + .sig,
+# the verifier stdout + exit status, and the PUBLIC keys. It NEVER contains the
+# signing seed, any private key, or DB credentials.
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches:
+      - 974-singlestore-fixture-db
+
+permissions:
+  contents: read
+
+jobs:
+  singlestore-leg:
+    name: SingleStore leg against candidate #8 (ephemeral signing, inspectable evidence)
+    runs-on: ubuntu-24.04
+    env:
+      # Candidate #8 (immutable, public).
+      CANDIDATE_IMAGE_DIGEST: ghcr.io/elevarq/signals@sha256:ab53d6d44b8d1f748d0b75ce72e5a7c71b965c3775bb12fed4fba16e89ea7479
+      # Pinned SingleStore fixture (mirrors g3-produce-evidence.sh / ci.yml).
+      SINGLESTORE_IMAGE: ghcr.io/singlestore-labs/singlestoredb-dev@sha256:a1382fb701a4ccd1c15ad3ff26de20a896fbd57792f097f516398c1cac245910
+      G3_EVIDENCE_DIR: ${{ github.workspace }}/g3-evidence
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Record the qualification harness SHA
+        id: harness
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Install the Ed25519 toolchain (cryptography)
+        run: pip3 install "cryptography==44.0.0"
+
+      - name: Mint EPHEMERAL signing material + derive PUBLIC keys
+        id: keys
+        run: |
+          set -euo pipefail
+          # Throwaway 32-byte hex seeds — never a qualification secret, generated
+          # per run and discarded with the runner. Masked so they never appear in
+          # logs; written ONLY to step env (not to the evidence artifact).
+          snap_seed="$(openssl rand -hex 32)"
+          qual_seed="$(openssl rand -hex 32)"
+          echo "::add-mask::${snap_seed}"
+          echo "::add-mask::${qual_seed}"
+          # Derive the PUBLIC keys exactly as the daemon + g3-sign-binding do
+          # (standard Ed25519 raw public key, hex-encoded).
+          snap_pub="$(python3 -c "
+          import sys
+          from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+          from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+          k = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(sys.argv[1]))
+          print(k.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex())
+          " "${snap_seed}")"
+          qual_pub="$(python3 -c "
+          import sys
+          from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+          from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+          k = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(sys.argv[1]))
+          print(k.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex())
+          " "${qual_seed}")"
+          # The seeds go to this step's env file for the run step; public keys are
+          # safe to surface as step outputs (they verify the evidence).
+          {
+            echo "SNAP_SEED=${snap_seed}"
+            echo "QUAL_SEED=${qual_seed}"
+          } >> "$GITHUB_ENV"
+          echo "snap_pub=${snap_pub}" >> "$GITHUB_OUTPUT"
+          echo "qual_pub=${qual_pub}" >> "$GITHUB_OUTPUT"
+          echo "derived snapshot pubkey: ${snap_pub}"
+          echo "derived qualification pubkey: ${qual_pub}"
+
+      - name: Run the SingleStore leg + independent verification
+        id: run
+        env:
+          SIGNALS_SNAPSHOT_SIGNING_SEED: ${{ env.SNAP_SEED }}
+          SIGNALS_EXPECTED_SIGNING_PUBKEY: ${{ steps.keys.outputs.snap_pub }}
+          G3_QUAL_SIGNING_KEY: ${{ env.QUAL_SEED }}
+          G3_QUAL_PUBKEY: ${{ steps.keys.outputs.qual_pub }}
+          G3_QUALIFICATION_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          cmd="bash scripts/release-gates/ci-infra/g3-singlestore-leg.sh"
+          echo "exact command: ${cmd}"
+          # Capture the verifier stdout + exit status for the evidence bundle. The
+          # whole driver is fail-loud; a non-zero here fails the job.
+          set +e
+          ${cmd} 2>&1 | tee "${RUNNER_TEMP}/leg-run.log"
+          rc="${PIPESTATUS[0]}"
+          set -e
+          echo "${rc}" > "${RUNNER_TEMP}/leg-run.rc"
+          echo "leg_rc=${rc}" >> "$GITHUB_OUTPUT"
+          [ "${rc}" = 0 ]
+
+      - name: Assemble the INSPECTABLE evidence bundle (scrubbed — no secrets)
+        if: always()
+        env:
+          SNAP_PUB: ${{ steps.keys.outputs.snap_pub }}
+          QUAL_PUB: ${{ steps.keys.outputs.qual_pub }}
+          HARNESS_SHA: ${{ steps.harness.outputs.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          G3_QUALIFICATION_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          out="${RUNNER_TEMP}/evidence-bundle"
+          leg="singlestore-9.1"
+          mkdir -p "${out}/${leg}" "${out}/raw"
+          # Signed snapshot + signed binding + the verifier-consumed files (the leg
+          # evidence dir is already the UNTOUCHED export + the binding sidecar).
+          if [ -d "${G3_EVIDENCE_DIR}/${leg}" ]; then
+            for f in manifest.json manifest.json.sig metadata.json collector_status.json binding.json binding.json.sig; do
+              if [ -f "${G3_EVIDENCE_DIR}/${leg}/${f}" ]; then
+                cp "${G3_EVIDENCE_DIR}/${leg}/${f}" "${out}/${leg}/"
+              fi
+            done
+          fi
+          # Per-leg raw daemon.log + collect.log (throwaway fixture creds only; the
+          # producer already redacts client credential echoes).
+          if [ -d "${G3_EVIDENCE_DIR}/raw/${leg}" ]; then
+            for f in daemon.log collect.log; do
+              if [ -f "${G3_EVIDENCE_DIR}/raw/${leg}/${f}" ]; then
+                cp "${G3_EVIDENCE_DIR}/raw/${leg}/${f}" "${out}/raw/"
+              fi
+            done
+          fi
+          # Verifier stdout + exit status.
+          cp "${RUNNER_TEMP}/leg-run.log" "${out}/verifier-and-run.stdout.log" 2>/dev/null || true
+          cp "${RUNNER_TEMP}/leg-run.rc" "${out}/leg-run.exit-status.txt" 2>/dev/null || true
+          # Resolve the pulled fixture RepoDigest actually used.
+          FIXTURE_RESOLVED="$(docker image inspect --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{end}}' "${SINGLESTORE_IMAGE}" 2>/dev/null | head -1 || true)"
+          export FIXTURE_RESOLVED
+          # Provenance manifest — identities, command, keys. ASCII-only, no secrets.
+          python3 - "$out" <<'PY'
+          import json, os, sys
+          out = sys.argv[1]
+          prov = {
+            "leg": "singlestore:9.1",
+            "candidate_image_digest": os.environ["CANDIDATE_IMAGE_DIGEST"],
+            "fixture_image_pinned": os.environ["SINGLESTORE_IMAGE"],
+            "fixture_image_resolved_repodigest": os.environ.get("FIXTURE_RESOLVED", ""),
+            "harness_git_sha": os.environ["HARNESS_SHA"],
+            "qualification_run_id": os.environ.get("G3_QUALIFICATION_RUN_ID", ""),
+            "run_url": os.environ["RUN_URL"],
+            "exact_execution_command": "bash scripts/release-gates/ci-infra/g3-singlestore-leg.sh",
+            "signals_expected_signing_pubkey": os.environ["SNAP_PUB"],
+            "g3_qual_pubkey": os.environ["QUAL_PUB"],
+            "leg_run_exit_status": open(os.path.join(os.environ["RUNNER_TEMP"], "leg-run.rc")).read().strip() if os.path.exists(os.path.join(os.environ["RUNNER_TEMP"], "leg-run.rc")) else "",
+            "note": "Ephemeral in-run signing material; the PUBLIC keys above verify this evidence. No seed/private key/DB credentials are included.",
+          }
+          with open(os.path.join(out, "provenance.json"), "w") as f:
+            json.dump(prov, f, indent=2, sort_keys=True)
+          print(json.dumps(prov, indent=2, sort_keys=True))
+          PY
+
+      - name: Upload the SingleStore evidence bundle
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: g3-singlestore-evidence-${{ github.run_id }}
+          path: ${{ runner.temp }}/evidence-bundle
+          if-no-files-found: error

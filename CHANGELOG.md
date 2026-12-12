@@ -28,6 +28,13 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   which exited 127 and FATAL'd the leg before the candidate ran. Mandatory
   qualification operations no longer suppress diagnostics — failures surface
   credential-redacted stderr and the client exit status (#970).
+- **G3 producer creates the `app` database for the SingleStore fixture.** The
+  candidate connects to `dbname=app` for the whole mysql family; mysql/mariadb get
+  it from `MYSQL_DATABASE=app`, but SingleStore (no default user database, no such
+  env) was left without it, so — once #970 let the candidate reach SingleStore —
+  every collection failed with `Error 1049 Unknown database 'app'` and the leg
+  produced no export. The fixture now creates `app` explicitly via the singlestore
+  client (#974).
 
 ## [2.0.0-beta.4] - 2026-12-08
 

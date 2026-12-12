@@ -74,6 +74,24 @@ if docker run -d --name "${SS}" -e ROOT_PASSWORD="${PW}" "${SS_IMAGE}" >/dev/nul
     else
       bad "#970 fix: verify_least_priv rejected a valid least-privilege signals_ro"
     fi
+    # ---------- #974 candidate target database ('app') must exist ----------
+    # The producer points the candidate at dbname=app for the mysql family;
+    # SingleStore has no default user DB and its image takes no MYSQL_DATABASE, so
+    # the fixture must create it or the candidate fails every cycle with
+    # "Error 1049 Unknown database 'app'" and produces no export (#974).
+    echo "== #974 candidate 'app' database behavioural check =="
+    if docker exec -e MYSQL_PWD="${PW}" "${SS}" singlestore -u signals_ro -D app -N -e "SELECT 1" >/dev/null 2>&1; then
+      bad "#974 precondition unexpected: 'app' exists before the fixture creates it"
+    else
+      ok "#974 root cause reproduced: signals_ro cannot connect to the absent 'app' database (Error 1049)"
+    fi
+    if docker exec -e MYSQL_PWD="${PW}" "${SS}" singlestore -u root -N -e "CREATE DATABASE IF NOT EXISTS app" >/dev/null 2>&1 \
+       && [ "$(docker exec -e MYSQL_PWD="${PW}" "${SS}" singlestore -u signals_ro -D app -N -e "SELECT 1" 2>/dev/null)" = "1" ]; then
+      ok "#974 fix: after CREATE DATABASE app, signals_ro connects to 'app' (the candidate's target db)"
+    else
+      bad "#974 fix: signals_ro still cannot connect to 'app' after creation"
+    fi
+
     # (c) OVERPRIVILEGED role must be REJECTED: escalate signals_ro to ALL PRIVILEGES
     #     and assert verify_least_priv now refuses (admin privileges detected).
     if docker exec -e MYSQL_PWD="${PW}" "${SS}" singlestore -u root -N -e "GRANT ALL PRIVILEGES ON *.* TO 'signals_ro'@'%'" >/dev/null 2>&1; then
