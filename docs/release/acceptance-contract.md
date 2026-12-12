@@ -216,6 +216,28 @@ be reported as a Kubernetes PVC result):
    acceptance; (2) does NOT establish it, and no gate may claim K8s-PVC
    qualification from the Docker named-volume result.
 
+### G_CLEANROOM — Standalone OSS clean-room (all three install methods)
+
+A DISTINCT mandatory gate (not subsumed by G4): the candidate installs and
+operates as independent BSD-3 OSS with **no commercial dependency** (no
+Analyzer/Workbench/Insight, no commercial license, no `registry.elevarq.com`),
+via **all three** installation methods, each monitoring 2 PostgreSQL + 1 MySQL
+and exercising first collection, manual + genuinely-scheduled export, a
+different-UID `0644` consumer read, and restart persistence:
+
+1. **Docker** — candidate image pulled anonymously from public ghcr (by digest).
+2. **Helm (kind)** — the candidate chart pulled **by digest** + candidate image.
+3. **Native binaries** — the distributed `signals`/`signalsctl` linux/amd64
+   artifacts, **SHA-256-verified** against the distributed `SHA256SUMS` (never
+   extracted from the image).
+
+Evidence binds to the exact immutable candidate (image digest, chart digest,
+native-binary checksums, source identity, build run, qualification run).
+**Failure of any one method is a gate failure.** Enforced permanently at both
+authorization points (see below): a mandatory `ci-gate` dependency for merge
+(the three `*-cleanroom` jobs) and the mandatory `G_CLEANROOM` release gate in
+`qualify-candidate.yml` (#947/#980).
+
 ## Permanent enforcement (release workflow)
 
 The recovery acceptance runs via `beta4-acceptance.yml` (manual dispatch) — that

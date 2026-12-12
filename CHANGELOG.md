@@ -37,9 +37,16 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   rendering) from the in-repo OSS source with the candidate image loaded by
   digest (`CLEANROOM_CHART_VERSION` installs a published OCI chart tag instead,
   once candidate #9 publishes one); a third job runs the native linux/amd64
-  binaries SHA-256-verified against the distributed `SHA256SUMS`. Runs on
-  `workflow_dispatch` and on pull requests that touch the harness, workflow, or
-  `deploy/helm/signals/**`. (#947)
+  binaries SHA-256-verified against the distributed `SHA256SUMS`.
+  The standalone clean-room is a MANDATORY gate at BOTH authorization points
+  (#980): all three installation methods run as `ci.yml` jobs aggregated by
+  `ci-gate` (a failed/cancelled/skipped leg blocks merge), and a `G_CLEANROOM`
+  gate in `qualify-candidate.yml` runs them against the candidate image+chart
+  digests and is in `MANDATORY_GATES` + the fail-closed aggregator (missing or
+  failed standalone evidence rejects promotion). Bidirectional enforcement is
+  regression-guarded (`tests/release_enforcement_contract_test.go` audits from
+  the required gate set toward its enforcement; `RAG-R005`/`INV-RAG-02`). The
+  on-demand `standalone-cleanroom.yml` is `workflow_dispatch`-only. (#947, #980)
 
 ### Fixed
 

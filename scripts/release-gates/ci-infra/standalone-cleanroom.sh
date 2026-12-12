@@ -86,6 +86,12 @@ readonly DEFAULT_IMAGE_DIGEST="ghcr.io/elevarq/signals@sha256:ab53d6d44b8d1f748d
 # tag (candidate #9's, once published) to install the published OCI chart instead.
 readonly PUBLIC_CHART="oci://ghcr.io/elevarq/charts/signals"
 readonly CLEANROOM_CHART_VERSION="${CLEANROOM_CHART_VERSION:-}"   # empty => in-repo corrected chart
+# CLEANROOM_CHART: an explicit chart reference (a local .tgz/dir, or an OCI ref
+# pinned by digest) that takes precedence over both the repo chart and
+# CLEANROOM_CHART_VERSION. The release G_CLEANROOM gate sets this to the
+# candidate chart pulled BY DIGEST, so the standalone Helm acceptance runs
+# against the exact immutable released chart.
+readonly CLEANROOM_CHART="${CLEANROOM_CHART:-}"
 REPO_CHART="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/deploy/helm/signals"
 readonly REPO_CHART
 # Local tag the candidate digest is loaded under in kind (never pulled at runtime).
@@ -387,7 +393,8 @@ assert_no_commercial_dependency() {
       registry.elevarq.com*) die "chart from registry.elevarq.com (commercial)" ;;
       oci://ghcr.io/*) info "OK: chart is public ghcr OCI ($ACTIVE_CHART)" ;;
       */deploy/helm/signals) info "OK: chart is the in-repo OSS chart ($ACTIVE_CHART)" ;;
-      *) die "chart ref is neither the in-repo OSS chart nor public ghcr OCI ($ACTIVE_CHART)" ;;
+      *.tgz) info "OK: chart is a candidate chart archive pulled by digest ($ACTIVE_CHART)" ;;
+      *) die "chart ref is neither the in-repo OSS chart, a pulled candidate archive, nor public ghcr OCI ($ACTIVE_CHART)" ;;
     esac
   fi
 }
@@ -706,7 +713,10 @@ run_helm() {
   # (candidate #9's published chart is built from it); a published OCI tag when
   # CLEANROOM_CHART_VERSION is set. ACTIVE_CHART feeds the no-commercial-dep check.
   local chart verarg=()
-  if [ -n "$CLEANROOM_CHART_VERSION" ]; then
+  if [ -n "$CLEANROOM_CHART" ]; then
+    chart="$CLEANROOM_CHART"
+    info "chart: explicit candidate chart (${chart})"
+  elif [ -n "$CLEANROOM_CHART_VERSION" ]; then
     chart="$PUBLIC_CHART"; verarg=(--version "$CLEANROOM_CHART_VERSION")
     info "chart: published OCI ${chart} ${CLEANROOM_CHART_VERSION}"
   else

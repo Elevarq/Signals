@@ -15,11 +15,12 @@ name: Standalone Clean-Room (#947)
 # signals. The repo checkout is present solely for the harness script.
 
 on:
-  # Manual dispatch (candidate image/bundle overridable) + a path-scoped
-  # pull_request trigger so changes to the harness, workflow, or chart re-run
-  # the clean-room. A temporary branch-scoped push trigger was used to validate
-  # in isolation before this PR; it has been removed so nothing branch-scoped
-  # merges to main.
+  # Manual dispatch only (candidate image/bundle/version overridable) — e.g. to
+  # run the standalone acceptance against a specific candidate's digests. The
+  # MANDATORY pre-merge enforcement lives in ci.yml (docker/helm/native-cleanroom
+  # jobs aggregated by ci-gate); the MANDATORY release enforcement lives in
+  # qualify-candidate.yml (the G_CLEANROOM gate). This workflow is the on-demand
+  # runner, not the gate, so it carries no push/pull_request trigger.
   workflow_dispatch:
     inputs:
       image_digest:

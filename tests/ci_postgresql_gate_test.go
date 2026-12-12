@@ -182,4 +182,15 @@ func TestCIGateHasNoHollowDependencies(t *testing.T) {
 	if !needs["helm-heterogeneous-runtime"] {
 		t.Error("ci.yml: ci-gate.needs must include `helm-heterogeneous-runtime` so a failed heterogeneous install blocks merge (#978)")
 	}
+
+	// The three standalone clean-room installation methods (#947/#980) must each
+	// be a mandatory, aggregated dependency — failure of ANY one blocks merge.
+	for _, leg := range []string{"docker-cleanroom", "helm-cleanroom", "native-cleanroom"} {
+		if _, ok := wf.Jobs[leg]; !ok {
+			t.Errorf("ci.yml: job %q is missing — the standalone clean-room %s leg no longer runs in CI (#947/#980)", leg, leg)
+		}
+		if !needs[leg] {
+			t.Errorf("ci.yml: ci-gate.needs must include %q so a failed standalone %s install blocks merge (#947/#980)", leg, leg)
+		}
+	}
 }
