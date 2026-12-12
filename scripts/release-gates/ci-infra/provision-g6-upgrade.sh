@@ -193,17 +193,59 @@ run_signals() { # name image hostport volume
     echo "G6: FAIL — ${name} (${image}) did not start:" >&2; sed 's/^/  docker-run: /' /tmp/g6-run.log >&2 || true; return 1
   fi
 }
-db_copy_out() { docker cp "$1:/data/signals.db" "$2" >/dev/null 2>&1; }  # container destfile
-wait_populated() { # container destfile -> wait until >=1 snapshot row persisted
-  local c="$1" out="$2"
+# db_capture_consistent CONTAINER DESTFILE — capture a TRANSACTIONALLY CONSISTENT copy
+# of the live SQLite store (#966). The daemon runs SQLite in WAL mode, so a file-level
+# copy of a CONCURRENTLY-written DB (even with -wal/-shm) can be torn by an interleaved
+# checkpoint/write. Instead we GRACEFULLY SHUT DOWN the writer first (docker stop =
+# SIGTERM), which closes SQLite cleanly and checkpoints the WAL into the main file,
+# then copy the now-quiescent complete DB and verify PRAGMA integrity_check. This is
+# also exactly the real upgrade's "stop the old instance before upgrading" step.
+# Fails closed on a non-graceful stop (SIGKILL/137), a still-running writer, or a
+# failed integrity_check. (The SQLite Online Backup API is the only higher-fidelity
+# option but needs an in-container sqlite3 the minimal images do not ship; a graceful
+# writer-quiesced capture is the simplest reliable equivalent and matches the scenario.)
+db_capture_consistent() {
+  local c="$1" dst="$2" ec ic
+  docker stop --time 30 "${c}" >/dev/null 2>&1 || true
+  [ "$(docker inspect -f '{{.State.Running}}' "${c}" 2>/dev/null)" = "false" ] \
+    || { echo "G6: FAIL — ${c} did not stop within grace (still running; refusing a live, possibly-torn capture)" >&2; return 1; }
+  ec="$(docker inspect -f '{{.State.ExitCode}}' "${c}" 2>/dev/null || echo '?')"
+  [ "${ec}" = "0" ] \
+    || { echo "G6: FAIL — ${c} did not shut down gracefully (exit=${ec}; 137=SIGKILL/forced) — a forced kill is not a writer-quiesced capture" >&2; docker logs --tail 40 "${c}" >&2 2>&1 || true; return 1; }
+  rm -f "${dst}" "${dst}-wal" "${dst}-shm" 2>/dev/null || true
+  docker cp "${c}:/data/signals.db" "${dst}" >/dev/null 2>&1 \
+    || { echo "G6: FAIL — cannot copy ${c}:/data/signals.db after graceful stop" >&2; return 1; }
+  # A clean close checkpoints the WAL (so -wal is normally absent); defensively fold
+  # any residual sidecar, then the integrity_check is the hard gate.
+  if docker cp "${c}:/data/signals.db-wal" "${dst}-wal" >/dev/null 2>&1; then
+    docker cp "${c}:/data/signals.db-shm" "${dst}-shm" >/dev/null 2>&1 || true
+    sqlite3 "${dst}" "PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null 2>&1 || true
+  fi
+  ic="$(sqlite3 "${dst}" 'PRAGMA integrity_check;' 2>/dev/null | tail -1)"
+  [ "${ic}" = "ok" ] \
+    || { echo "G6: FAIL — captured DB from ${c} failed PRAGMA integrity_check (got '${ic}')" >&2; return 1; }
+  rm -f "${dst}-wal" "${dst}-shm" 2>/dev/null || true
+  return 0
+}
+
+# zipcount DIR — number of export ZIPs in DIR (exports are written by the container
+# uid, so read with sudo like the rest of the fixture).
+zipcount() { sudo find "$1" -maxdepth 1 -name '*.zip' -type f 2>/dev/null | wc -l | tr -d ' '; }
+
+# wait_export_grew CONTAINER EXPORTDIR BASELINE — the daemon writes one export ZIP per
+# collection cycle (export_on_collect). Wait until EXPORTDIR has MORE zips than
+# BASELINE — i.e. the daemon actually collected — a liveness signal that does NOT read
+# the live DB (no torn-copy risk). Fails if the container exits first.
+wait_export_grew() {
+  local c="$1" expdir="$2" base="$3"
   for _ in $(seq 1 45); do
-    if db_copy_out "${c}" "${out}" && [ "$(g6_snapshot_count "${out}")" -ge 1 ] 2>/dev/null; then return 0; fi
-    [ "$(docker inspect -f '{{.State.Running}}' "${c}" 2>/dev/null)" = "true" ] || { echo "G6: FAIL — ${c} exited before populating a snapshot (exit=$(docker inspect -f '{{.State.ExitCode}}' "${c}" 2>/dev/null))" >&2; docker logs --tail 40 "${c}" >&2 2>&1 || true; return 1; }
+    [ "$(zipcount "${expdir}")" -gt "${base}" ] 2>/dev/null && return 0
+    [ "$(docker inspect -f '{{.State.Running}}' "${c}" 2>/dev/null)" = "true" ] \
+      || { echo "G6: FAIL — ${c} exited before collecting (exit=$(docker inspect -f '{{.State.ExitCode}}' "${c}" 2>/dev/null))" >&2; docker logs --tail 40 "${c}" >&2 2>&1 || true; return 1; }
     sleep 2
   done
-  echo "G6: FAIL — ${c} never produced a snapshot (collection did not populate the volume)" >&2
-  docker logs --tail 40 "${c}" >&2 2>&1 || true
-  return 1
+  echo "G6: FAIL — ${c} never produced an export (collection did not populate the volume)" >&2
+  docker logs --tail 40 "${c}" >&2 2>&1 || true; return 1
 }
 
 upgrade_leg() { # label historical_image
@@ -213,45 +255,48 @@ upgrade_leg() { # label historical_image
   VOLUMES="${VOLUMES} ${vol}"; containers="${containers} ${oldc} ${newc}"
   docker volume create "${vol}" >/dev/null
 
+  # per-leg export dir (run_signals mounts the ${exportdir} global) so the export-zip
+  # liveness signal is isolated per leg; writable by the container uid.
+  exportdir="${work}/exp-${label}"; mkdir -p "${exportdir}"; sudo chown "${SIGNALS_UID}:${SIGNALS_UID}" "${exportdir}" 2>/dev/null || true
+
   echo "=== G6[${label}]: populate ${old} on a real named volume ==="
   run_signals "${oldc}" "${old}" 38101 "${vol}" || return 1
   api_ready "${oldc}" 38101 || { echo "G6[${label}]: FAIL — historical ${label} API never ready" >&2; docker logs --tail 40 "${oldc}" >&2 2>&1 || true; return 1; }
-  wait_populated "${oldc}" "${pre}" || return 1
-  # ESTABLISH pre-upgrade state WHILE the historical container still runs.
-  echo "G6[${label}]: pre-upgrade state — instance=$(g6_instance_id "${pre}") targets=$(g6_target_fp "${pre}" | tr '\n' ';') snapshots=$(g6_snapshot_count "${pre}")"
-  curl -fsS -o /dev/null -H "Authorization: Bearer ${TOKEN}" "http://127.0.0.1:38101/status" || { echo "G6[${label}]: FAIL — historical authenticated API not reachable pre-upgrade" >&2; return 1; }
+  wait_export_grew "${oldc}" "${exportdir}" 0 || return 1
 
-  echo "=== G6[${label}]: stop historical, start candidate on the SAME volume ==="
-  docker rm -f "${oldc}" >/dev/null 2>&1 || true
+  echo "=== G6[${label}]: GRACEFUL stop historical (writer-quiesced consistent capture) ==="
+  db_capture_consistent "${oldc}" "${pre}" || return 1
+  # populated-state gate: an empty-volume 'upgrade' is never a pass.
+  { [ -n "$(g6_instance_id "${pre}")" ] && [ "$(g6_snapshot_count "${pre}")" -ge 1 ]; } \
+    || { echo "G6[${label}]: FAIL — historical install not populated (instance_id/snapshots absent in the consistent pre-state)" >&2; return 1; }
+  echo "G6[${label}]: pre-upgrade state — instance=$(g6_instance_id "${pre}") targets=$(g6_target_fp "${pre}" | tr '\n' ';') snapshots=$(g6_snapshot_count "${pre}")"
+
+  echo "=== G6[${label}]: start candidate on the SAME volume ==="
+  local prezips; prezips="$(zipcount "${exportdir}")"
   run_signals "${newc}" "${CANDIDATE_IMAGE_DIGEST}" 38102 "${vol}" || return 1
   api_ready "${newc}" 38102 || { echo "G6[${label}]: FAIL — candidate did not become ready after upgrade (migration/startup failure)" >&2; docker logs --tail 60 "${newc}" >&2 2>&1 || true; return 1; }
-  # authenticated API + readyz
   curl -fsS -o /dev/null "http://127.0.0.1:38102/readyz" || { echo "G6[${label}]: FAIL — candidate /readyz not ready post-upgrade" >&2; return 1; }
   curl -fsS -o /dev/null -H "Authorization: Bearer ${TOKEN}" "http://127.0.0.1:38102/status" || { echo "G6[${label}]: FAIL — candidate authenticated API not reachable post-upgrade" >&2; return 1; }
-  db_copy_out "${newc}" "${post}" || { echo "G6[${label}]: FAIL — cannot read candidate DB post-upgrade" >&2; return 1; }
-  assert_migrated   "${label}" "${post}" || return 1
-  assert_preserved  "${label}" "${pre}" "${post}" || return 1
 
   echo "G6[${label}]: candidate collects + exports post-upgrade (new snapshot on the migrated store)"
   curl -fsS -o /dev/null -X POST -H "Authorization: Bearer ${TOKEN}" "http://127.0.0.1:38102/collect/now" 2>/dev/null || true
-  local base; base="$(g6_snapshot_count "${post}")"
-  local grew=""
-  for _ in $(seq 1 30); do
-    db_copy_out "${newc}" "${post}"
-    [ "$(g6_snapshot_count "${post}")" -gt "${base}" ] && { grew=1; break; }
-    sleep 2
-  done
-  [ -n "${grew}" ] || { echo "G6[${label}]: FAIL — candidate produced no NEW snapshot after upgrade (collection broken post-migration)" >&2; return 1; }
-  [ -n "$(sudo find "${exportdir}" -maxdepth 1 -name '*.zip' -type f 2>/dev/null | head -1)" ] || { echo "G6[${label}]: FAIL — no export written post-upgrade" >&2; return 1; }
+  wait_export_grew "${newc}" "${exportdir}" "${prezips}" || { echo "G6[${label}]: FAIL — candidate produced no NEW export after upgrade (collection broken post-migration)" >&2; return 1; }
+
+  echo "=== G6[${label}]: GRACEFUL stop candidate (consistent post-upgrade capture) ==="
+  db_capture_consistent "${newc}" "${post}" || return 1
+  assert_migrated   "${label}" "${post}" || return 1
+  assert_preserved  "${label}" "${pre}" "${post}" || return 1
+  [ "$(g6_snapshot_count "${post}")" -gt "$(g6_snapshot_count "${pre}")" ] \
+    || { echo "G6[${label}]: FAIL — candidate recorded no new snapshot post-upgrade (post=$(g6_snapshot_count "${post}") <= pre=$(g6_snapshot_count "${pre}"))" >&2; return 1; }
 
   echo "G6[${label}]: restart candidate on the SAME volume — migration idempotent, no state loss"
-  docker restart "${newc}" >/dev/null
-  api_ready "${newc}" 38102 || { echo "G6[${label}]: FAIL — candidate not ready after restart on the same volume" >&2; return 1; }
-  db_copy_out "${newc}" "${post2}" || return 1
+  docker start "${newc}" >/dev/null 2>&1 || { echo "G6[${label}]: FAIL — candidate did not restart on the same volume" >&2; return 1; }
+  api_ready "${newc}" 38102 || { echo "G6[${label}]: FAIL — candidate not ready after restart on the same volume" >&2; docker logs --tail 40 "${newc}" >&2 2>&1 || true; return 1; }
+  db_capture_consistent "${newc}" "${post2}" || return 1
   assert_idempotent "${label}" "${post}" "${post2}" || return 1
   assert_preserved  "${label}" "${pre}" "${post2}" || return 1
-  docker rm -f "${newc}" >/dev/null 2>&1 || true
-  echo "G6[${label}]: PASS — ${old} -> candidate: migrated, state preserved, collect+export work, restart idempotent"
+  docker rm -f "${oldc}" "${newc}" >/dev/null 2>&1 || true
+  echo "G6[${label}]: PASS — ${old} -> candidate: migrated, state preserved, collect+export work, restart idempotent (consistent captures via graceful shutdown)"
 }
 
 echo "###### G6 DOCKER named-volume populated-upgrade acceptance vs ${CANDIDATE_IMAGE_DIGEST} ######"
@@ -265,14 +310,17 @@ EOF
 # Clean candidate install leg: fresh volume -> startup, migrate, collect, export, restart.
 echo "=== G6[clean]: clean candidate install on a fresh volume ==="
 clean_vol="g6vol-clean"; VOLUMES="${VOLUMES} ${clean_vol}"; containers="${containers} g6-clean"
+exportdir="${work}/exp-clean"; mkdir -p "${exportdir}"; sudo chown "${SIGNALS_UID}:${SIGNALS_UID}" "${exportdir}" 2>/dev/null || true
 docker volume create "${clean_vol}" >/dev/null
 run_signals g6-clean "${CANDIDATE_IMAGE_DIGEST}" 38103 "${clean_vol}" || exit 1
 api_ready g6-clean 38103 || { echo "G6[clean]: FAIL — clean candidate not ready" >&2; docker logs --tail 60 g6-clean >&2 2>&1 || true; exit 1; }
 curl -fsS -o /dev/null "http://127.0.0.1:38103/readyz" || { echo "G6[clean]: FAIL — clean /readyz" >&2; exit 1; }
-wait_populated g6-clean "${work}/clean.db" || exit 1
+wait_export_grew g6-clean "${exportdir}" 0 || exit 1
+db_capture_consistent g6-clean "${work}/clean.db" || exit 1          # graceful stop + integrity_check
 assert_migrated clean "${work}/clean.db" || exit 1
-docker restart g6-clean >/dev/null; api_ready g6-clean 38103 || { echo "G6[clean]: FAIL — clean restart not ready" >&2; exit 1; }
-db_copy_out g6-clean "${work}/clean2.db" || exit 1
+docker start g6-clean >/dev/null 2>&1 || { echo "G6[clean]: FAIL — clean restart did not start" >&2; exit 1; }
+api_ready g6-clean 38103 || { echo "G6[clean]: FAIL — clean restart not ready" >&2; exit 1; }
+db_capture_consistent g6-clean "${work}/clean2.db" || exit 1
 assert_idempotent clean "${work}/clean.db" "${work}/clean2.db" || exit 1
 echo "G6[clean]: PASS — clean candidate install: migrate + collect + export + idempotent restart"
 

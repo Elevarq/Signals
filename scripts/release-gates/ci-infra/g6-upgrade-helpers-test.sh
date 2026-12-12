@@ -72,5 +72,60 @@ DESC="empty-volume pre-state (no instance_id) REJECTED";          expect_fail as
 seed_db "${tmp}/post2_drift.db" "inst-ABC" "01SNAPA 01SNAPB 01SNAPC" "${POST_LEDGER} 012_unexpected.sql"
 DESC="ledger drift on restart REJECTED (not idempotent)";         expect_fail assert_idempotent drift "${tmp}/post.db" "${tmp}/post2_drift.db"
 
+# --- #966: TRANSACTIONALLY CONSISTENT SQLite capture via GRACEFUL SHUTDOWN --------
+# db_capture_consistent gracefully stops the writer (docker stop = SIGTERM, which
+# checkpoints the WAL on clean close), REJECTS a non-clean exit (SIGKILL/137) and a
+# still-running writer, and gates on PRAGMA integrity_check — never a live, possibly
+# torn file copy. (Defined after the source-guard, so grep the file.)
+dccbody="$(awk '/^db_capture_consistent\(\)/{f=1} f{print} /^}/{if(f)exit}' "${here}/provision-g6-upgrade.sh")"
+if printf '%s' "${dccbody}" | grep -q 'docker stop' \
+   && printf '%s' "${dccbody}" | grep -q 'integrity_check'; then
+  ok "db_capture_consistent graceful-stops the writer + gates on PRAGMA integrity_check (#966)"
+else
+  bad "db_capture_consistent does not graceful-stop + integrity_check (#966)"
+fi
+if printf '%s' "${dccbody}" | grep -q '137' && printf '%s' "${dccbody}" | grep -q 'State.Running'; then
+  ok "db_capture_consistent fails closed on a forced kill (137) / still-running writer (#966)"
+else
+  bad "db_capture_consistent does not reject SIGKILL/still-running capture (#966)"
+fi
+# No live file-copy of the running DB remains in the capture path (the rejected approach).
+if ! printf '%s' "${dccbody}" | grep -q 'db_copy_out'; then
+  ok "capture path uses graceful shutdown, not a live file-copy helper (#966)"
+else
+  bad "capture path still references the live-copy helper (#966)"
+fi
+# Behavioural (concurrent-write/checkpoint consistency): a WAL-mode DB with an OPEN
+# writer + uncheckpointed commits leaves the main file inconsistent/empty — a naive
+# live copy is NOT trustworthy (the reviewer's concern). A capture taken AFTER a
+# graceful close (the daemon checkpoints the WAL on SIGTERM) is integrity-ok + complete.
+waltmp="$(mktemp -d)"
+python3 - "${waltmp}" <<'PY'
+import sqlite3, shutil, os, sys
+d = sys.argv[1]; live = os.path.join(d, "live.db")
+c = sqlite3.connect(live)
+c.execute("PRAGMA journal_mode=WAL"); c.execute("PRAGMA wal_autocheckpoint=0")
+c.execute("CREATE TABLE snapshots(id TEXT)")
+c.execute("INSERT INTO snapshots VALUES('01SNAPX')"); c.commit()
+c.execute("INSERT INTO snapshots VALUES('01SNAPY')"); c.commit()   # concurrent write churn, WAL uncheckpointed
+shutil.copy(live, os.path.join(d, "live_copy.db"))                 # naive live main-file copy (mid-flight)
+c.execute("PRAGMA wal_checkpoint(TRUNCATE)"); c.close()            # GRACEFUL shutdown = checkpoint + close
+shutil.copy(live, os.path.join(d, "graceful.db"))                  # capture AFTER clean close
+PY
+live_mo="$(sqlite3 "${waltmp}/live_copy.db" 'SELECT COUNT(*) FROM snapshots' 2>/dev/null || echo MISSING)"
+g_ic="$(sqlite3 "${waltmp}/graceful.db" 'PRAGMA integrity_check;' 2>/dev/null | tail -1)"
+g_cnt="$(sqlite3 "${waltmp}/graceful.db" 'SELECT COUNT(*) FROM snapshots' 2>/dev/null || echo MISSING)"
+if [ "${live_mo}" != "2" ]; then
+  ok "behavioural: a live mid-write main-file copy is inconsistent/incomplete (got '${live_mo}', not 2) — why quiescing is required (#966)"
+else
+  bad "behavioural: live mid-write copy unexpectedly complete ('${live_mo}') — concurrent-consistency scenario not reproduced (#966)"
+fi
+if [ "${g_ic}" = "ok" ] && [ "${g_cnt}" = "2" ]; then
+  ok "behavioural: capture AFTER graceful close is integrity-ok + complete (integrity_check=${g_ic}, snapshots=${g_cnt}) (#966)"
+else
+  bad "behavioural graceful capture: integrity='${g_ic}' snapshots='${g_cnt}' (expected ok + 2)"
+fi
+rm -rf "${waltmp}"
+
 echo "G6-UPGRADE-HELPERS TEST: ${pass} passed, ${fail} failed"
 [ "${fail}" = 0 ] || exit 1
