@@ -62,7 +62,7 @@ fi
 
 # 5) Terminated container exit status captured BEFORE pod removal; pod disappearance
 #    is NOT accepted as graceful; a non-zero/137 exit fails.
-if printf '%s' "${code}" | grep -q 'state.terminated.exitCode' \
+if printf '%s' "${code}" | grep -qE 'state.*terminated|terminated.*exitCode' \
    && printf '%s' "${code}" | grep -qi 'removed before' \
    && printf '%s' "${code}" | grep -qE '\[ "\$\{ec\}" = "0" \]'; then
   ok "captures the terminated exit status BEFORE pod removal and rejects a non-graceful (137/SIGKILL) stop"
