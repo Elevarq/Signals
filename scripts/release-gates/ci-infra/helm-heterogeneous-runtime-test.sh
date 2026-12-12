@@ -122,23 +122,27 @@ kubectl -n "$ns" rollout status deploy/mysql --timeout=240s
 # before installing Signals. (PostgreSQL's POSTGRES_USER=signals is already a
 # superuser-equivalent owner of its DB, sufficient for the PG catalog here.)
 mypod="$(kubectl -n "$ns" get pod -l app=mysql -o jsonpath='{.items[0].metadata.name}')"
-echo "granting MySQL monitoring privileges (SELECT, PROCESS ON *.*) to 'signals'..."
-# Retry: the server is rolled out but may still be finishing its first-boot
-# grant tables; a few attempts cover the window without a fixed sleep.
+# The bare mysql Deployment has NO readiness probe, so `rollout status` returns
+# as soon as the container STARTS — but the mysql:8 entrypoint then runs a
+# first-boot init (temporary server, create db/user) during which mysqld is NOT
+# yet accepting connections on 3306. Wait for a real `SELECT 1` to succeed
+# before granting, with a window that covers the full init (observed ~60-90s on
+# a cold node), not a fixed short sleep.
+echo "waiting for mysqld to accept connections, then granting monitoring privileges (SELECT, PROCESS ON *.*) to 'signals'..."
 granted=0
 grant_sql="GRANT SELECT, PROCESS ON *.* TO 'signals'@'%'; FLUSH PRIVILEGES;"
-for _ in 1 2 3 4 5 6; do
+for _ in $(seq 1 40); do
   # The root password lives in the pod env; the client reads it via MYSQL_PWD so
   # it never appears on the command line. SQL is piped on stdin (no nested quoting).
   # SC2016: $MYSQL_ROOT_PASSWORD must expand in the POD's shell, not locally.
   # shellcheck disable=SC2016
   if printf '%s\n' "$grant_sql" | kubectl -n "$ns" exec -i "$mypod" -c mysql -- \
-      sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot' >/dev/null 2>&1; then
+      sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot --protocol=TCP -h127.0.0.1' >/dev/null 2>&1; then
     granted=1; break
   fi
   sleep 5
 done
-[ "$granted" -eq 1 ] || { echo "FAIL: could not grant MySQL monitoring privileges"; kubectl -n "$ns" logs "$mypod" -c mysql --tail=40 || true; exit 1; }
+[ "$granted" -eq 1 ] || { echo "FAIL: could not grant MySQL monitoring privileges (mysqld never accepted a connection)"; kubectl -n "$ns" logs "$mypod" -c mysql --tail=60 || true; exit 1; }
 echo "MySQL monitoring grants applied"
 
 # --- install the chart with the heterogeneous config ------------------------
@@ -147,13 +151,18 @@ echo "MySQL monitoring grants applied"
 # target) and a MySQL target whose engine MUST be honoured; its password comes
 # from an env var supplied through extraEnv (the list-target password path).
 #
-# The in-cluster test databases serve plaintext (no server TLS), so every target
-# uses sslmode=disable. The daemon hard-rejects an insecure sslmode even in a
-# non-prod env unless SIGNALS_ALLOW_INSECURE_PG_TLS=true (ValidateProdTLS,
-# config.go) — without it the pod crash-loops at config validation
-# ("sslmode=disable is insecure; set SIGNALS_ALLOW_INSECURE_PG_TLS=true"). Pass
-# that flag via extraEnv; this is an acceptance harness against throwaway
-# plaintext DBs, never a production posture.
+# Two test-harness allowances, both via extraEnv, both scoped to these throwaway
+# in-cluster DBs and NEVER a production posture:
+#   - SIGNALS_ALLOW_INSECURE_PG_TLS=true: the test DBs serve plaintext, so every
+#     target uses sslmode=disable. The daemon hard-rejects an insecure sslmode
+#     even in a non-prod env without this override (ValidateProdTLS, config.go) —
+#     the pod otherwise crash-loops at config validation.
+#   - SIGNALS_ALLOW_UNSAFE_ROLE=true: the postgres:17 container's POSTGRES_USER
+#     ('signals') is a SUPERUSER, and the collector hard-blocks collection for a
+#     superuser/replication/bypassrls role (internal/collector/rolecheck.go) —
+#     without this override both PostgreSQL targets would connect but never
+#     collect (no snapshot => never reaching 3/3). A real deployment uses a
+#     least-privilege NOSUPERUSER monitoring role instead.
 image_args=()
 if [ -n "${SIGNALS_IMAGE:-}" ]; then
   image_args=(--set "image.repository=${SIGNALS_IMAGE%%:*}" --set "image.tag=${SIGNALS_IMAGE##*:}")
@@ -208,7 +217,9 @@ if ! helm install "$rel" "$chart" -n "$ns" --wait --timeout 240s "${image_args[@
   --set "extraEnv[0].valueFrom.secretKeyRef.name=my-secret" \
   --set "extraEnv[0].valueFrom.secretKeyRef.key=password" \
   --set "extraEnv[1].name=SIGNALS_ALLOW_INSECURE_PG_TLS" \
-  --set-string "extraEnv[1].value=true"; then
+  --set-string "extraEnv[1].value=true" \
+  --set "extraEnv[2].name=SIGNALS_ALLOW_UNSAFE_ROLE" \
+  --set-string "extraEnv[2].value=true"; then
   diag_signals
   echo "FAIL: signals install/rollout did not reach Ready — see diagnostics above"
   exit 1
