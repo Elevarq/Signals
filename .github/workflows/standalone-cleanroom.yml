@@ -1,0 +1,64 @@
+name: Standalone Clean-Room (#947)
+
+# #947 — standalone clean-room acceptance for Elevarq Signals.
+#
+# PERMANENT BOUNDARY (authoritative): Signals is independent BSD-3 OSS. This
+# clean-room MUST use NO commercial dependency — no Analyzer / Insight /
+# Workbench, no commercial license, no Elevarq account, and NO
+# registry.elevarq.com credentials. Standalone Signals installs by pulling the
+# candidate image ANONYMOUSLY from public ghcr (issue #947's registry.elevarq
+# onboarding note is SUPERSEDED by this boundary).
+#
+# The runner is the clean room: a stock ubuntu-24.04 GitHub-hosted runner with
+# NO secrets, NO packages:write, NO environment. The install uses only the
+# PUBLISHED candidate image + the documented config — never a source build of
+# signals. The repo checkout is present solely for the harness script.
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_digest:
+        description: "Candidate image digest (ghcr.io/elevarq/signals@sha256:...). Empty = immutable candidate #8."
+        required: false
+        type: string
+  pull_request:
+    paths:
+      - ".github/workflows/standalone-cleanroom.yml"
+      - "scripts/release-gates/ci-infra/standalone-cleanroom.sh"
+      - "deploy/helm/signals/**"
+
+# No secrets. No packages:write. No environment. Read-only is all the
+# clean-room needs: everything is pulled anonymously from public ghcr.
+permissions:
+  contents: read
+
+concurrency:
+  group: standalone-cleanroom-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  docker-cleanroom:
+    name: Docker clean-room (3 targets, candidate #8)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout (harness script only — NOT an install dependency)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Run standalone clean-room (Docker)
+        env:
+          IMAGE_DIGEST: ${{ inputs.image_digest }}
+        run: bash scripts/release-gates/ci-infra/standalone-cleanroom.sh docker "$IMAGE_DIGEST"
+
+  helm-cleanroom:
+    name: Helm clean-room on kind (3 targets, candidate #8)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout (harness script only — NOT an install dependency)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Install Kubernetes tooling (kind / kubectl / helm)
+        uses: helm/kind-action@a1b0e391336a6ee6713a0583f8c6240d70863de3  # v1.12.0
+        with:
+          install_only: true
+      - name: Run standalone clean-room (Helm on kind)
+        env:
+          IMAGE_DIGEST: ${{ inputs.image_digest }}
+        run: bash scripts/release-gates/ci-infra/standalone-cleanroom.sh helm "$IMAGE_DIGEST"

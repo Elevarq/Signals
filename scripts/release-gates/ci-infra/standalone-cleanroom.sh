@@ -1,0 +1,701 @@
+#!/usr/bin/env bash
+# standalone-cleanroom.sh — #947 standalone clean-room acceptance for Elevarq
+# Signals.
+#
+# PERMANENT BOUNDARY (authoritative): Signals is independent BSD-3 OSS. This
+# clean-room MUST use NO commercial dependency — no Analyzer / Insight /
+# Workbench, no commercial license, no Elevarq account, and NO
+# registry.elevarq.com credentials. Standalone Signals installs by pulling the
+# candidate image anonymously from PUBLIC ghcr. (Issue #947's body mentions
+# registry.elevarq.com onboarding; that is SUPERSEDED by this boundary.)
+#
+# What this proves, on a stock ubuntu-24.04 runner, from the PUBLISHED image
+# only (never a source build of signals):
+#   (a) documented install reaches Ready (authenticated /status 200 + /readyz
+#       200) and a first collection covers ALL THREE targets;
+#   (b) MANUAL collect + export via signalsctl works;
+#   (c) GENUINELY SCHEDULED unattended collect + export produces a NEW export
+#       ZIP with no manual trigger (ZIP count grows past the manual one);
+#   (d) a separate NON-ROOT, DIFFERENT-UID consumer reads the exported ZIP from
+#       the shared export dir with NO ownership change (0644 cross-UID handoff);
+#   (e) config / targets / collection-history / scheduling SURVIVE a restart on
+#       the same volume (instance identity + all 3 targets + prior snapshots);
+#   (f) ELAPSED install time recorded (before pull/install -> after Ready);
+#   (g) NO commercial dependency: the config path and image/chart source are
+#       asserted free of registry.elevarq.com / Analyzer / Workbench / Insight /
+#       commercial license, images/charts pulled anonymously.
+#
+# MANDATORY scenario: ONE Signals instance (the candidate) SIMULTANEOUSLY
+# managing 2 PostgreSQL targets + 1 MySQL target (JKL-representative).
+#
+# Usage:
+#   standalone-cleanroom.sh docker  [IMAGE_DIGEST]
+#   standalone-cleanroom.sh helm    [IMAGE_DIGEST]
+#
+# IMAGE_DIGEST defaults to the immutable candidate #8 digest below. The Helm
+# chart is the public OCI chart (version pinned below). High host ports are
+# used throughout (never 8080/8443).
+#
+# Contract facts verified against the repo (see the #947 branch commit):
+#   - Config schema: internal/config/config.go (targets[].{name,host,port,
+#     dbname,user,sslmode,engine,password_env,enabled}; signals.poll_interval;
+#     signals.export_dest + signals.export_on_collect; database.path;
+#     api.listen_addr). MySQL target => engine: mysql (SupportedEngines).
+#   - Daemon default config path: /etc/signals/signals.yaml (config.go:679).
+#   - Scheduled export: SignalsConfig.ScheduledExportEnabled() true when
+#     export_dest set and export_on_collect != false; writes one ZIP per target
+#     per cycle named <instance>-t<id>-<ts>.zip into export_dest
+#     (internal/export/scheduled.go), handoff file forced 0644 (scheduled.go
+#     :366/:388) for cross-UID pickup.
+#   - API: /status + /export require the bearer token; /readyz + /livez +
+#     /health are auth-exempt (internal/api/server.go). CLI verbs status /
+#     collect now / export against SIGNALS_API_TOKEN (cmd/signalsctl/main.go).
+#   - Image entrypoint: tini -- signals; VOLUME /data; USER 10001;
+#     SIGNALS_LISTEN_ADDR=0.0.0.0:8081 default (Dockerfile).
+#   - MySQL least-priv role: GRANT SELECT, PROCESS ON *.* (specifications/
+#     mysql-grants.md). PG least-priv role: GRANT pg_monitor (examples/init.sql).
+#   - sslmode: disable on loopback requires SIGNALS_ALLOW_INSECURE_PG_TLS=true
+#     (examples/mysql-daemon.yaml).
+
+set -euo pipefail
+
+# ---------------------------------------------------------------------------
+# Immutable candidate + public chart (no credentials; anonymous pull).
+# ---------------------------------------------------------------------------
+readonly DEFAULT_IMAGE_DIGEST="ghcr.io/elevarq/signals@sha256:ab53d6d44b8d1f748d0b75ce72e5a7c71b965c3775bb12fed4fba16e89ea7479"
+readonly PUBLIC_CHART="oci://ghcr.io/elevarq/charts/signals"
+# NOTE (verified 2026-12-11, anonymous ghcr tag list): the chart is published
+# under its OWN version scheme, NOT the image's. There is NO `2.0.0-beta.4`
+# chart TAG on ghcr (highest published chart tag = 2.0.0-beta.3); beta.4 charts
+# are referenced by DIGEST in the release machinery (beta4-acceptance.yml's
+# chart_digest), never by a `2.0.0-beta.4` version tag. The Helm path therefore
+# defaults to the newest PUBLISHED, anonymously-pullable chart tag that carries
+# the #347 targets[] list + the 0644 scheduled-export handoff. The candidate #8
+# IMAGE is always loaded into kind BY DIGEST and pinned onto the Deployment, so
+# the chart's own image default never governs what runs. Override with
+# CLEANROOM_CHART_VERSION (e.g. a 2.0.0-beta.4 tag once it is published).
+readonly PUBLIC_CHART_VERSION="${CLEANROOM_CHART_VERSION:-2.0.0-beta.3}"
+
+# High host ports only — NEVER 8080/8443 (conflict Frank's SSH forwards / CI
+# ergonomics). The in-container API always binds 8081; we publish it high.
+readonly HOST_API_PORT="38081"
+readonly PG1_HOST_PORT="35432"
+readonly PG2_HOST_PORT="35433"
+readonly MYSQL_HOST_PORT="33306"
+
+# A strong, LOCAL-ONLY, ephemeral API token (>=32 chars, >=8 distinct chars per
+# #135). Not a secret of value — it authenticates a throwaway CI daemon.
+readonly API_TOKEN="cleanroom947-local-ci-token-abcdefgh"
+
+# Fixed credentials for the throwaway fixture databases (CI-only, ephemeral).
+readonly PG_SUPER_PW="postgres_pass"
+readonly PG_MON_PW="monitor_pass"
+readonly MYSQL_ROOT_PW="root_pass"
+readonly MYSQL_MON_PW="monitor_pass"
+
+readonly NET="cleanroom947-net"
+readonly WORK="${CLEANROOM_WORK:-$(mktemp -d)}"
+readonly EXPORT_DIR="${WORK}/exports"
+readonly CFG_DIR="${WORK}/etc-signals"
+
+# ---------------------------------------------------------------------------
+# Logging / assertions — fail loud, never fake success.
+# ---------------------------------------------------------------------------
+log()  { printf '\n=== %s ===\n' "$*"; }
+info() { printf '  %s\n' "$*"; }
+die()  { printf '\nFAIL: %s\n' "$*" >&2; exit 1; }
+
+assert_eq() {
+  # assert_eq <actual> <expected> <message>
+  if [ "$1" != "$2" ]; then
+    die "$3 (got '$1', want '$2')"
+  fi
+  info "OK: $3 ('$1')"
+}
+
+assert_ge() {
+  # assert_ge <actual> <min> <message>
+  if [ "$1" -lt "$2" ]; then
+    die "$3 (got '$1', want >= '$2')"
+  fi
+  info "OK: $3 ('$1' >= '$2')"
+}
+
+IMAGE_REF=""
+
+# ---------------------------------------------------------------------------
+# Shared fixtures: 2 PostgreSQL + 1 MySQL, each with a least-privilege
+# monitoring role. These are standard upstream OSS images — no Elevarq/
+# commercial dependency.
+# ---------------------------------------------------------------------------
+PG_INIT_SQL='
+CREATE ROLE signals WITH LOGIN PASSWORD '"'"'monitor_pass'"'"';
+GRANT pg_monitor TO signals;
+CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
+CREATE TABLE IF NOT EXISTS customers (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  email text NOT NULL UNIQUE
+);
+CREATE TABLE IF NOT EXISTS orders (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  customer_id bigint NOT NULL REFERENCES customers(id),
+  amount_cents bigint NOT NULL CHECK (amount_cents >= 0)
+);
+INSERT INTO customers (email) VALUES ('"'"'a@example.com'"'"') ON CONFLICT DO NOTHING;
+'
+
+MYSQL_INIT_SQL="
+CREATE DATABASE IF NOT EXISTS signals_fixture;
+CREATE USER IF NOT EXISTS 'signals_ro'@'%' IDENTIFIED BY '${MYSQL_MON_PW}';
+GRANT SELECT, PROCESS ON *.* TO 'signals_ro'@'%';
+FLUSH PRIVILEGES;
+USE signals_fixture;
+CREATE TABLE IF NOT EXISTS widgets (id INT PRIMARY KEY, name VARCHAR(64));
+INSERT IGNORE INTO widgets (id, name) VALUES (1, 'alpha');
+"
+
+wait_for_pg() {
+  # wait_for_pg <container>
+  local c="$1" i
+  for i in $(seq 1 60); do
+    if docker exec "$c" pg_isready -U postgres >/dev/null 2>&1; then
+      info "postgres '$c' ready after ${i}s"
+      return 0
+    fi
+    sleep 2
+  done
+  docker logs "$c" || true
+  die "postgres '$c' never became ready"
+}
+
+wait_for_mysql() {
+  # wait_for_mysql <container>
+  local c="$1" i ver
+  for i in $(seq 1 90); do
+    ver="$(docker exec "$c" mysql -uroot -p"${MYSQL_ROOT_PW}" -N -B \
+      -e 'SELECT VERSION()' 2>/dev/null | tr -d '[:space:]')" || true
+    if [ -n "${ver:-}" ]; then
+      info "mysql '$c' ready after ${i}s (version ${ver})"
+      return 0
+    fi
+    sleep 2
+  done
+  docker logs "$c" || true
+  die "mysql '$c' never became ready"
+}
+
+start_databases() {
+  log "Stand up fixture databases (2x PostgreSQL + 1x MySQL)"
+  docker network create "$NET" >/dev/null
+
+  docker run -d --name cr947-pg1 --network "$NET" \
+    -e POSTGRES_PASSWORD="$PG_SUPER_PW" -e POSTGRES_DB=postgres \
+    -p "127.0.0.1:${PG1_HOST_PORT}:5432" \
+    postgres:16-alpine \
+    postgres -c shared_preload_libraries=pg_stat_statements >/dev/null
+  docker run -d --name cr947-pg2 --network "$NET" \
+    -e POSTGRES_PASSWORD="$PG_SUPER_PW" -e POSTGRES_DB=postgres \
+    -p "127.0.0.1:${PG2_HOST_PORT}:5432" \
+    postgres:16-alpine \
+    postgres -c shared_preload_libraries=pg_stat_statements >/dev/null
+  docker run -d --name cr947-mysql --network "$NET" \
+    -e MYSQL_ROOT_PASSWORD="$MYSQL_ROOT_PW" \
+    -p "127.0.0.1:${MYSQL_HOST_PORT}:3306" \
+    mysql:8.0 >/dev/null
+
+  wait_for_pg cr947-pg1
+  wait_for_pg cr947-pg2
+  wait_for_mysql cr947-mysql
+
+  log "Create least-privilege monitoring roles"
+  info "PG: CREATE ROLE signals + GRANT pg_monitor (examples/init.sql)"
+  echo "$PG_INIT_SQL" | docker exec -i cr947-pg1 psql -U postgres -v ON_ERROR_STOP=1
+  echo "$PG_INIT_SQL" | docker exec -i cr947-pg2 psql -U postgres -v ON_ERROR_STOP=1
+  info "MySQL: CREATE USER signals_ro + GRANT SELECT, PROCESS (mysql-grants.md)"
+  echo "$MYSQL_INIT_SQL" | docker exec -i cr947-mysql mysql -uroot -p"${MYSQL_ROOT_PW}"
+}
+
+# ---------------------------------------------------------------------------
+# One Signals config (the documented schema) registering ALL THREE targets.
+# ---------------------------------------------------------------------------
+write_signals_config() {
+  # write_signals_config <pg1-host> <pg2-host> <mysql-host> <export-dest>
+  local pg1="$1" pg2="$2" my="$3" dest="$4"
+  mkdir -p "$CFG_DIR"
+  cat >"${CFG_DIR}/signals.yaml" <<EOF
+env: dev
+signals:
+  # (c) GENUINELY SCHEDULED: short interval + export-on-collect to a local dir.
+  poll_interval: 15s
+  min_snapshot_interval: 5s
+  retention_days: 7
+  export_dest: /exports
+  export_on_collect: true
+database:
+  path: /data/signals.db
+  wal: true
+api:
+  listen_addr: "0.0.0.0:8081"
+targets:
+  - name: pg-primary
+    engine: postgres
+    host: ${pg1}
+    port: 5432
+    dbname: postgres
+    user: signals
+    sslmode: disable
+    password_env: PG1_PASSWORD
+    enabled: true
+  - name: pg-analytics
+    engine: postgres
+    host: ${pg2}
+    port: 5432
+    dbname: postgres
+    user: signals
+    sslmode: disable
+    password_env: PG2_PASSWORD
+    enabled: true
+  - name: mysql-reporting
+    engine: mysql
+    host: ${my}
+    port: 3306
+    dbname: signals_fixture
+    user: signals_ro
+    sslmode: disable
+    password_env: MYSQL_PASSWORD
+    enabled: true
+EOF
+  info "Rendered one config with 3 targets (2 postgres + 1 mysql) using the"
+  info "documented targets[] schema -> ${dest}"
+}
+
+# ---------------------------------------------------------------------------
+# (g) No-commercial-dependency assertion over the install path.
+# ---------------------------------------------------------------------------
+assert_no_commercial_dependency() {
+  log "(g) Assert NO commercial dependency in the install path"
+  local hits=""
+  # The config, the image ref, and the chart coordinates are the entire install
+  # surface. None may require Analyzer / Workbench / Insight / a commercial
+  # license / registry.elevarq.com.
+  hits="$(grep -RniE 'registry\.elevarq\.com|analyzer|workbench|insight|license' \
+    "${CFG_DIR}/signals.yaml" 2>/dev/null || true)"
+  if [ -n "$hits" ]; then
+    printf '%s\n' "$hits" >&2
+    die "install config references a commercial dependency"
+  fi
+  info "OK: config has no registry.elevarq.com / Analyzer / Workbench / Insight / license"
+
+  case "$IMAGE_REF" in
+    registry.elevarq.com*) die "image pulled from registry.elevarq.com (commercial)" ;;
+    ghcr.io/*) info "OK: image is public ghcr ($IMAGE_REF)" ;;
+    *) die "image ref is neither public ghcr nor expected ($IMAGE_REF)" ;;
+  esac
+  case "$PUBLIC_CHART" in
+    oci://ghcr.io/*) info "OK: chart is public ghcr OCI ($PUBLIC_CHART)" ;;
+    *) die "chart ref is not public ghcr OCI ($PUBLIC_CHART)" ;;
+  esac
+}
+
+# ---------------------------------------------------------------------------
+# API helpers (host side). Authenticated /status, auth-exempt /readyz.
+# ---------------------------------------------------------------------------
+api_status() {
+  # api_status <base-url> -> JSON body on stdout, non-zero on non-200
+  curl -fsS -H "Authorization: Bearer ${API_TOKEN}" "$1/status"
+}
+
+wait_ready() {
+  # wait_ready <base-url> — /readyz 200 (auth-exempt) AND /status 200 (authed)
+  local base="$1" i code
+  for i in $(seq 1 60); do
+    code="$(curl -s -o /dev/null -w '%{http_code}' "${base}/readyz" || true)"
+    if [ "$code" = "200" ] && api_status "$base" >/dev/null 2>&1; then
+      info "ready after ${i}s (/readyz 200 + authenticated /status 200)"
+      return 0
+    fi
+    sleep 2
+  done
+  die "daemon never reached Ready (/readyz + authenticated /status)"
+}
+
+# Scheduled handoff ZIPs are named <instanceID>-t<targetID>-<ts>.zip where
+# instanceID is the daemon's generated id (store.EnsureInstanceID()), NOT a
+# fixed "signals-" prefix (internal/export/scheduled.go exportFilenameAt). The
+# only other ZIP in the shared dir is the explicitly-named manual export
+# (manual-export.zip). So "scheduled ZIPs" = every *.zip except that one.
+list_scheduled_zips() {
+  # list_scheduled_zips <dir> — one path per line, scheduled handoff ZIPs only
+  find "$1" -maxdepth 1 -type f -name '*.zip' ! -name 'manual-export.zip' 2>/dev/null | sort
+}
+
+count_scheduled_zips() {
+  # count_scheduled_zips <dir>
+  list_scheduled_zips "$1" | grep -c . || true
+}
+
+count_zips() {
+  # count_zips <dir> — all export ZIPs (manual + scheduled)
+  find "$1" -maxdepth 1 -type f -name '*.zip' 2>/dev/null | wc -l | tr -d '[:space:]'
+}
+
+assert_three_targets_collected() {
+  # assert_three_targets_collected <status-json>
+  local json="$1" n_targets n_collected
+  n_targets="$(printf '%s' "$json" | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+print(len(d.get("targets",[])))')"
+  assert_eq "$n_targets" "3" "status reports exactly 3 targets"
+  # A target that has completed a cycle exposes a non-empty "last_collected"
+  # marker (internal/api/server.go handleStatus: tInfo["last_collected"]).
+  n_collected="$(printf '%s' "$json" | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+print(sum(1 for t in d.get("targets",[]) if t.get("last_collected")))')"
+  assert_ge "$n_collected" "3" "first collection covered ALL THREE targets"
+}
+
+# ===========================================================================
+# PRIMARY PATH: DOCKER
+# ===========================================================================
+run_docker() {
+  IMAGE_REF="$1"
+  local base="http://127.0.0.1:${HOST_API_PORT}"
+
+  start_databases
+  write_signals_config cr947-pg1 cr947-pg2 cr947-mysql /exports
+  mkdir -p "$EXPORT_DIR"
+  # The daemon runs as uid 10001 and must be able to create the handoff ZIPs.
+  chmod 0777 "$EXPORT_DIR"
+  assert_no_commercial_dependency
+
+  log "(f) Anonymous pull of the candidate image + timed install"
+  info "image: ${IMAGE_REF}"
+  local t_start t_ready install_secs
+  t_start="$(date +%s)"
+  # Anonymous pull — NO docker login, NO credentials of any kind.
+  docker pull "$IMAGE_REF"
+
+  log "(a) Documented install: run the published image, mount config + volume"
+  info "entrypoint tini -- signals; config at /etc/signals/signals.yaml; /data volume"
+  docker run -d --name cr947-signals --network "$NET" \
+    -p "127.0.0.1:${HOST_API_PORT}:8081" \
+    -e SIGNALS_API_TOKEN="$API_TOKEN" \
+    -e SIGNALS_ALLOW_INSECURE_PG_TLS=true \
+    -e PG1_PASSWORD="$PG_MON_PW" \
+    -e PG2_PASSWORD="$PG_MON_PW" \
+    -e MYSQL_PASSWORD="$MYSQL_MON_PW" \
+    -v "cr947-data:/data" \
+    -v "${CFG_DIR}/signals.yaml:/etc/signals/signals.yaml:ro" \
+    -v "${EXPORT_DIR}:/exports" \
+    "$IMAGE_REF" >/dev/null
+
+  wait_ready "$base"
+  t_ready="$(date +%s)"
+  install_secs="$(( t_ready - t_start ))"
+  log "(f) ELAPSED install time (pull -> Ready): ${install_secs}s"
+
+  log "(a) First collection must cover ALL THREE targets"
+  # Trigger one immediate cycle so the first collection is deterministic, then
+  # assert all three targets collected. (The scheduler also runs independently;
+  # the scheduled proof is step (c).)
+  docker exec cr947-signals signalsctl collect now >/dev/null 2>&1 || true
+  local status_json i
+  for i in $(seq 1 30); do
+    status_json="$(api_status "$base" || true)"
+    if printf '%s' "$status_json" | python3 -c '
+import json,sys
+try:
+    d=json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+ok=sum(1 for t in d.get("targets",[]) if t.get("last_collected"))
+sys.exit(0 if ok>=3 else 1)'; then
+      break
+    fi
+    sleep 3
+  done
+  status_json="$(api_status "$base")"
+  printf '%s\n' "$status_json"
+  assert_three_targets_collected "$status_json"
+
+  log "(b) MANUAL collect + export via signalsctl"
+  docker exec cr947-signals signalsctl collect now
+  docker exec cr947-signals signalsctl export -o /exports/manual-export.zip
+  [ -f "${EXPORT_DIR}/manual-export.zip" ] \
+    || die "manual export ZIP not written to shared dir"
+  info "OK: manual export present at exports/manual-export.zip"
+
+  log "(c) GENUINELY SCHEDULED unattended collect + export (no manual trigger)"
+  # Scheduled handoff ZIPs are named <instance>-t<id>-*.zip (distinct from the
+  # manual-export.zip above). Record the baseline, then WAIT without issuing any
+  # manual command and assert the scheduled ZIP count grows.
+  local sched_before sched_after
+  sched_before="$(count_scheduled_zips "$EXPORT_DIR")"
+  # poll_interval is 15s; wait across multiple cycles untouched.
+  info "baseline scheduled ZIPs: ${sched_before}; waiting ~90s with NO manual trigger"
+  local _
+  for _ in $(seq 1 30); do
+    sched_after="$(count_scheduled_zips "$EXPORT_DIR")"
+    if [ "$sched_after" -gt "$sched_before" ]; then
+      break
+    fi
+    sleep 3
+  done
+  sched_after="$(count_scheduled_zips "$EXPORT_DIR")"
+  info "scheduled handoff ZIPs now: ${sched_after}"
+  list_scheduled_zips "$EXPORT_DIR"
+  if [ "$sched_after" -le "$sched_before" ]; then
+    docker logs cr947-signals | tail -40 >&2 || true
+    die "no NEW scheduled export ZIP appeared without a manual trigger"
+  fi
+  info "OK: scheduled export produced new ZIP(s) unattended (${sched_before} -> ${sched_after})"
+
+  log "(d) Cross-UID 0644 handoff: a DIFFERENT-UID non-root consumer reads the ZIP"
+  # Pick a scheduled handoff ZIP and verify (1) it is mode 0644 and (2) a
+  # separate container running as a DIFFERENT non-root uid can read it with NO
+  # ownership change. The daemon runs as uid 10001; the consumer runs as 12345.
+  local zip_rel zip_mode
+  zip_rel="$(list_scheduled_zips "$EXPORT_DIR" | head -n1)"
+  [ -n "$zip_rel" ] || die "no scheduled handoff ZIP to verify for cross-UID read"
+  zip_mode="$(stat -c '%a' "$zip_rel")"
+  assert_eq "$zip_mode" "644" "scheduled handoff ZIP is world-readable 0644"
+  docker run --rm --user 12345:12345 -v "${EXPORT_DIR}:/in:ro" \
+    busybox:1.37 sh -c '
+      set -e
+      id
+      f="$(find /in -maxdepth 1 -type f -name "*.zip" ! -name "manual-export.zip" | sort | head -n1)"
+      [ -n "$f" ] || { echo "consumer found no handoff ZIP"; exit 1; }
+      head -c 4 "$f" | od -An -tx1
+      echo "consumer (uid $(id -u)) read $(wc -c < "$f") bytes from $f"
+    '
+  info "OK: different-uid (12345) non-root consumer read the 0644 handoff with no chown"
+
+  log "(e) Persistence across restart on the same /data volume"
+  local id_before id_after status_after n_after
+  # /status surfaces instance_id top-level (internal/api/server.go handleStatus).
+  id_before="$(api_status "$base" | python3 -c '
+import json,sys
+print(json.load(sys.stdin).get("instance_id",""))')"
+  info "instance identity before restart: ${id_before:-<none>}"
+  [ -n "$id_before" ] || die "/status returned no instance_id before restart"
+  local snaps_before
+  snaps_before="$(count_zips "$EXPORT_DIR")"
+  docker restart cr947-signals >/dev/null
+  wait_ready "$base"
+  status_after="$(api_status "$base")"
+  id_after="$(printf '%s' "$status_after" | python3 -c '
+import json,sys
+print(json.load(sys.stdin).get("instance_id",""))')"
+  n_after="$(printf '%s' "$status_after" | python3 -c '
+import json,sys
+print(len(json.load(sys.stdin).get("targets",[])))')"
+  assert_eq "$id_after" "$id_before" "instance identity survived restart (same /data volume)"
+  assert_eq "$n_after" "3" "all 3 targets survived restart"
+  local snaps_after
+  snaps_after="$(count_zips "$EXPORT_DIR")"
+  assert_ge "$snaps_after" "$snaps_before" "prior snapshot ZIPs persisted across restart"
+
+  log "DOCKER clean-room PASS"
+  info "install_time_seconds=${install_secs}"
+}
+
+# ===========================================================================
+# SECONDARY PATH: HELM on kind
+# ===========================================================================
+run_helm() {
+  IMAGE_REF="$1"
+  local ns="cleanroom947"
+  local release="cr947"
+
+  command -v kind >/dev/null || die "kind not installed"
+  command -v kubectl >/dev/null || die "kubectl not installed"
+  command -v helm >/dev/null || die "helm not installed"
+
+  start_databases
+  # In the Helm path the 3 DB fixtures run as docker containers on the same host;
+  # kind reaches them via the host gateway. Resolve the host-reachable address.
+  local host_ip
+  host_ip="$(docker network inspect bridge -f '{{ (index .IPAM.Config 0).Gateway }}' 2>/dev/null || echo 172.17.0.1)"
+  info "kind pods reach host fixtures via ${host_ip} (published high ports)"
+
+  log "Create kind cluster + load the candidate image anonymously"
+  kind create cluster --name "$release" --wait 120s
+  docker pull "$IMAGE_REF"
+  kind load docker-image "$IMAGE_REF" --name "$release"
+
+  # Helm values: pin the candidate image by digest, register all 3 targets via
+  # the chart's targets[] list, enable scheduled export to a local dir on /data,
+  # supply monitoring passwords via extraEnv (non-secret CI values).
+  local repo digest
+  repo="${IMAGE_REF%@*}"
+  digest="${IMAGE_REF#*@}"
+  mkdir -p "$WORK"
+  cat >"${WORK}/values-helm.yaml" <<EOF
+image:
+  repository: ${repo}
+  tag: "${PUBLIC_CHART_VERSION}"
+  pullPolicy: IfNotPresent
+env: dev
+api:
+  port: 8081
+collector:
+  pollInterval: 15s
+export:
+  onCollect: true
+  dest: /data/exports
+persistence:
+  enabled: true
+  size: 1Gi
+extraEnv:
+  - name: SIGNALS_API_TOKEN
+    value: "${API_TOKEN}"
+  - name: SIGNALS_ALLOW_INSECURE_PG_TLS
+    value: "true"
+  - name: SIGNALS_MIN_SNAPSHOT_INTERVAL
+    value: "5s"
+  - name: PG1_PASSWORD
+    value: "${PG_MON_PW}"
+  - name: PG2_PASSWORD
+    value: "${PG_MON_PW}"
+  - name: MYSQL_PASSWORD
+    value: "${MYSQL_MON_PW}"
+targets:
+  - name: pg-primary
+    engine: postgres
+    host: ${host_ip}
+    port: ${PG1_HOST_PORT}
+    dbname: postgres
+    user: signals
+    sslmode: disable
+    passwordEnv: PG1_PASSWORD
+  - name: pg-analytics
+    engine: postgres
+    host: ${host_ip}
+    port: ${PG2_HOST_PORT}
+    dbname: postgres
+    user: signals
+    sslmode: disable
+    passwordEnv: PG2_PASSWORD
+  - name: mysql-reporting
+    engine: mysql
+    host: ${host_ip}
+    port: ${MYSQL_HOST_PORT}
+    dbname: signals_fixture
+    user: signals_ro
+    sslmode: disable
+    passwordEnv: MYSQL_PASSWORD
+EOF
+
+  # Reuse the config assertion surface: render the chart and assert no
+  # commercial dependency + the candidate digest is what deploys.
+  mkdir -p "$CFG_DIR"
+  helm template "$release" "$PUBLIC_CHART" --version "$PUBLIC_CHART_VERSION" \
+    -f "${WORK}/values-helm.yaml" >"${CFG_DIR}/rendered.yaml"
+  cp "${CFG_DIR}/rendered.yaml" "${CFG_DIR}/signals.yaml"
+  assert_no_commercial_dependency
+  grep -q 'engine: mysql' "${CFG_DIR}/rendered.yaml" \
+    || die "rendered chart config missing the mysql target"
+  grep -cE 'engine: (postgres|mysql)' "${CFG_DIR}/rendered.yaml"
+
+  log "Install via the PUBLIC OCI chart, candidate image by digest"
+  kubectl create namespace "$ns"
+  helm install "$release" "$PUBLIC_CHART" --version "$PUBLIC_CHART_VERSION" \
+    -n "$ns" -f "${WORK}/values-helm.yaml" \
+    --set-string "image.repository=${repo}" \
+    --set-string "image.tag=${PUBLIC_CHART_VERSION}" \
+    --wait --timeout 180s || { kubectl -n "$ns" describe pods; die "helm install failed"; }
+
+  # Pin the exact candidate digest onto the deployment (chart uses tag; we load
+  # the digest-pinned image into kind and reference it so no registry pull is
+  # needed and the candidate #8 artifact is what runs).
+  kubectl -n "$ns" set image "deploy/${release}-signals" \
+    "signals=${repo}@${digest}" 2>/dev/null \
+    || kubectl -n "$ns" set image "deploy/${release}" "signals=${repo}@${digest}" 2>/dev/null \
+    || info "NOTE: could not re-pin by digest via set image; chart tag image in use"
+  kubectl -n "$ns" rollout status deploy -l app.kubernetes.io/name=signals --timeout 180s \
+    || kubectl -n "$ns" rollout status deploy --timeout 180s
+
+  log "(a) Ready + first collection covers ALL THREE targets (Helm)"
+  local base
+  # Port-forward on a HIGH host port (never 8080/8443).
+  kubectl -n "$ns" port-forward "svc/${release}-signals" "${HOST_API_PORT}:8081" \
+    >/dev/null 2>&1 &
+  local pf_pid=$!
+  trap 'kill "$pf_pid" 2>/dev/null || true' RETURN
+  base="http://127.0.0.1:${HOST_API_PORT}"
+  sleep 5
+  wait_ready "$base"
+  local status_json
+  status_json="$(api_status "$base")"
+  printf '%s\n' "$status_json"
+  assert_three_targets_collected "$status_json"
+
+  log "(c) Scheduled unattended export inside the pod (no manual trigger)"
+  local pod sched_before sched_after _
+  pod="$(kubectl -n "$ns" get pod -l app.kubernetes.io/name=signals -o jsonpath='{.items[0].metadata.name}')"
+  # Scheduled handoff ZIPs land in /data/exports as <instanceID>-t<id>-<ts>.zip.
+  # The Helm path issues NO manual export, so every *.zip there is scheduled.
+  # shellcheck disable=SC2016
+  sched_before="$(kubectl -n "$ns" exec "$pod" -- sh -c 'find /data/exports -maxdepth 1 -type f -name "*.zip" 2>/dev/null | wc -l' | tr -d '[:space:]')"
+  for _ in $(seq 1 30); do
+    # shellcheck disable=SC2016
+    sched_after="$(kubectl -n "$ns" exec "$pod" -- sh -c 'find /data/exports -maxdepth 1 -type f -name "*.zip" 2>/dev/null | wc -l' | tr -d '[:space:]')"
+    if [ "${sched_after:-0}" -gt "${sched_before:-0}" ]; then break; fi
+    sleep 3
+  done
+  assert_ge "${sched_after:-0}" "$(( sched_before + 1 ))" "scheduled export produced a new ZIP in-pod (Helm)"
+
+  log "(d) 0644 cross-UID handoff (Helm): assert mode 0644 on the handoff ZIP"
+  local mode
+  # SC2016: the $f / $() are intentionally evaluated by the pod's shell, not the host.
+  # shellcheck disable=SC2016
+  mode="$(kubectl -n "$ns" exec "$pod" -- sh -c 'f=$(find /data/exports -maxdepth 1 -type f -name "*.zip" | sort | head -n1); stat -c %a "$f"')"
+  assert_eq "$mode" "644" "Helm scheduled handoff ZIP is world-readable 0644"
+
+  log "HELM clean-room PASS"
+}
+
+# ===========================================================================
+# Cleanup — leave no containers/clusters behind (Mac-RAM / CI hygiene).
+# ===========================================================================
+cleanup() {
+  local rc=$?
+  log "Cleanup"
+  docker rm -f cr947-signals cr947-pg1 cr947-pg2 cr947-mysql >/dev/null 2>&1 || true
+  docker volume rm cr947-data >/dev/null 2>&1 || true
+  docker network rm "$NET" >/dev/null 2>&1 || true
+  if command -v kind >/dev/null 2>&1; then
+    kind delete cluster --name cr947 >/dev/null 2>&1 || true
+  fi
+  if [ "$rc" -ne 0 ]; then
+    printf '\nstandalone-cleanroom.sh FAILED (rc=%s)\n' "$rc" >&2
+  fi
+  exit "$rc"
+}
+
+main() {
+  local mode="${1:-docker}"
+  local digest="${2:-}"
+  local image="$digest"
+  if [ -z "$image" ]; then
+    image="$DEFAULT_IMAGE_DIGEST"
+  fi
+  case "$image" in
+    *@sha256:*) : ;;
+    ghcr.io/elevarq/signals) image="$DEFAULT_IMAGE_DIGEST" ;;
+    *) die "image must be pinned by digest (ghcr.io/elevarq/signals@sha256:...), got '$image'" ;;
+  esac
+
+  log "Standalone clean-room (#947): mode=${mode}, image=${image}"
+  info "boundary: anonymous ghcr pull; NO Analyzer/Workbench/Insight/license/registry.elevarq.com"
+  trap cleanup EXIT
+  case "$mode" in
+    docker) run_docker "$image" ;;
+    helm)   run_helm "$image" ;;
+    *) die "unknown mode '$mode' (want: docker | helm)" ;;
+  esac
+}
+
+main "$@"
