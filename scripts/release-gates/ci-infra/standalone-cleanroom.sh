@@ -545,11 +545,17 @@ sys.exit(0 if ok>=3 else 1)'; then
       --target-id "$tgt" -o "/exports/manual-export-${tgt}.zip"
     [ -f "$out_rel" ] \
       || die "manual export ZIP for target '${tgt}' not written to shared dir"
-    # A readable ZIP has the PK\x03\x04 local-file-header magic and non-zero size.
+    # The manual CLI export is mode 0600 owned by the daemon uid (10001) — by design
+    # it is operator-scoped, NOT the cross-UID 0644 scheduled handoff — so the host
+    # runner user cannot READ it on a real Linux bind mount (it could on Docker-
+    # Desktop-for-Mac, which maps ownership, masking this). Verify the PK\x03\x04
+    # magic + non-zero size as the OWNING uid via a throwaway reader, not the host.
     local magic bytes
-    magic="$(head -c 4 "$out_rel" | od -An -tx1 | tr -d ' ')"
-    assert_eq "$magic" "504b0304" "manual export '${tgt}' is a valid ZIP (PK magic)"
-    bytes="$(wc -c < "$out_rel" | tr -d '[:space:]')"
+    magic="$(docker run --rm --user 10001:10001 -v "${EXPORT_DIR}:/x:ro" busybox:1.37 \
+      sh -c "head -c 4 '/x/manual-export-${tgt}.zip' | od -An -tx1 | tr -d ' '" 2>/dev/null)"
+    assert_eq "$magic" "504b0304" "manual export '${tgt}' is a valid ZIP (PK magic, read as owning uid 10001)"
+    bytes="$(docker run --rm --user 10001:10001 -v "${EXPORT_DIR}:/x:ro" busybox:1.37 \
+      sh -c "wc -c < '/x/manual-export-${tgt}.zip'" 2>/dev/null | tr -d '[:space:]')"
     assert_ge "$bytes" "1" "manual export '${tgt}' is non-empty (${bytes} bytes)"
     info "OK: scoped manual export present at exports/manual-export-${tgt}.zip (${bytes} bytes)"
   done
