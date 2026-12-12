@@ -6,6 +6,27 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Standalone clean-room acceptance for Elevarq Signals as a GitHub-hosted CI
+  workflow (`.github/workflows/standalone-cleanroom.yml`) and harness
+  (`scripts/release-gates/ci-infra/standalone-cleanroom.sh`). On a stock
+  `ubuntu-24.04` runner with `contents: read` only (no secrets, no
+  `packages:write`, no environment), it installs the PUBLISHED candidate image
+  pulled ANONYMOUSLY from public ghcr — never a source build and with no
+  commercial dependency (no Analyzer/Workbench/Insight, no commercial license,
+  no `registry.elevarq.com` credentials). The scenario runs ONE Signals
+  instance simultaneously monitoring two PostgreSQL targets plus one MySQL
+  target (least-privilege roles: PG `pg_monitor`, MySQL `SELECT, PROCESS`) and
+  asserts: documented install reaching Ready (authenticated `/status` +
+  `/readyz`), first collection covering all three targets, manual
+  collect+export, a genuinely scheduled unattended export (new ZIP with no
+  manual trigger), a different-UID non-root consumer reading the `0644` handoff
+  ZIP, config/targets/history surviving a restart on the same volume, and
+  recorded elapsed install time. Primary path is Docker; a second job exercises
+  the Helm path on kind. Runs on `workflow_dispatch` and on pull requests that
+  touch the harness, workflow, or `deploy/helm/signals/**`. (#947)
+
 ### Fixed
 
 - **G3 qualification producer now selects the database client per engine from a
