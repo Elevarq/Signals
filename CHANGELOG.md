@@ -46,7 +46,13 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   failed standalone evidence rejects promotion). Bidirectional enforcement is
   regression-guarded (`tests/release_enforcement_contract_test.go` audits from
   the required gate set toward its enforcement; `RAG-R005`/`INV-RAG-02`). The
-  on-demand `standalone-cleanroom.yml` is `workflow_dispatch`-only. (#947, #980)
+  on-demand `standalone-cleanroom.yml` is `workflow_dispatch`-only. Fixture
+  readiness reuses the #934/#943 authenticated-TCP helpers (`pg_server_ready`,
+  `mysql_server_ready`) for both PostgreSQL and MySQL — readiness is proven by
+  authenticated SQL over the networked endpoint, never `pg_isready`, a socket
+  ping, or an open port, so the monitoring-role grants cannot race the
+  database's first-boot init (the `ERROR 2002` class); guarded by the new
+  `cleanroom-readiness-selftest`. (#947, #980)
 
 ### Fixed
 

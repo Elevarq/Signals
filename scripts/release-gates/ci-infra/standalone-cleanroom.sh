@@ -105,6 +105,15 @@ ACTIVE_CHART=""
 # rc=1 AFTER the clean-room had already passed).
 PF_PID=""
 
+# Reuse the #934/#943-validated authenticated-TCP database readiness helpers
+# (pg_server_ready / mysql_server_ready) rather than reimplement them — they are
+# the same functions the mandatory `jkl-db-readiness-selftest` behaviourally
+# proves REFUSE readiness on the mysql/postgres first-boot socket-only temp
+# server. Readiness is proven by authenticated SQL over the networked endpoint,
+# never pg_isready / a bare socket ping / an open port alone.
+# shellcheck source=scripts/release-gates/ci-infra/jkl-db-readiness.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/jkl-db-readiness.sh"
+
 # High host ports only — NEVER 8080/8443 (conflict Frank's SSH forwards / CI
 # ergonomics). The in-container API always binds 8081; we publish it high.
 readonly HOST_API_PORT="38081"
@@ -193,40 +202,33 @@ INSERT IGNORE INTO widgets (id, name) VALUES (1, 'alpha');
 "
 
 wait_for_pg() {
-  # wait_for_pg <container>
-  local c="$1" i
-  for i in $(seq 1 60); do
-    if docker exec "$c" pg_isready -U postgres >/dev/null 2>&1; then
-      info "postgres '$c' ready after ${i}s"
-      return 0
-    fi
-    sleep 2
-  done
-  docker logs "$c" || true
-  die "postgres '$c' never became ready"
+  # wait_for_pg <container> — authenticated-TCP readiness via the #934 helper
+  # (SELECT 1 as postgres over 127.0.0.1:5432), NOT pg_isready, so the postgres
+  # first-boot temp server cannot be mistaken for ready. Bounded poll with a
+  # credential-redacted diagnostic emitted by the helper on timeout.
+  local c="$1"
+  if pg_server_ready "$c" postgres "${PG_SUPER_PW}" 60; then
+    info "postgres '$c' ready (authenticated TCP SELECT 1)"
+    return 0
+  fi
+  docker logs --tail 80 "$c" || true
+  die "postgres '$c' never accepted an authenticated TCP connection (#934)"
 }
 
 wait_for_mysql() {
-  # wait_for_mysql <container>
-  # Probe over TCP to the REAL networked server (port 3306). The mysql:8.0
-  # first-boot init runs a TEMPORARY socket-only server (--skip-networking) that
-  # answers the unix socket while it creates the data dir, then shuts down and
-  # starts the real server. A socket probe can pass against that temporary
-  # server, after which the restart leaves a window where a grant hits
-  # `ERROR 2002 ... socket`. A TCP probe ignores the temporary server and only
-  # succeeds once the real networked server is up, eliminating the race.
-  local c="$1" i ver
-  for i in $(seq 1 90); do
-    ver="$(docker exec "$c" mysql -uroot -p"${MYSQL_ROOT_PW}" --protocol=TCP -h127.0.0.1 -P3306 -N -B \
-      -e 'SELECT VERSION()' 2>/dev/null | tr -d '[:space:]')" || true
-    if [ -n "${ver:-}" ]; then
-      info "mysql '$c' ready (networked) after ${i}s (version ${ver})"
-      return 0
-    fi
-    sleep 2
-  done
-  docker logs "$c" || true
-  die "mysql '$c' never became ready"
+  # wait_for_mysql <container> — authenticated readiness via the #934 helper:
+  # an authenticated root SELECT AND a TCP 127.0.0.1:3306 handshake must BOTH
+  # succeed. The mysql:8.0 first-boot init runs a temporary socket-only server
+  # (port 0); the TCP handshake requirement means readiness is proven only
+  # against the real networked server, so a later CREATE USER cannot race the
+  # init restart (the ERROR 2002 class). Bounded poll; redacted diagnostic.
+  local c="$1"
+  if mysql_server_ready "$c" root "${MYSQL_ROOT_PW}" 90; then
+    info "mysql '$c' ready (authenticated root SELECT + TCP 127.0.0.1:3306 handshake)"
+    return 0
+  fi
+  docker logs --tail 80 "$c" || true
+  die "mysql '$c' never became ready on the real networked server (#934)"
 }
 
 start_databases() {
@@ -253,22 +255,16 @@ start_databases() {
   wait_for_mysql cr947-mysql
 
   log "Create least-privilege monitoring roles"
+  # Each fixture is already proven ready by authenticated SQL over its networked
+  # endpoint (wait_for_pg / wait_for_mysql via the #934 helpers), so these grants
+  # are deterministic — no blind retry, no sleep, no suppressed failure. Fail
+  # loud (ON_ERROR_STOP for psql; MySQL propagates a non-zero exit under set -e).
   info "PG: CREATE ROLE signals + GRANT pg_monitor (examples/init.sql)"
   echo "$PG_INIT_SQL" | docker exec -i cr947-pg1 psql -U postgres -v ON_ERROR_STOP=1
   echo "$PG_INIT_SQL" | docker exec -i cr947-pg2 psql -U postgres -v ON_ERROR_STOP=1
   info "MySQL: CREATE USER signals_ro + GRANT SELECT, PROCESS (mysql-grants.md)"
-  # Over TCP to the real server, with a short retry: the first-boot init can
-  # still be settling immediately after wait_for_mysql returns, so tolerate a
-  # transient connection failure rather than fail the whole clean-room on it.
-  local gi
-  for gi in $(seq 1 10); do
-    if echo "$MYSQL_INIT_SQL" | docker exec -i cr947-mysql \
-        mysql -uroot -p"${MYSQL_ROOT_PW}" --protocol=TCP -h127.0.0.1 -P3306; then
-      break
-    fi
-    [ "$gi" = 10 ] && { docker logs --tail 60 cr947-mysql || true; die "MySQL grant failed after retries"; }
-    sleep 3
-  done
+  # MYSQL_PWD keeps the root password off the command line (never logged).
+  echo "$MYSQL_INIT_SQL" | docker exec -i -e MYSQL_PWD="${MYSQL_ROOT_PW}" cr947-mysql mysql -uroot
 }
 
 # ---------------------------------------------------------------------------
