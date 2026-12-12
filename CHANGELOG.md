@@ -20,6 +20,39 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **Helm chart now renders every supported per-target field, including
+  `engine`** (#976). The config template previously emitted no `engine` for
+  either the single `target` block or the `targets[]` list, so a
+  MySQL/MariaDB/SingleStore/ClickHouse target configured through the chart was
+  silently treated as PostgreSQL (`config.go`: empty engine => postgresql) and
+  a heterogeneous install (e.g. PostgreSQL + MySQL in one instance) was
+  impossible via Helm. Both target surfaces now render through a single shared
+  `signals.target.render` helper that: renders `engine` validated against
+  `SupportedEngines` (an unsupported value FAILS `helm template` — via both
+  `values.schema.json` and a template `fail`, never a silent downgrade to
+  PostgreSQL); applies the engine-aware default port (5432 PostgreSQL / 3306
+  MySQL-wire / 9000 ClickHouse) and dbname (`postgres` for PostgreSQL only — a
+  non-PostgreSQL target no longer borrows the PostgreSQL `postgres` database,
+  ECONN-R001/R002); and renders the previously-dropped `secret_json_key`,
+  `max_cache_ttl`, `pgpass_file`, per-target `enabled`, and the `collectors`
+  sensitivity profile (`profile`/`include`/`exclude`). The single `target` also
+  gains the generic `passwordFile`/`passwordEnv`/`pgpassFile` references.
+  The render path branches on field PRESENCE (`hasKey`), not truthiness, so an
+  explicitly-set `enabled: false`, an explicit non-default `port`, or an
+  explicit `dbname: ""` on a PostgreSQL target SURVIVES render verbatim and is
+  never dropped or overridden by a chart default (HMT-R010). Invalid
+  configurations fail closed: an unsupported engine fails `helm template`; an
+  unsupported/denylisted field is rejected by the daemon loader
+  (`config.Load`, CFG-R001); an incompatible auth/TLS combination (a
+  token/secret method with `sslmode` weaker than `verify-full`) is a hard
+  `ValidateStrict` error. The complete authoritative per-field mapping is in
+  `specifications/helm_multi_target.md`, Appendix A. This is a chart-only change
+  folded into the `2.0.0-beta.4` chart; the daemon/config schema already
+  accepted these fields, so the app image is unchanged (appVersion / image.tag
+  stay `2.0.0-beta.4`). Verified end to end by the kind runtime acceptance
+  (`helm-heterogeneous-runtime`): a 2 PostgreSQL + 1 MySQL install where all
+  three targets collect with their configured engines, plus the negative cases.
+
 - **G3 qualification producer now selects the database client per engine from a
   single resolver**, so the SingleStore leg always uses the `singlestore` client
   (its image ships no mysql/mariadb client) across readiness, role creation,

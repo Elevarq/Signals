@@ -34,7 +34,7 @@ permissions:
 
 env:
   IMAGE_NAME: ghcr.io/elevarq/signals
-  MANDATORY_GATES: G1,G2,G3,G4,G5,G6,G6_PVC
+  MANDATORY_GATES: G1,G2,G3,G4,G5,G6,G6_PVC,G_HELM_HET
   # #944: bumped 1 -> 2 for the corrected G1/G4/G5 harness. The aggregate enforces
   # this version for EVERY mandatory gate (--require-contract-version below), so
   # stale pre-fix (v1) evidence is rejected as obsolete and a harness correction
@@ -412,6 +412,101 @@ jobs:
           rc="$(cat "${RUNNER_TEMP}/gate.rc" 2>/dev/null || echo 1)"
           [ "$rc" = 0 ]
 
+  # --- Requirement 2: Helm heterogeneous runtime (#976/#978) — independent -----
+  # The DISTINCT heterogeneous-Helm proof: a REAL kind cluster, helm install of
+  # the CANDIDATE chart (pulled by its immutable OCI digest) with a 2x PostgreSQL
+  # + 1x MySQL targets[] config, asserting all three targets CONNECT and COLLECT
+  # with their configured engines (a mis-engined target never collects) and that
+  # the negative cases fail closed. #978 REJECT: a chart that silently dropped the
+  # per-target engine could ship because no RELEASE gate exercised a heterogeneous
+  # install. This gate closes that hole — a candidate whose chart cannot drive a
+  # heterogeneous install cannot be qualified. It binds execution to the EXACT
+  # immutable candidate image AND chart digests (both verified pinned, the chart
+  # pulled by digest), and reuses the same harness the CI pre-merge gate runs.
+  helm-het-runtime:
+    name: Helm heterogeneous runtime (candidate chart by digest, independent)
+    needs: verify-inventory
+    runs-on: ubuntu-24.04
+    env:
+      CANDIDATE_IMAGE_DIGEST: ${{ needs.verify-inventory.outputs.image_ref }}
+      CANDIDATE_CHART_DIGEST: ${{ inputs.chart_digest }}
+      HARNESS_SHA: ${{ needs.verify-inventory.outputs.harness_sha }}
+      RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      REL: ${{ inputs.release_version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: qualification-candidate-${{ inputs.release_version }}
+          path: cand/
+      - name: Create kind cluster (helm + kubectl + a running cluster)
+        uses: helm/kind-action@a1b0e391336a6ee6713a0583f8c6240d70863de3  # v1.12.0
+      - name: Run Helm heterogeneous runtime against the candidate chart (by digest)
+        id: gate
+        env:
+          # Normalise the OCI chart reference pinned by the candidate's immutable
+          # digest. inputs.chart_digest is `sha256:...`; the ref is validated as a
+          # pinned <ref>@sha256:<hex> before any pull, so a tag or malformed digest
+          # is rejected fail-closed — never qualified.
+          CHART_OCI_REPO: oci://ghcr.io/elevarq/charts/signals
+        run: |
+          set +e
+          (
+            set -euo pipefail
+            # 1. Both artifacts MUST be pinned immutable digests.
+            bash scripts/release-gates/validate-digest.sh "$CANDIDATE_IMAGE_DIGEST" image
+            chart_ref="${CHART_OCI_REPO}@${CANDIDATE_CHART_DIGEST}"
+            bash scripts/release-gates/validate-digest.sh "$chart_ref" chart
+            # 2. Pull the candidate chart BY DIGEST (content-addressed; helm errors
+            #    fail-closed if the digest is absent/unreachable). This is the exact
+            #    immutable released chart, not the working-tree chart.
+            mkdir -p "${RUNNER_TEMP}/cand-chart"
+            helm pull "$chart_ref" --destination "${RUNNER_TEMP}/cand-chart"
+            chart_tgz=""
+            for f in "${RUNNER_TEMP}"/cand-chart/*.tgz; do
+              [ -e "$f" ] && { chart_tgz="$f"; break; }
+            done
+            [ -n "$chart_tgz" ] || { echo "FAIL: candidate chart not pulled"; exit 1; }
+            echo "pulled candidate chart by digest: $chart_tgz"
+            # 3. Run the SHARED heterogeneous runtime harness against the candidate
+            #    chart + the candidate image (both digest-bound; the harness fails
+            #    closed if the running image is not the expected candidate digest).
+            SIGNALS_CHART="$chart_tgz" \
+            SIGNALS_IMAGE="$CANDIDATE_IMAGE_DIGEST" \
+            SIGNALS_EXPECTED_DIGEST="${CANDIDATE_IMAGE_DIGEST##*@}" \
+            KUBE_NS="signals-het-qual" \
+              bash scripts/release-gates/ci-infra/helm-heterogeneous-runtime-test.sh
+          )
+          echo "$?" > "${RUNNER_TEMP}/gate.rc"
+      - name: Emit G_HELM_HET evidence (always)
+        if: always()
+        run: |
+          set -euo pipefail
+          rc="$(cat "${RUNNER_TEMP}/gate.rc" 2>/dev/null || echo 1)"; res=success; [ "$rc" = 0 ] || res=failure
+          mkdir -p evidence
+          # The heterogeneous harness prints full diagnostics (describe, pod
+          # logs, /status, events) inline to the job log on any failure, so no
+          # separate diagnostics artifact is produced — do NOT reference one.
+          python3 scripts/release-gates/qualification/emit-gate-evidence.py \
+            --gate G_HELM_HET --result "$res" --candidate-file cand/candidate.json \
+            --harness-sha "$HARNESS_SHA" --contract-version "$GATE_CONTRACT_VERSION" \
+            --run-id "$RUN_ID" --run-url "$RUN_URL" \
+            --out "evidence/gate-evidence-G_HELM_HET.json"
+      - name: Upload G_HELM_HET evidence (always)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: gate-evidence-G_HELM_HET-${{ inputs.release_version }}
+          path: evidence/
+      - name: Reflect gate result in job status
+        if: always()
+        run: |
+          rc="$(cat "${RUNNER_TEMP}/gate.rc" 2>/dev/null || echo 1)"
+          [ "$rc" = 0 ]
+
   # --- Requirement 2: G3 (candidate image across the matrix) — independent ------
   # G3 is the ONLY gate behind the `qualification` protected environment, because
   # it is the only one that consumes the qualification signing secrets. An
@@ -492,7 +587,7 @@ jobs:
   # --- Requirement 4: FAIL-CLOSED aggregation (runs even if gates failed) -------
   aggregate:
     name: Aggregate a fail-closed qualification decision
-    needs: [verify-inventory, g1-g2, g3, g4, g5, g6, g6-k8s-pvc]
+    needs: [verify-inventory, g1-g2, g3, g4, g5, g6, g6-k8s-pvc, helm-het-runtime]
     if: always()
     runs-on: ubuntu-24.04
     env:

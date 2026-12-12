@@ -24,6 +24,44 @@ func renderHelm(t *testing.T, sets ...string) string {
 	return string(out)
 }
 
+// renderHelmValues renders the chart with a values file (-f), for cases a
+// `--set` flag cannot express cleanly (nested maps, an explicit empty string).
+func renderHelmValues(t *testing.T, valuesPath string, sets ...string) string {
+	t.Helper()
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("helm CLI not on PATH; skipping helm-render assertions")
+	}
+	args := []string{"template", "signals", prodChartPath, "-f", valuesPath}
+	for _, s := range sets {
+		args = append(args, "--set", s)
+	}
+	out, err := exec.Command("helm", args...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("helm template failed: %v\n%s", err, out)
+	}
+	return string(out)
+}
+
+// renderHelmExpectError renders the chart and REQUIRES the render to fail,
+// returning the combined output (the error message). Used to assert that an
+// invalid configuration (e.g. an unsupported target engine, #976) fails closed
+// at render time rather than silently defaulting.
+func renderHelmExpectError(t *testing.T, sets ...string) string {
+	t.Helper()
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("helm CLI not on PATH; skipping helm-render assertions")
+	}
+	args := []string{"template", "signals", prodChartPath}
+	for _, s := range sets {
+		args = append(args, "--set", s)
+	}
+	out, err := exec.Command("helm", args...).CombinedOutput()
+	if err == nil {
+		t.Fatalf("helm template was expected to FAIL but succeeded:\n%s", out)
+	}
+	return string(out)
+}
+
 // #140 — default render produces all the templates a single-replica
 // production install needs without operator intervention. The PVC
 // fix specifically: before #140 the deployment mounted a volume
