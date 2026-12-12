@@ -9,18 +9,15 @@ name: Helm heterogeneous runtime (#976)
 # all three targets collect with their configured engines, plus the negative
 # cases (invalid engine, denylisted field, incompatible auth/TLS) fail closed.
 #
-# Trigger: manual (`workflow_dispatch`). It is deliberately NOT wired to push,
-# so merging this file onto main adds no branch-scoped trigger and no scheduled
-# cost — the heterogeneous kind job already runs under ci.yml on PRs/main.
+# Trigger: manual (`workflow_dispatch`) only. It is deliberately NOT wired to
+# push, so merging this file onto main adds no branch-scoped trigger and no
+# scheduled cost — the heterogeneous kind job already runs under ci.yml on
+# PRs/main. (A temporary branch-scoped push trigger was used to run the
+# acceptance in isolation before the PR existed; it has been removed so nothing
+# branch-scoped merges.)
 
 on:
   workflow_dispatch:
-  # TEMPORARY branch-scoped push trigger so the acceptance can run IN ISOLATION
-  # on 976-helm-config-mapping (workflow_dispatch is only dispatchable once the
-  # workflow exists on the default branch). REMOVED before finishing so nothing
-  # branch-scoped merges — the final state is workflow_dispatch-only.
-  push:
-    branches: [976-helm-config-mapping]
 
 permissions:
   contents: read
