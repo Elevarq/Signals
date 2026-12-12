@@ -42,6 +42,20 @@ every gate implementation must satisfy.
   (`tests/release_enforcement_contract_test.go`,
   `tests/ci_postgresql_gate_test.go` `TestCIGateHasNoHollowDependencies`,
   `qualification-selftest.sh`).
+- **RAG-R006 (single authoritative publication path — no bypass entry point):**
+  customer-facing publication (image retag to a customer tag, Docker Hub mirror,
+  moving `latest`, or pushing the chart to the customer repo) MUST be reachable
+  through EXACTLY ONE path — `promote-candidate.yml`, gated by
+  `consume-decision.py` over the `qualify-candidate.yml` nine-gate decision
+  (`qualified` + `all_mandatory_satisfied` + digest match, behind the
+  `production` owner approval). No other workflow may publish. `release-staged.yml`
+  is BUILD-ONLY (build-once + immutable inventory; its former integrated
+  `qualify`(G1-G6)+`promote` jobs were retired in #984 — they could publish after
+  only G1-G6). `release.yml` is retired fail-closed (every publish job depends on
+  a `retired-path` guard). This realises RSR-R013 ("no entry point bypasses the
+  gate"): publication after only G1-G6 is impossible
+  (`tests/release_publication_path_test.go`; behavioural refusal of an incomplete
+  decision in `promote-authz-negatives.sh`).
 
 ## Invariants
 
@@ -51,6 +65,10 @@ every gate implementation must satisfy.
 - **INV-RAG-02:** a mandatory acceptance that passes but is wired into no
   authorization gate (merge or release) is a defect, not a pass — "the test is
   green" never substitutes for "its failure blocks the operation" (RAG-R005).
+- **INV-RAG-03:** no release workflow may publish a customer-facing artifact
+  except through the single nine-gated authorization path; an alternative or
+  legacy path that can publish on fewer gates is a release-control defect, not a
+  convenience (RAG-R006).
 
 ## Failure conditions
 

@@ -240,36 +240,41 @@ authorization points (see below): a mandatory `ci-gate` dependency for merge
 
 ## Permanent enforcement (release workflow)
 
-The recovery acceptance runs via `beta4-acceptance.yml` (manual dispatch) — that
-is acceptable for recovery execution but is NOT sufficient permanent
-enforcement. The permanent tag-driven `release.yml` therefore gates publication:
+**ONE authoritative publication path (#984, RSR-R006/R013).** Customer-facing
+publication is reachable through exactly one path — three distinct steps across
+three workflows — and no entry point can publish on fewer than all nine mandatory
+gates:
 
-- `require-qualification` — publish blocked unless `ci.yml` concluded success
-  for the exact tagged commit (source + engine/upgrade matrix at that SHA).
-- `require-acceptance` — publish blocked unless `beta4-acceptance.yml` concluded
-  success for the exact tagged commit (the full G1–G6 contract). The `publish`,
-  `publish-chart`, and `release` jobs all depend on it (directly or
-  transitively), so no customer-facing artifact ships without it.
+1. **Build once — `release-staged.yml` (build-stage, BUILD-ONLY).** Builds the
+   candidate once from the accepted commit (lineage-gated), pushes the image to a
+   `-staging` tag and the chart to an **isolated `charts-staging`** repo, and
+   records the immutable inventory — **digest + chart digest + binary SHA-256s +
+   SBOM (syft) + signatures (cosign) + SLSA provenance** (RSR-R002/R003/R005).
+   It does **not** qualify or publish. (Its former integrated `qualify`(G1–G6)+
+   `promote` jobs were **retired in #984** — they could publish customer
+   artifacts after only G1–G6, bypassing the nine-gate contract.)
+2. **Qualify — `qualify-candidate.yml` (the nine mandatory gates).** Runs
+   G1,G2,G3,G4,G5,G6,G6_PVC,G_HELM_HET,G_CLEANROOM as independent parallel jobs
+   against the **exact built digests** (never a rebuild) and emits a fail-closed
+   aggregate `qualification-decision` (qualified only if valid+matching+success
+   evidence exists for EVERY gate).
+3. **Promote — `promote-candidate.yml` (owner-approved, decision-bound).**
+   `consume-decision.py` requires `decision=qualified` + `all_mandatory_satisfied`
+   + `PUBLISH_DIGEST == qualified digest`, behind the `production` Environment
+   owner approval, then retags the **same qualified digest** to the customer tags
+   (image + Docker Hub + chart repo; `latest` only for GA) — no rebuild.
 
-**Staged architecture — IMPLEMENTED (#1, #899).** The approved staged model is
-`.github/workflows/release-staged.yml`: **build once → qualify → promote**.
-- `build-stage` builds the candidate once from the accepted commit (lineage-gated),
-  pushes it to a `-staging` tag, and records the immutable **digest** + SBOM
-  (syft) + signature (cosign) + SLSA provenance. Nothing customer-facing is
-  produced here.
-- `qualify` runs G1–G6 against that **exact digest** (bound via the build-stage
-  job output — never a fresh build), binding evidence to both the source SHA
-  (checkout) and the artifact digest.
-- `promote` retags the **same qualified digest** to the customer release tag via
-  `buildx imagetools create` — **no rebuild**, so the published artifact is
-  byte-identical to the one that passed G1–G6. It runs only after the
-  `production` GitHub Environment's **owner approval** (required reviewer
-  `fheikens`), so customer-facing publication is technically blocked until all
-  evidence exists and the owner approves.
+The legacy tag-driven **`release.yml` is retired fail-closed** (RSR-R013): it has
+no tag trigger, and every publish job (`publish`, `publish-chart`,
+`build-binaries`, `release`) depends on a `retired-path` guard that `exit 1`s, so
+no dispatch or rerun can publish. `beta4-acceptance.yml` remains a manual
+recovery-execution runner, not a publication gate.
 
-The tag-driven `release.yml` retains `require-qualification` + `require-acceptance`
-as SHA-level defense; `release-staged.yml` is the digest-bound permanent path and
-supersedes `release.yml`'s build-at-publish model (cutover after reviewer sign-off).
+This single-path invariant is regression-guarded by
+`tests/release_publication_path_test.go` (no workflow publishes outside
+`promote-candidate.yml`; `release-staged.yml` has no qualify/promote job) and the
+behavioural `promote-authz-negatives-selftest` (consume-decision.py refuses an
+incomplete / not-qualified decision).
 
 ## Single authoritative release process (RSR) — owner decision APPROVED (#899)
 
