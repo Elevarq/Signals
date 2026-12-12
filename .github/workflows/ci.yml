@@ -958,8 +958,20 @@ jobs:
       - name: G6 upgrade preservation-oracle behavioural selftest
         run: bash scripts/release-gates/ci-infra/g6-upgrade-helpers-test.sh
 
+  # #961: static-invariant guard for the K8s-PVC upgrade runner (the live
+  # kind+helm+PVC run executes in qualify-candidate.yml's g6-k8s-pvc gate). Guards
+  # that the writer-quiesce / exit-code-before-removal / exclusive-PVC-access /
+  # integrity_check invariants + the shared-oracle reuse cannot silently regress.
+  g6-k8s-pvc-upgrade-selftest:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: G6 K8s-PVC upgrade-runner invariant selftest
+        run: bash scripts/release-gates/ci-infra/g6-k8s-pvc-upgrade-test.sh
+
   ci-gate:
-    needs: [test, integration-pg, integration-timescaledb, integration-mysql, integration-mariadb, integration-clickhouse, integration-clickhouse-replicated, integration-singlestore, built-image-smoke, security-scan, g3-verifier-negatives, g3-producer-verifier-compat, integration-mysql-replica-lag, gate-diagnostics-selftest, deploy-resolver-selftest, jkl-export-match-selftest, jkl-clear-exports-selftest, jkl-db-readiness-selftest, qualification-selftest, qualification-orchestration-selftest, promote-authz-negatives-selftest, g5-storage-harness-selftest, g1-inbound-listener-selftest, provision-evidence-selftest, g3-producer-readiness-selftest, g6-upgrade-helpers-selftest, g3-fixture-client-selftest, g3-matrix-completeness-selftest]
+    needs: [test, integration-pg, integration-timescaledb, integration-mysql, integration-mariadb, integration-clickhouse, integration-clickhouse-replicated, integration-singlestore, built-image-smoke, security-scan, g3-verifier-negatives, g3-producer-verifier-compat, integration-mysql-replica-lag, gate-diagnostics-selftest, deploy-resolver-selftest, jkl-export-match-selftest, jkl-clear-exports-selftest, jkl-db-readiness-selftest, qualification-selftest, qualification-orchestration-selftest, promote-authz-negatives-selftest, g5-storage-harness-selftest, g1-inbound-listener-selftest, provision-evidence-selftest, g3-producer-readiness-selftest, g6-upgrade-helpers-selftest, g3-fixture-client-selftest, g3-matrix-completeness-selftest, g6-k8s-pvc-upgrade-selftest]
     if: always()
     runs-on: ubuntu-24.04
     steps:
@@ -993,6 +1005,7 @@ jobs:
           RESULT_G3FIXCLIENT: ${{ needs.g3-fixture-client-selftest.result }}
           RESULT_G3MATRIXCOMPLETE: ${{ needs.g3-matrix-completeness-selftest.result }}
           RESULT_G6UPGRADE: ${{ needs.g6-upgrade-helpers-selftest.result }}
+          RESULT_G6PVC: ${{ needs.g6-k8s-pvc-upgrade-selftest.result }}
         run: |
           set -euo pipefail
           echo "test=$RESULT_TEST integration-pg=$RESULT_PG integration-timescaledb=$RESULT_TSDB integration-mysql=$RESULT_MYSQL integration-mariadb=$RESULT_MARIADB integration-clickhouse=$RESULT_CLICKHOUSE integration-clickhouse-replicated=$RESULT_CLICKHOUSE_REPL integration-singlestore=$RESULT_SINGLESTORE built-image-smoke=$RESULT_SMOKE security-scan=$RESULT_SECURITY"
@@ -1025,7 +1038,8 @@ jobs:
             "g3-producer-readiness-selftest:$RESULT_G3PRODREADY" \
             "g3-fixture-client-selftest:$RESULT_G3FIXCLIENT" \
             "g3-matrix-completeness-selftest:$RESULT_G3MATRIXCOMPLETE" \
-            "g6-upgrade-helpers-selftest:$RESULT_G6UPGRADE"; do
+            "g6-upgrade-helpers-selftest:$RESULT_G6UPGRADE" \
+            "g6-k8s-pvc-upgrade-selftest:$RESULT_G6PVC"; do
             name="${pair%%:*}"
             res="${pair#*:}"
             if [ "$res" != "success" ]; then
