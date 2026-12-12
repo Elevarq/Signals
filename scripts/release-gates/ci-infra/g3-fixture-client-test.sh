@@ -47,6 +47,44 @@ if docker run -d --name "${SS}" -e ROOT_PASSWORD="${PW}" "${SS_IMAGE}" >/dev/nul
     else
       bad "#962 fix: singlestore-client role provisioning / signals_ro auth failed"
     fi
+
+    # ---------- #970 verify_least_priv CENTRALIZED-client behavioural check ----------
+    # Drive the REAL admin_sql + verify_least_priv from the producer (SOURCED; no
+    # reimplemented equivalent, #931 req 4) against this pinned singlestoredb-dev
+    # fixture, reusing the signals_ro just provisioned. Demonstrates: the ORIGINAL
+    # grants op fails, the CORRECTED verify_least_priv accepts the least-priv role,
+    # and an OVERPRIVILEGED role is rejected. A static source guard alone is not
+    # sufficient (#970 req 3).
+    echo "== #970 verify_least_priv centralized-client behavioural check =="
+    PRODUCER="$(cd "$(dirname "$0")" && pwd)/g3-produce-evidence.sh"
+    # shellcheck source=scripts/release-gates/ci-infra/g3-produce-evidence.sh
+    . "${PRODUCER}"
+    set +e   # the producer enables `set -e`; this test drives with explicit if/|| checks
+    # (a) ORIGINAL failing operation: verify_least_priv USED to read grants via the
+    #     mysql/mariadb client, which the singlestoredb-dev image does not ship.
+    if docker exec -e MYSQL_PWD="${PW}" "${SS}" sh -c "mysql --protocol=TCP -h127.0.0.1 -P3306 -uroot -N -e \"SHOW GRANTS FOR 'signals_ro'@'%'\" || mariadb --protocol=TCP -h127.0.0.1 -P3306 -uroot -N -e \"SHOW GRANTS FOR 'signals_ro'@'%'\"" >/dev/null 2>&1; then
+      bad "#970 root cause not reproduced: the mysql/mariadb client unexpectedly read grants on singlestoredb-dev"
+    else
+      ok "#970 root cause reproduced: the ORIGINAL verify_least_priv grants query (mysql/mariadb client) FAILS on singlestoredb-dev"
+    fi
+    # (b) CORRECTED operation: the real verify_least_priv (admin_sql -> singlestore
+    #     client) ACCEPTS the least-privilege signals_ro (SELECT, PROCESS, CLUSTER).
+    if verify_least_priv "${SS}" singlestore "${PW}"; then
+      ok "#970 fix: verify_least_priv ACCEPTS the least-privilege signals_ro via the singlestore client"
+    else
+      bad "#970 fix: verify_least_priv rejected a valid least-privilege signals_ro"
+    fi
+    # (c) OVERPRIVILEGED role must be REJECTED: escalate signals_ro to ALL PRIVILEGES
+    #     and assert verify_least_priv now refuses (admin privileges detected).
+    if docker exec -e MYSQL_PWD="${PW}" "${SS}" singlestore -u root -N -e "GRANT ALL PRIVILEGES ON *.* TO 'signals_ro'@'%'" >/dev/null 2>&1; then
+      if verify_least_priv "${SS}" singlestore "${PW}" 2>/dev/null; then
+        bad "#970 fix: verify_least_priv ACCEPTED an overprivileged (ALL PRIVILEGES) signals_ro — least-priv gate broken"
+      else
+        ok "#970 fix: verify_least_priv REJECTS an overprivileged (ALL PRIVILEGES) signals_ro"
+      fi
+    else
+      bad "#970: could not escalate signals_ro to test the overprivileged-rejection path"
+    fi
   else
     bad "#962: singlestoredb-dev never became ready via the singlestore client (300s)"
   fi

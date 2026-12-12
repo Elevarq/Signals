@@ -122,15 +122,36 @@ else
   bad "G3 producer does not pin the manifest public_key to the expected key (#956 unpinned-key mode unguarded)"
 fi
 
-# 7) #962 SingleStore client: the singlestore leg's readiness + role MUST use the
-#    `singlestore` client (the singlestoredb-dev image ships no mysql/mariadb
-#    clients), NOT the mysql-family probe.
-if printf '%s' "$code" | grep -qE 'engine.* = singlestore' \
-   && printf '%s' "$code" | grep -qE 'singlestore -u root -p.*SELECT 1' \
-   && printf '%s' "$code" | grep -qE "singlestore -u root -p.*CREATE USER"; then
-  ok "G3 producer SingleStore readiness + role use the singlestore client (#962)"
+# 7) #962/#970 CENTRALIZED client selection. admin_sql is the single engine->client
+#    resolver used by readiness, role creation, server_version AND privilege
+#    verification, so no step can independently pick a client incompatible with the
+#    engine's image. The #962/#970 defect: verify_least_priv keyed on FAMILY and ran
+#    `mysql||mariadb` for the singlestore leg, whose image ships NEITHER client ->
+#    exit 127 -> FATAL before the candidate ran.
+if printf '%s' "$code" | grep -q 'admin_sql()'; then
+  ok "G3 producer defines admin_sql — the single engine->client resolver (#970)"
 else
-  bad "G3 producer SingleStore leg does not use the singlestore client for readiness/role (#962)"
+  bad "G3 producer has no admin_sql resolver — client selection is not centralized (#970)"
+fi
+# SingleStore resolves to the `singlestore` client with MYSQL_PWD (no -p on argv).
+if printf '%s' "$code" | grep -qE 'singlestore -u root -N -e'; then
+  ok "G3 producer admin_sql drives SingleStore via the singlestore client, MYSQL_PWD (#970)"
+else
+  bad "G3 producer admin_sql does not drive SingleStore via the singlestore client (#970)"
+fi
+if printf '%s' "$code" | grep -qE 'singlestore .* -p'; then
+  bad "G3 producer passes -p on the argv to the singlestore client — use MYSQL_PWD (#970/#942)"
+else
+  ok "G3 producer passes no -p argv to the singlestore client (MYSQL_PWD) (#970/#942)"
+fi
+# verify_least_priv keys on ENGINE and routes through admin_sql — it must NOT pick a
+# mysql/mariadb client directly (that is exactly what FATAL'd the singlestore leg).
+vlp="$(awk '/^verify_least_priv\(\)/{f=1} f{print} /^}/{if(f)exit}' "$ps")"
+if printf '%s' "$vlp" | grep -q 'admin_sql' \
+   && ! printf '%s' "$vlp" | grep -qE 'mysql --protocol|mariadb --protocol'; then
+  ok "G3 producer verify_least_priv routes through admin_sql (engine-keyed) — no hardcoded mysql/mariadb client (#970)"
+else
+  bad "G3 producer verify_least_priv still selects a mysql/mariadb client directly (singlestore image lacks it -> FATAL) (#970)"
 fi
 
 # 8) #963 ClickHouse query-log warm-up: the single-node ch leg MUST warm

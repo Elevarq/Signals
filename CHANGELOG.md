@@ -6,6 +6,17 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **G3 qualification producer now selects the database client per engine from a
+  single resolver**, so the SingleStore leg always uses the `singlestore` client
+  (its image ships no mysql/mariadb client) across readiness, role creation,
+  server-version capture and privilege verification. Previously `verify_least_priv`
+  keyed on engine family and ran the mysql/mariadb client against SingleStore,
+  which exited 127 and FATAL'd the leg before the candidate ran. Mandatory
+  qualification operations no longer suppress diagnostics — failures surface
+  credential-redacted stderr and the client exit status (#970).
+
 ## [2.0.0-beta.4] - 2026-12-08
 
 Recovery release. Beta.2 and Beta.3 were published from the PostgreSQL-only
