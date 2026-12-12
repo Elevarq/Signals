@@ -72,6 +72,22 @@ chart_version_for() { case "$1" in 1.9.0) echo 1.9.0 ;; beta.*) echo "2.0.0-${1}
 
 kill_pf() { [ -n "${PF_PID}" ] && kill "${PF_PID}" >/dev/null 2>&1 || true; PF_PID=""; }
 
+# wait_with_timeout PID SECONDS — wait for a background PID, but give up after
+# SECONDS. Returns 0 if the process exited 0 within the window, non-zero otherwise
+# (including on timeout). Bash `wait` has no built-in timeout, so poll `kill -0`
+# sub-second and reap the PID's real status with a final `wait` once it is gone.
+wait_with_timeout() {
+  local pid="$1" secs="$2" i
+  for ((i = 0; i < secs * 5; i++)); do
+    if ! kill -0 "${pid}" 2>/dev/null; then
+      wait "${pid}"
+      return $?
+    fi
+    sleep 0.2
+  done
+  return 124   # timed out, caller kills + reaps
+}
+
 cleanup() {
   kill_pf
   kind delete cluster --name "${CLUSTER}" >/dev/null 2>&1 || true
@@ -203,7 +219,7 @@ api() { curl -fsS -H "Authorization: Bearer ${TOKEN}" "$@"; }  # authenticated A
 # and gate on PRAGMA integrity_check. This is the K8s equivalent of the Docker
 # variant's db_capture_consistent (graceful-stop → consistent copy).
 capture_consistent() {
-  local ns="$1" label="$2" dst="$3" pod ec reason j cid0 rc0
+  local ns="$1" label="$2" dst="$3" pod ec reason cid0 rc0
   pod="$(kubectl -n "${ns}" get pod -l app.kubernetes.io/name=signals -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
   [ -n "${pod}" ] || { echo "G6-PVC[${label}]: FAIL — no signals pod to quiesce" >&2; return 1; }
   # Record the EXACT running container instance (containerID) + restartCount BEFORE
@@ -213,31 +229,75 @@ capture_consistent() {
   cid0="$(kubectl -n "${ns}" get pod "${pod}" -o jsonpath='{.status.containerStatuses[0].containerID}' 2>/dev/null || true)"
   rc0="$(kubectl -n "${ns}" get pod "${pod}" -o jsonpath='{.status.containerStatuses[0].restartCount}' 2>/dev/null || true)"
   [ -n "${cid0}" ] || { echo "G6-PVC[${label}]: FAIL — could not identify the running container instance to quiesce" >&2; return 1; }
-  kubectl -n "${ns}" scale deploy/"${RELEASE}-signals" --replicas=0 >/dev/null
   # Capture the terminated exit status of THAT EXACT instance (containerID match)
-  # BEFORE the pod is garbage-collected. Read ONLY state.terminated of the matching
-  # container — never lastState (which would be a previous restart), so the evidence
-  # is unambiguous. Poll sub-second. Fail CLOSED if the pod vanishes with no observed
-  # terminated state for this instance, or if the containerID does not match — pod
+  # BEFORE the pod is garbage-collected, using an EVENT-DRIVEN watch rather than
+  # sampling. A Deployment scale-to-0 deletes a fast-exiting pod in well under a
+  # second, and the kubelet sets state.terminated only in the brief pre-GC window; a
+  # `kubectl get` poll (even sub-second) raced that window and lost it (run
+  # 49003464113). A `kubectl get --watch` stream is established BEFORE the scale, so
+  # the API server delivers every intermediate status update — including the
+  # terminated-state update for this instance — even though the pod object is removed
+  # microseconds later. The consumer reads ONLY state.terminated of the matching
+  # containerID (never lastState, which would be a previous restart), so the evidence
+  # is the exact instance's own graceful shutdown and nothing else. It exits on the
+  # first match; a watch that never sees a terminated state for THIS containerID (pod
+  # vanished with no observed graceful exit) fails CLOSED via the 90s timeout — pod
   # disappearance and an earlier restart's exit are NOT proof of a graceful stop.
+  local termout="${work}/.term-${label}.$$"
+  rm -f "${termout}" 2>/dev/null || true
+  # Watch the exact pod; a python consumer reads the watch stream and writes
+  # "exitCode reason" to ${termout} the instant it observes state.terminated on the
+  # matching containerID, then exits. `kubectl get --watch -o json` emits the full
+  # object (concatenated JSON documents) per event; the parser streams them with
+  # raw_decode. python drives the whole watch itself (it spawns kubectl as a child and
+  # terminates it on the first match), so there is no lingering-kubectl / SIGPIPE-lag
+  # problem — the process group dies deterministically the moment the match is found.
+  G6_CID="${cid0}" G6_NS="${ns}" G6_POD="${pod}" G6_OUT="${termout}" python3 -u -c '
+import json,os,signal,subprocess,sys
+cid=os.environ["G6_CID"]
+p=subprocess.Popen(["kubectl","-n",os.environ["G6_NS"],"get","pod",os.environ["G6_POD"],
+                    "--watch","--output-watch-events=false","-o","json"],
+                   stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)
+dec=json.JSONDecoder(); buf=""
+def finish(line):
+    with open(os.environ["G6_OUT"],"w") as f: f.write(line)
+    try: p.send_signal(signal.SIGTERM)
+    except Exception: pass
+    try: p.wait(timeout=5)
+    except Exception:
+        try: p.kill()
+        except Exception: pass
+    sys.exit(0)
+for chunk in iter(lambda: p.stdout.read(4096), ""):
+    buf+=chunk
+    while buf:
+        buf=buf.lstrip()
+        if not buf: break
+        try: obj,idx=dec.raw_decode(buf)
+        except ValueError: break
+        buf=buf[idx:]
+        cs=(obj.get("status",{}).get("containerStatuses") or [{}])[0]
+        if cs.get("containerID")!=cid: continue          # exact instance only
+        t=cs.get("state",{}).get("terminated") or {}     # current state only, never an earlier restart
+        ec=t.get("exitCode")
+        if ec is None: continue
+        finish("%s %s" % (ec, t.get("reason","") or "-"))
+sys.exit(3)   # stream ended with no terminated state observed for this instance
+' &
+  local watch_pid=$!
+  # Give the watch a moment to establish, then quiesce the writer (scale to 0).
+  sleep 1
+  kubectl -n "${ns}" scale deploy/"${RELEASE}-signals" --replicas=0 >/dev/null
+  # Bound the observation: the chart's terminationGracePeriod is the K8s default 30s
+  # and the daemon drains in <=20s, so 90s is a wide safety margin.
   ec=""; reason=""
-  for _ in $(seq 1 300); do
-    j="$(kubectl -n "${ns}" get pod "${pod}" -o json --ignore-not-found 2>/dev/null || true)"
-    [ -n "${j}" ] || break   # pod object gone
-    read -r ec reason <<EOF2
-$(printf '%s' "${j}" | G6_CID="${cid0}" python3 -c 'import json,os,sys
-try: d=json.load(sys.stdin)
-except Exception: sys.exit(0)
-cs=(d.get("status",{}).get("containerStatuses") or [{}])[0]
-if cs.get("containerID") != os.environ.get("G6_CID"): sys.exit(0)   # exact instance only
-t=cs.get("state",{}).get("terminated") or {}                        # current state only, never an earlier restart
-ec=t.get("exitCode")
-if ec is None: sys.exit(0)
-print(ec, t.get("reason","") or "-")' 2>/dev/null)
-EOF2
-    [ -n "${ec}" ] && break
-    sleep 0.2
-  done
+  if wait_with_timeout "${watch_pid}" 90; then
+    read -r ec reason < "${termout}" 2>/dev/null || true
+  else
+    kill "${watch_pid}" >/dev/null 2>&1 || true
+    wait "${watch_pid}" 2>/dev/null || true
+  fi
+  rm -f "${termout}" 2>/dev/null || true
   [ -n "${ec}" ] || { echo "G6-PVC[${label}]: FAIL — did not observe a terminated exit status for the exact running instance (${pod} container ${cid0##*/}, restartCount=${rc0}) before pod removal — pod disappearance / an earlier restart's state is not proof of a graceful stop" >&2; return 1; }
   [ "${ec}" = "0" ] || { echo "G6-PVC[${label}]: FAIL — the quiesced instance did not shut down gracefully (exit=${ec} reason=${reason}; 137=SIGKILL) — not a writer-quiesced capture" >&2; return 1; }
   echo "G6-PVC[${label}]: graceful stop confirmed for the exact instance (container ${cid0##*/} exit=0 reason=${reason}) before pod removal" >&2
@@ -261,6 +321,16 @@ kind: Pod
 metadata: { name: g6-reader }
 spec:
   restartPolicy: Never
+  # The writer pod runs with fsGroup 10001 (chart securityContext), so the local-path
+  # PV's /data is group 10001 (and may be 0700/0750 on the directory). The reader
+  # mounts the claim READ-ONLY, so kubelet performs NO fsGroup chown that could
+  # disturb the quiesced store; we declare runAsUser 0 + fsGroup 10001 so the reader
+  # can read /data regardless of the writer's directory mode (root reads any group,
+  # and the supplemental group matches 10001). Without this an ownership/mode mismatch
+  # would surface as an opaque "could not copy /data/signals.db".
+  securityContext:
+    runAsUser: 0
+    fsGroup: 10001
   containers:
     - name: r
       image: busybox:1.36
@@ -353,12 +423,24 @@ upgrade_leg() { # label old_image_ref
 load_image "${CANDIDATE_IMAGE_DIGEST}" "g6cand:cand" || exit 1
 
 # Historical upgrade matrix (shared pinned digests).
+# G6_SINGLE_LABEL (optional, branch-scoped fast-iteration only): when set to one
+# historical label (e.g. 1.9.0) the runner validates ONLY that leg and skips the rest
+# of the matrix + the clean install, so a single leg's full upgrade path can be
+# iterated in ~2 min instead of the ~7-min 5-leg gate. It is NEVER the final gate —
+# the mandatory gate runs with G6_SINGLE_LABEL unset (full 4-leg + clean matrix).
+: "${G6_SINGLE_LABEL:=}"
 while IFS='|' read -r label old; do
   [ -n "${label}" ] || continue
+  [ -z "${G6_SINGLE_LABEL}" ] || [ "${label}" = "${G6_SINGLE_LABEL}" ] || continue
   upgrade_leg "${label}" "${old}" || { echo "G6-PVC: FATAL — ${label} -> candidate K8s-PVC upgrade failed" >&2; exit 1; }
 done <<EOF
 ${G6_HISTORICAL}
 EOF
+
+if [ -n "${G6_SINGLE_LABEL}" ]; then
+  echo "G6-PVC: SINGLE-LEG fast-iteration (${G6_SINGLE_LABEL}) complete — clean install + remaining legs skipped. This is NOT the final gate; run with G6_SINGLE_LABEL unset for the full matrix."
+  exit 0
+fi
 
 # Clean candidate install leg on a fresh PVC.
 echo "=== G6-PVC[clean]: clean candidate install on a fresh PVC ==="

@@ -26,6 +26,10 @@ on:
         description: 'Candidate image (ref@sha256). Blank = the immutable candidate #8.'
         required: false
         default: ''
+      single_leg:
+        description: 'Fast-iteration ONLY: run a single historical leg (e.g. 1.9.0) and skip the rest + clean install. Blank = the full mandatory matrix.'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -53,6 +57,11 @@ jobs:
       - name: Static invariant selftest (fast fail before the live run)
         run: bash scripts/release-gates/ci-infra/g6-k8s-pvc-upgrade-test.sh
       - name: Live K8s-PVC upgrade — 1.9.0/beta.1/beta.2/beta.3 + clean install
+        # G6_SINGLE_LABEL is set ONLY by a manual workflow_dispatch with single_leg
+        # (branch-scoped fast iteration). On pull_request the input is absent, so the
+        # value is empty and the FULL mandatory matrix runs.
+        env:
+          G6_SINGLE_LABEL: ${{ github.event.inputs.single_leg }}
         run: bash scripts/release-gates/ci-infra/provision-g6-k8s-pvc-upgrade.sh
       - name: Upload live diagnostics (always)
         if: always()
