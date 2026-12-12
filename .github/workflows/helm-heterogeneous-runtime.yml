@@ -1,0 +1,39 @@
+name: Helm heterogeneous runtime (#976)
+
+# Dedicated, isolated runner for the #976 Helm config-mapping runtime
+# acceptance. The main `ci.yml` only triggers on push to main/poc/multi-engine
+# and on pull_request, so a branch like 976-helm-config-mapping cannot exercise
+# its `helm-heterogeneous-runtime` kind job without opening a PR. This workflow
+# lets that heavy acceptance run IN ISOLATION on the branch: it helm-installs
+# the corrected chart on a kind cluster with 2 PostgreSQL + 1 MySQL and asserts
+# all three targets collect with their configured engines, plus the negative
+# cases (invalid engine, denylisted field, incompatible auth/TLS) fail closed.
+#
+# Trigger: manual (`workflow_dispatch`). It is deliberately NOT wired to push,
+# so merging this file onto main adds no branch-scoped trigger and no scheduled
+# cost — the heterogeneous kind job already runs under ci.yml on PRs/main.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  helm-heterogeneous-runtime:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Install Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e  # v5
+      - name: Create kind cluster
+        uses: helm/kind-action@a1b0e391336a6ee6713a0583f8c6240d70863de3  # v1.12.0
+      - name: Helm heterogeneous runtime acceptance (2 PostgreSQL + 1 MySQL) + negative cases
+        env:
+          # beta.4 ships as the ...-staging image on ghcr (no bare :2.0.0-beta.4
+          # tag exists — beta.4 is the unpublished consolidated recovery build).
+          # The chart is unchanged by image selection; this only picks the
+          # daemon binary the kind acceptance runs.
+          SIGNALS_IMAGE: ${{ vars.SIGNALS_RUNTIME_IMAGE || 'ghcr.io/elevarq/signals:2.0.0-beta.4-staging' }}
+        run: bash scripts/release-gates/ci-infra/helm-heterogeneous-runtime-test.sh

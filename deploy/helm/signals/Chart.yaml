@@ -4,13 +4,19 @@ description: Read-only multi-engine database diagnostic collector (PostgreSQL, M
 type: application
 # Policy: chart `version`, `appVersion`, and `image.tag` in values.yaml are
 # kept in lockstep with the released container image and bumped together at an
-# image release. A CHART-ONLY fix that needs NO new image (e.g. a template
-# correction) floats `version` ahead of `appVersion`/`image.tag`, which stay
-# pinned to the unchanged image. #976 is such a fix: the daemon/config schema
-# already accepts per-target `engine`; only the chart templates changed, so the
-# app image (appVersion / image.tag) is unchanged and only the chart `version`
-# advances (2.0.0-beta.4 -> 2.0.0-beta.5).
-version: 2.0.0-beta.5
+# image release.
+#
+# #976 is a CHART-ONLY fix (the daemon/config schema already accepts per-target
+# `engine` and every other field the chart now renders; only the chart
+# templates changed). It is folded into the 2.0.0-beta.4 release rather than
+# floated to a new chart version: beta.4 has NOT been published as a public
+# artifact (no `v2.0.0-beta.4` git tag exists — tags stop at beta.3; beta.4 is
+# the consolidated recovery release still in preparation), so there is no
+# immutable beta.4 chart to collide with and the fix ships AS part of beta.4.
+# Candidate #9 is an INTERNAL qualification identity, not a new public beta, so
+# the public chart/appVersion stay 2.0.0-beta.4. The candidate image is NOT
+# rebuilt by this change.
+version: 2.0.0-beta.4
 appVersion: "2.0.0-beta.4"
 keywords:
   - postgresql

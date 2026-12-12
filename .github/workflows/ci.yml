@@ -1019,7 +1019,10 @@ jobs:
         uses: helm/kind-action@a1b0e391336a6ee6713a0583f8c6240d70863de3  # v1.12.0
       - name: Helm heterogeneous runtime acceptance (2 PostgreSQL + 1 MySQL)
         env:
-          SIGNALS_IMAGE: ${{ vars.SIGNALS_RUNTIME_IMAGE || 'ghcr.io/elevarq/signals:2.0.0-beta.4' }}
+          # beta.4 ships as the ...-staging image on ghcr (no bare :2.0.0-beta.4
+          # tag exists — beta.4 is the unpublished consolidated recovery build),
+          # so the default must name the real, pullable artifact.
+          SIGNALS_IMAGE: ${{ vars.SIGNALS_RUNTIME_IMAGE || 'ghcr.io/elevarq/signals:2.0.0-beta.4-staging' }}
         run: bash scripts/release-gates/ci-infra/helm-heterogeneous-runtime-test.sh
 
   ci-gate:

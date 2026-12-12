@@ -67,21 +67,45 @@ credential CONTENTS never enter the ConfigMap (INV-HMT-02).
 {{- $t := .target -}}
 {{- $pw := .password | default dict -}}
 {{- $engine := include "signals.target.engine" (dict "engine" $t.engine "name" $t.name) -}}
-{{- $port := $t.port | default (include "signals.target.defaultPort" $engine) -}}
-{{- $dbname := $t.dbname -}}
-{{- if not $dbname -}}
-{{- if or (not $engine) (eq $engine "postgresql") -}}
-{{- $dbname = "postgres" -}}
+{{- /*
+  FALSE/0/EMPTY PRESERVATION (#976). A Helm `default`/truthiness test treats an
+  explicitly-set 0 / "" / false as "unset" and silently substitutes the default,
+  which would DROP or OVERRIDE a semantically-valid operator value. For every
+  field where that matters we branch on presence with `hasKey` (the value was
+  set at all), NOT on truthiness, so an explicit value always survives verbatim
+  and the default fires ONLY when the key is truly absent:
+    - port   — engine-aware default ONLY when `port` is absent; an explicit
+               port renders verbatim (schema rejects out-of-range values).
+    - dbname — the PostgreSQL `postgres` default fires ONLY when `dbname` is
+               absent AND the engine is PostgreSQL; an EXPLICIT dbname (even the
+               valid empty string, meaning "no implicit database") renders
+               verbatim and is NEVER overridden to `postgres` (ECONN-R002).
+    - user / sslmode — the chart default fires ONLY when the key is absent; an
+               explicit value (including an operator-chosen empty) renders as
+               set rather than being replaced by the chart default.
+    - enabled — handled at the end with an explicit `hasKey` + `not` check so a
+               deliberate `enabled: false` is rendered, never dropped/defaulted.
+*/}}
+{{- $port := "" -}}
+{{- if hasKey $t "port" -}}
+{{- $port = $t.port -}}
+{{- else -}}
+{{- $port = include "signals.target.defaultPort" $engine -}}
 {{- end -}}
+{{- $hasDbname := hasKey $t "dbname" -}}
+{{- $dbname := $t.dbname -}}
+{{- if and (not $hasDbname) (or (not $engine) (eq $engine "postgresql")) -}}
+{{- $dbname = "postgres" -}}
+{{- $hasDbname = true -}}
 {{- end -}}
 - name: {{ $t.name }}
   host: {{ $t.host }}
   port: {{ $port }}
-{{- if $dbname }}
-  dbname: {{ $dbname }}
+{{- if $hasDbname }}
+  dbname: {{ if eq (toString $dbname) "" }}""{{ else }}{{ $dbname }}{{ end }}
 {{- end }}
-  user: {{ $t.user | default "signals" }}
-  sslmode: {{ $t.sslmode | default "prefer" }}
+  user: {{ if hasKey $t "user" }}{{ if eq (toString $t.user) "" }}""{{ else }}{{ $t.user }}{{ end }}{{ else }}signals{{ end }}
+  sslmode: {{ if hasKey $t "sslmode" }}{{ if eq (toString $t.sslmode) "" }}""{{ else }}{{ $t.sslmode }}{{ end }}{{ else }}prefer{{ end }}
 {{- if $engine }}
   engine: {{ $engine }}
 {{- end }}

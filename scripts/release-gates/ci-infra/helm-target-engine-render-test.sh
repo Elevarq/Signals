@@ -131,6 +131,52 @@ else
   if grep -qiE 'cockroach|engine|must be one of' "${tmp}/bad.err"; then ok "unsupported engine (cockroach) fails rendering with an actionable error"; else bad "unsupported engine failed but the error did not mention the engine: $(cat "${tmp}/bad.err")"; fi
 fi
 
+# ---------------------------------------------------------------------------
+# (d) FALSE/0/EMPTY PRESERVATION (#976, HMT-R010): an explicitly-set
+#     semantically-valid false / "" value must SURVIVE the render verbatim, not
+#     be dropped or overridden by a chart default/Helm truthiness.
+# ---------------------------------------------------------------------------
+echo "== (d) false/0/empty preservation =="
+fevals="${tmp}/fe-values.yaml"
+cat >"$fevals" <<'YAML'
+targets:
+  - name: pgnodb
+    host: pg.example.com
+    engine: postgresql
+    dbname: ""
+  - name: disabled
+    host: d.example.com
+    enabled: false
+  - name: explicitport
+    host: p.example.com
+    engine: postgresql
+    port: 15432
+YAML
+fe="${tmp}/fe.yaml"
+if helm template t "$chart" -f "$fevals" >"$fe" 2>"${tmp}/fe.err"; then
+  body="$(extract_targets "$fe")"
+  pgnodb="$(printf '%s' "$body" | awk '/- name: pgnodb$/{f=1;next} /- name: /{f=0} f')"
+  if printf '%s' "$pgnodb" | grep -q 'dbname: ""'; then ok "explicit empty dbname renders dbname: \"\""; else bad "explicit empty dbname was dropped"; fi
+  if printf '%s' "$pgnodb" | grep -q 'dbname: postgres'; then bad "explicit empty dbname was overridden to postgres (false-preservation footgun)"; else ok "explicit empty dbname NOT overridden to postgres"; fi
+  dis="$(printf '%s' "$body" | awk '/- name: disabled$/{f=1;next} /- name: /{f=0} f')"
+  if printf '%s' "$dis" | grep -q 'enabled: false'; then ok "explicit enabled: false survives render"; else bad "explicit enabled: false was dropped/defaulted"; fi
+  ep="$(printf '%s' "$body" | awk '/- name: explicitport$/{f=1;next} /- name: /{f=0} f')"
+  if printf '%s' "$ep" | grep -q 'port: 15432'; then ok "explicit non-default port survives render"; else bad "explicit port overridden by the engine default"; fi
+else
+  bad "false/0/empty render failed: $(cat "${tmp}/fe.err")"
+fi
+
+# ---------------------------------------------------------------------------
+# (e) port: 0 is schema-invalid (minimum 1) and MUST fail render — there is no
+#     valid-zero port; the fail-closed guard proves 0 is not silently accepted.
+# ---------------------------------------------------------------------------
+echo "== (e) invalid port 0 fails rendering =="
+if helm template t "$chart" --set target.host=x --set target.port=0 >/dev/null 2>"${tmp}/p0.err"; then
+  bad "port 0 rendered successfully — it must fail the schema minimum"
+else
+  if grep -qiE 'minimum|port' "${tmp}/p0.err"; then ok "port 0 fails rendering (schema minimum)"; else bad "port 0 failed but the error did not mention the port: $(cat "${tmp}/p0.err")"; fi
+fi
+
 echo
 echo "helm-target-engine-render-test: ${pass} passed, ${fail} failed"
 if [ "$fail" -ne 0 ]; then

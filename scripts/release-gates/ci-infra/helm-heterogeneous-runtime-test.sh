@@ -195,4 +195,83 @@ if printf '%s' "$logs" | grep -iE 'my-report.*(protocol|parse|unsupported|EOF|re
   exit 1
 fi
 
-echo "PASS: all 3 heterogeneous targets (2 PostgreSQL + 1 MySQL) collected with their configured engines (#976)."
+# --- NEGATIVE cases: invalid configs MUST fail explicitly, never silently -----
+# A fix that renders the happy path correctly is insufficient; an invalid config
+# must FAIL CLOSED (render-fail or a clear runtime rejection), never default. We
+# run each against the SAME chart and require a non-zero result.
+echo "== negative cases (must fail explicitly) =="
+neg_fail=0
+
+# (n1) invalid engine -> fails `helm template` (schema enum + template fail).
+if helm template neg "$chart" --set target.host=x --set target.engine=cockroach >/dev/null 2>/dev/null; then
+  echo "NEG-FAIL: an unsupported engine (cockroach) rendered successfully — must fail closed"
+  neg_fail=1
+else
+  echo "  OK  invalid engine fails rendering"
+fi
+
+# (n2) unsupported/denylisted target field -> the daemon loader rejects it
+# (CFG-R001 KnownFields). The chart's schema top level is open, so inject the
+# bad key directly into a signals.yaml and load it with the installed binary.
+badcfg="$(mktemp)"
+cat >"$badcfg" <<'YAML'
+env: dev
+targets:
+  - name: t1
+    host: pg
+    bogus_field: nope
+YAML
+kubectl -n "$ns" create configmap neg-badcfg --from-file=signals.yaml="$badcfg" >/dev/null 2>&1 || true
+rm -f "$badcfg"
+img="${SIGNALS_IMAGE:-ghcr.io/elevarq/signals:2.0.0-beta.4-staging}"
+# Run the installed signals binary against the bad config inside a throwaway pod
+# built from the same image. The daemon validates the config at startup and
+# aborts on a hard error (CFG-R001 KnownFields), so a non-zero exit is the
+# fail-closed behaviour; a zero exit (accepted) is a violation. activeDeadline
+# bounds the pod so a hypothetical accept-and-run cannot hang the test.
+kubectl -n "$ns" run neg-loader --image="$img" --restart=Never \
+  --overrides='{"spec":{"activeDeadlineSeconds":60,"volumes":[{"name":"c","configMap":{"name":"neg-badcfg"}}],"containers":[{"name":"neg-loader","image":"'"$img"'","command":["/usr/local/bin/signals","--config","/etc/signals/signals.yaml"],"volumeMounts":[{"name":"c","mountPath":"/etc/signals"}]}]}}' \
+  >/dev/null 2>&1 || true
+# Wait for the pod to terminate, then inspect its exit code + logs.
+kubectl -n "$ns" wait --for=jsonpath='{.status.phase}'=Failed pod/neg-loader --timeout=70s >/dev/null 2>&1 || \
+  kubectl -n "$ns" wait --for=jsonpath='{.status.phase}'=Succeeded pod/neg-loader --timeout=70s >/dev/null 2>&1 || true
+neg2_phase="$(kubectl -n "$ns" get pod neg-loader -o jsonpath='{.status.phase}' 2>/dev/null || echo Unknown)"
+neg2_logs="$(kubectl -n "$ns" logs neg-loader 2>/dev/null || true)"
+if [ "$neg2_phase" = "Succeeded" ]; then
+  echo "NEG-FAIL: the daemon accepted an unsupported target field (bogus_field) — must reject (CFG-R001)"
+  printf '%s\n' "$neg2_logs"
+  neg_fail=1
+else
+  if printf '%s' "$neg2_logs" | grep -qi 'bogus_field'; then
+    echo "  OK  unsupported target field rejected by the loader, naming the key"
+  else
+    echo "  OK  unsupported target field rejected by the loader (phase=${neg2_phase})"
+  fi
+fi
+kubectl -n "$ns" delete pod neg-loader --ignore-not-found >/dev/null 2>&1 || true
+kubectl -n "$ns" delete configmap neg-badcfg --ignore-not-found >/dev/null 2>&1 || true
+
+# (n3) incompatible auth/TLS: a secret_store target with sslmode weaker than
+# verify-full (FC006) MUST be a hard runtime validation error. `helm install`
+# with --wait fails because the pod's config validation rejects it.
+if helm install neg3 "$chart" -n "$ns" --wait --timeout 90s "${image_args[@]}" \
+     --set env=dev --set persistence.enabled=false \
+     --set target.host=db \
+     --set target.sslmode=require \
+     --set target.authMethod=secret_store \
+     --set target.secretRef=arn:aws:secretsmanager:us-east-1:1:secret:x \
+     >/tmp/neg3.out 2>&1; then
+  echo "NEG-FAIL: secret_store + sslmode require installed cleanly — FC006 requires verify-full"
+  neg_fail=1
+  helm uninstall neg3 -n "$ns" >/dev/null 2>&1 || true
+else
+  echo "  OK  secret_store + sslmode require is rejected (FC006 verify-full)"
+  helm uninstall neg3 -n "$ns" >/dev/null 2>&1 || true
+fi
+
+if [ "$neg_fail" -ne 0 ]; then
+  echo "FAIL: one or more negative cases did not fail closed"
+  exit 1
+fi
+
+echo "PASS: all 3 heterogeneous targets (2 PostgreSQL + 1 MySQL) collected with their configured engines (#976); all negative cases failed closed."

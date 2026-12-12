@@ -29,6 +29,14 @@ Each item mirrors the `target` fields — `name` and `host` are required;
 `signals`/`prefer`, and `port`/`dbname` take engine-aware defaults when
 unset (see above).
 
+A chart default fills a field only when you leave it UNSET. An explicitly
+set value always wins and is rendered verbatim — including the falsy ones:
+`enabled: false` renders `enabled: false` (the target is defined but not
+collected), and an explicit `dbname: ""` on a PostgreSQL target keeps it
+server-wide (it is NOT replaced by the `postgres` default). The complete,
+authoritative per-field mapping (chart key -> `signals.yaml` key, default,
+validation) is in `specifications/helm_multi_target.md`, Appendix A.
+
 ```yaml
 # One install, three databases — a heterogeneous mix (#976).
 target:

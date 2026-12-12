@@ -1117,6 +1117,9 @@ PostgreSQL. An unsupported engine fails rendering (schema enum + template
 | HMT-R009 | Engine-aware default port (5432/3306/9000); `postgres` dbname only for PostgreSQL | TestHelm_SingleTarget_EngineRendered, TestHelm_MultiTarget_HeterogeneousEngines | COVERED | BEHAVIORAL | MySQL target renders port 3306 and NO `dbname: postgres` (ECONN-R002). |
 | INV-HMT-03 | Chart never silently downgrades an engine; verbatim render or explicit fail | TestHelm_Target_UnsupportedEngineFailsRender | COVERED | BEHAVIORAL | Unsupported engine fails render. |
 | FC-HMT-ENGINE | An engine outside SupportedEngines fails `helm template` (schema enum + template `fail`) | TestHelm_Target_UnsupportedEngineFailsRender; helm-target-engine-render-test.sh | COVERED | BEHAVIORAL | Fail-closed; actionable error names the engine. |
+| HMT-R010 | Explicit false/0/empty survives render verbatim (presence-based, not truthiness) | TestHelm_Target_EnabledFalsePreserved, TestHelm_Target_ExplicitEmptyDbnamePreservedOnPostgres, TestHelm_Target_ExplicitPortPreserved, TestHelm_Target_FalseZeroEmpty_LoadsThroughRealLoader (`tests/signals_helm_multi_target_test.go`); helm-target-engine-render-test.sh | COVERED | BEHAVIORAL | `enabled: false`, explicit `dbname: ""` on PG (not overridden to `postgres`), explicit port all survive render AND round-trip through `config.Load`. |
+| FC-HMT-UNKNOWN-FIELD | An unsupported/denylisted target field reaching signals.yaml is rejected by the loader (CFG-R001) | TestHelm_Target_UnknownFieldRejectedByLoader | COVERED | BEHAVIORAL | `config.Load` fails loud and names the offending key. |
+| FC-HMT-AUTH-TLS | A token/secret method + sslmode weaker than verify-full (FC006) is a hard ValidateStrict error | TestHelm_Target_IncompatibleAuthTLSRejected | COVERED | BEHAVIORAL | Rendered chart loads then ValidateStrict rejects; runtime acceptance also exercises it. |
 
 ## GCP Startup Reconcile Idempotency (`specifications/gcp-startup-idempotency.md`, #732)
 
