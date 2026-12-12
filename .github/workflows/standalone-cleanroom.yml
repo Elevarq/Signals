@@ -15,13 +15,11 @@ name: Standalone Clean-Room (#947)
 # signals. The repo checkout is present solely for the harness script.
 
 on:
-  # TEMPORARY (removed before the PR opens): a branch-scoped push trigger so the
-  # clean-room can be exercised as isolated branch-based testing on a GitHub-hosted
-  # runner WITHOUT opening a second PR (strict-serial governs merges to main, not
-  # isolated qualification execution). contents:read only — no secrets, no publish,
-  # no change to main. #973 -> #974 -> #947 merge order is unaffected.
-  push:
-    branches: [947-standalone-cleanroom]
+  # Manual dispatch (candidate image/bundle overridable) + a path-scoped
+  # pull_request trigger so changes to the harness, workflow, or chart re-run
+  # the clean-room. A temporary branch-scoped push trigger was used to validate
+  # in isolation before this PR; it has been removed so nothing branch-scoped
+  # merges to main.
   workflow_dispatch:
     inputs:
       image_digest:
