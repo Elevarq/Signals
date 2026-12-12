@@ -15,6 +15,12 @@ name: Helm heterogeneous runtime (#976)
 
 on:
   workflow_dispatch:
+  # TEMPORARY branch-scoped push trigger so the acceptance can run IN ISOLATION
+  # on 976-helm-config-mapping (workflow_dispatch is only dispatchable once the
+  # workflow exists on the default branch). REMOVED before finishing so nothing
+  # branch-scoped merges — the final state is workflow_dispatch-only.
+  push:
+    branches: [976-helm-config-mapping]
 
 permissions:
   contents: read
