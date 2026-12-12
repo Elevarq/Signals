@@ -1,0 +1,63 @@
+name: G6 K8s-PVC live validation (#961)
+
+# PRE-MERGE live execution of the ACTUAL kind + Helm + PVC upgrade runner (static
+# invariant tests are necessary but insufficient — #961). Runs on a GitHub-hosted
+# runner against the IMMUTABLE candidate #8 and the exact pinned historical
+# artifacts, exercising all four historical upgrade paths + the clean install:
+# actual graceful termination, exclusive PVC access, DB integrity, application-state
+# preservation and restart idempotency.
+#
+# SECURITY: this executes branch code that is still under review, so it is granted
+# NO protected signing secrets and NO release permissions — `permissions: contents:
+# read` only, no `environment:`, no secrets referenced. G6 needs none (only G3
+# consumes the qualification signing secrets). The candidate + historical images +
+# charts are public on ghcr, so the run pulls them anonymously.
+on:
+  pull_request:
+    paths:
+      - 'scripts/release-gates/ci-infra/provision-g6-k8s-pvc-upgrade.sh'
+      - 'scripts/release-gates/ci-infra/provision-g6-upgrade.sh'
+      - 'scripts/release-gates/ci-infra/g6-k8s-pvc-upgrade-test.sh'
+      - 'deploy/helm/signals/**'
+      - '.github/workflows/g6-pvc-live.yml'
+  workflow_dispatch:
+    inputs:
+      image_digest:
+        description: 'Candidate image (ref@sha256). Blank = the immutable candidate #8.'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    name: G6 K8s-PVC upgrade (live kind, candidate #8, no secrets)
+    runs-on: ubuntu-24.04
+    env:
+      # Immutable candidate #8 (2.0.0-beta.4-staging digest). A workflow_dispatch
+      # input may override; the pull_request path has no input and uses this default.
+      CANDIDATE_IMAGE_DIGEST: ${{ github.event.inputs.image_digest || 'ghcr.io/elevarq/signals@sha256:ab53d6d44b8d1f748d0b75ce72e5a7c71b965c3775bb12fed4fba16e89ea7479' }}
+      GATE_DIAG_DIR: ${{ github.workspace }}/gate-diagnostics
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install Kubernetes tooling (kind / kubectl / helm)
+        uses: helm/kind-action@a1b0e391336a6ee6713a0583f8c6240d70863de3  # v1.12.0
+        with:
+          install_only: true
+      - name: Static invariant selftest (fast fail before the live run)
+        run: bash scripts/release-gates/ci-infra/g6-k8s-pvc-upgrade-test.sh
+      - name: Live K8s-PVC upgrade — 1.9.0/beta.1/beta.2/beta.3 + clean install
+        run: bash scripts/release-gates/ci-infra/provision-g6-k8s-pvc-upgrade.sh
+      - name: Upload live diagnostics (always)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: g6-pvc-live-diagnostics
+          path: ${{ github.workspace }}/gate-diagnostics
+          if-no-files-found: ignore
