@@ -113,6 +113,34 @@ echo "waiting for databases to become ready..."
 kubectl -n "$ns" rollout status deploy/pg --timeout=180s
 kubectl -n "$ns" rollout status deploy/mysql --timeout=240s
 
+# --- grant the MySQL monitoring role the catalog privileges -----------------
+# The mysql:8 container creates MYSQL_USER=signals with ALL on appdb.* only. The
+# Signals MySQL collector catalog needs GRANT SELECT, PROCESS ON *.* (the
+# least-privilege monitoring role, specifications/mysql-grants.md) to read the
+# server-wide catalog / performance_schema; without it the MySQL target connects
+# but collects nothing (no snapshot => no last_collected). Grant it via root
+# before installing Signals. (PostgreSQL's POSTGRES_USER=signals is already a
+# superuser-equivalent owner of its DB, sufficient for the PG catalog here.)
+mypod="$(kubectl -n "$ns" get pod -l app=mysql -o jsonpath='{.items[0].metadata.name}')"
+echo "granting MySQL monitoring privileges (SELECT, PROCESS ON *.*) to 'signals'..."
+# Retry: the server is rolled out but may still be finishing its first-boot
+# grant tables; a few attempts cover the window without a fixed sleep.
+granted=0
+grant_sql="GRANT SELECT, PROCESS ON *.* TO 'signals'@'%'; FLUSH PRIVILEGES;"
+for _ in 1 2 3 4 5 6; do
+  # The root password lives in the pod env; the client reads it via MYSQL_PWD so
+  # it never appears on the command line. SQL is piped on stdin (no nested quoting).
+  # SC2016: $MYSQL_ROOT_PASSWORD must expand in the POD's shell, not locally.
+  # shellcheck disable=SC2016
+  if printf '%s\n' "$grant_sql" | kubectl -n "$ns" exec -i "$mypod" -c mysql -- \
+      sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot' >/dev/null 2>&1; then
+    granted=1; break
+  fi
+  sleep 5
+done
+[ "$granted" -eq 1 ] || { echo "FAIL: could not grant MySQL monitoring privileges"; kubectl -n "$ns" logs "$mypod" -c mysql --tail=40 || true; exit 1; }
+echo "MySQL monitoring grants applied"
+
 # --- install the chart with the heterogeneous config ------------------------
 # The single `target` is PostgreSQL (chart-managed password Secret -> PG_PASSWORD).
 # The `targets[]` list adds a second PostgreSQL (same server, a second logical
@@ -194,11 +222,16 @@ fi
 # --- assert all three targets collected via the API -------------------------
 # Confirm the mounted config carries all three engines (defence in depth: the
 # render test proves this statically; here it must match the LIVE ConfigMap).
-cfg="$(kubectl -n "$ns" get configmap "${rel}-signals-config" -o jsonpath='{.data.signals\.yaml}')"
+echo "reading live ConfigMap ${rel}-signals-config..."
+cfg="$(kubectl -n "$ns" get configmap "${rel}-signals-config" -o go-template='{{ index .data "signals.yaml" }}')" || {
+  echo "FAIL: could not read the live ConfigMap"; kubectl -n "$ns" get configmap || true; exit 1; }
+printf '%s\n' "$cfg"
 printf '%s\n' "$cfg" | grep -q 'engine: mysql'       || { echo "live ConfigMap missing engine: mysql"; exit 1; }
 printf '%s\n' "$cfg" | grep -q 'engine: postgresql'  || { echo "live ConfigMap missing engine: postgresql"; exit 1; }
+echo "live ConfigMap carries both engines"
 
 pod="$(kubectl -n "$ns" get pod -l app.kubernetes.io/name=signals -o jsonpath='{.items[0].metadata.name}')"
+echo "signals pod: ${pod}"
 
 # Poll /status (loopback, in-pod) until every enabled target has last_collected.
 deadline=$(( $(date +%s) + 240 ))
