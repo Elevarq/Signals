@@ -60,6 +60,18 @@ kubectl create ns "$ns" >/dev/null
 kubectl -n "$ns" create secret generic pg-secret --from-literal=password="$pgpw" >/dev/null
 kubectl -n "$ns" create secret generic my-secret --from-literal=password="$mypw" >/dev/null
 
+# API bearer token for the control plane. /status (and every control-plane
+# route except the /health|/livez|/readyz probes) is gated by
+# tokenAuthMiddleware (internal/api/server.go:1127-1136); an unauthenticated
+# request gets 401, not the payload. The binary auto-generates a token when
+# none is configured, but that value is not knowable to this harness, so we
+# supply a FIXED strong token via a Secret (chart api.tokenSecretName ->
+# SIGNALS_API_TOKEN, deployment.yaml:138-143) and send it as the Bearer token
+# when polling /status. Strength rule (#135, config.go): >= 32 chars AND >= 8
+# distinct chars — this literal satisfies both.
+apitoken="het976-signals-api-token-0123456789abcdef"
+kubectl -n "$ns" create secret generic signals-api --from-literal=token="$apitoken" >/dev/null
+
 kubectl -n "$ns" apply -f - >/dev/null <<YAML
 apiVersion: apps/v1
 kind: Deployment
@@ -197,6 +209,8 @@ if ! helm install "$rel" "$chart" -n "$ns" --wait --timeout 240s "${image_args[@
   --set target.sslmode=disable \
   --set target.passwordSecretName=pg-secret \
   --set target.passwordSecretKey=password \
+  --set api.tokenSecretName=signals-api \
+  --set api.tokenSecretKey=token \
   --set collector.pollInterval=15s \
   --set "targets[0].name=pg-second" \
   --set "targets[0].host=pg" \
@@ -282,8 +296,15 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
   # kubectl exec can transiently fail (pod flip, API blip); the in-pod `|| true`
   # yields an empty body if wget cannot reach the server yet. Guard the whole
   # capture so a transient failure does not abort the loop under set -e.
+  # /status is token-gated (server.go:1127). Authenticate with the bearer
+  # token the chart injected as SIGNALS_API_TOKEN; read it from the POD env so
+  # it never appears on the command line and cannot drift from what the daemon
+  # loaded. The in-pod `|| true` yields an empty body if the server is not
+  # listening yet; the outer guards keep a transient exec failure from aborting
+  # the loop under set -e.
+  # shellcheck disable=SC2016
   status="$(kubectl -n "$ns" exec "$pod" -c signals -- \
-    sh -c 'wget -qO- http://127.0.0.1:8081/status 2>/dev/null || true' 2>/dev/null || true)"
+    sh -c 'wget -qO- --header="Authorization: Bearer ${SIGNALS_API_TOKEN}" http://127.0.0.1:8081/status 2>/dev/null || true' 2>/dev/null || true)"
   # Count per-target last_collected = total occurrences minus the always-present
   # top-level aggregate field. grep returning no match (empty/partial payload)
   # must NOT abort the script, so swallow its exit and floor at 0.
