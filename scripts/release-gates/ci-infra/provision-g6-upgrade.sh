@@ -193,17 +193,38 @@ run_signals() { # name image hostport volume
     echo "G6: FAIL — ${name} (${image}) did not start:" >&2; sed 's/^/  docker-run: /' /tmp/g6-run.log >&2 || true; return 1
   fi
 }
-# db_copy_out CONTAINER DESTFILE — copy the live SQLite store out WAL-consistently.
+# db_copy_out CONTAINER DESTFILE — copy the live SQLite store out WAL-CONSISTENTLY
+# while the daemon keeps writing (#966).
+#
 # The daemon runs SQLite in WAL mode, so committed data (migrations, instance_id,
 # targets, snapshots) lives in the -wal sidecar until a checkpoint; the main
-# signals.db alone is a near-empty header (#966). Copy the main db PLUS -wal + -shm
-# so host sqlite3 replays the WAL on open and sees the full committed state.
-# Without this, every g6_* reader + wait_populated sees an empty DB and fails.
+# signals.db alone is a near-empty header. We must copy the main db + -wal + -shm —
+# BUT a file-level copy of three files from a live, concurrently-written DB can be
+# TORN (a checkpoint/write landing between the per-file `docker cp` calls), yielding
+# an inconsistent trio. So after copying, we CONSOLIDATE on the host (open the copy,
+# wal_checkpoint(TRUNCATE) folds the WAL into the main file) and VALIDATE with
+# quick_check; a torn copy fails quick_check (or errors) and we retry. On success the
+# destfile is a self-contained, integrity-checked DB with no -wal dependency, so every
+# g6_* reader sees a consistent committed snapshot. (Full-fidelity alternative — the
+# SQLite Online Backup API — needs an in-container sqlite3 the minimal images do not
+# ship; copy+consolidate+quick_check+retry is the robust file-level equivalent.)
 db_copy_out() {
-  docker cp "$1:/data/signals.db" "$2" >/dev/null 2>&1 || return 1
-  docker cp "$1:/data/signals.db-wal" "$2-wal" >/dev/null 2>&1 || true  # absent if checkpointed
-  docker cp "$1:/data/signals.db-shm" "$2-shm" >/dev/null 2>&1 || true
-  return 0
+  local c="$1" dst="$2" _i chk
+  for _i in 1 2 3 4 5; do
+    rm -f "${dst}" "${dst}-wal" "${dst}-shm" 2>/dev/null || true
+    docker cp "${c}:/data/signals.db" "${dst}" >/dev/null 2>&1 || return 1
+    docker cp "${c}:/data/signals.db-wal" "${dst}-wal" >/dev/null 2>&1 || true  # absent if checkpointed
+    docker cp "${c}:/data/signals.db-shm" "${dst}-shm" >/dev/null 2>&1 || true
+    # Fold the WAL into the copy + integrity-check. A torn hot-copy fails here -> retry.
+    chk="$(sqlite3 "${dst}" "PRAGMA wal_checkpoint(TRUNCATE); PRAGMA quick_check;" 2>/dev/null | tail -1)"
+    if [ "${chk}" = "ok" ]; then
+      rm -f "${dst}-wal" "${dst}-shm" 2>/dev/null || true   # consolidated; copy is now self-contained
+      return 0
+    fi
+    sleep 1
+  done
+  echo "G6: db_copy_out — could not obtain a consistent WAL copy of ${c}:/data/signals.db after retries (quick_check='${chk}')" >&2
+  return 1
 }
 wait_populated() { # container destfile -> wait until >=1 snapshot row persisted
   local c="$1" out="$2"

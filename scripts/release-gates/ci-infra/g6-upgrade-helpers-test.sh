@@ -75,10 +75,19 @@ DESC="ledger drift on restart REJECTED (not idempotent)";         expect_fail as
 # --- #966: SQLite WAL — db_copy_out must bring the -wal/-shm sidecars ----------
 # Static: db_copy_out copies the WAL sidecars, not signals.db alone. (db_copy_out is
 # defined after the source-guard, so grep the file rather than `declare -f`.)
-if awk '/^db_copy_out\(\)/{f=1} f{print} /^}/{if(f)exit}' "${here}/provision-g6-upgrade.sh" | grep -q 'signals.db-wal'; then
+dcobody="$(awk '/^db_copy_out\(\)/{f=1} f{print} /^}/{if(f)exit}' "${here}/provision-g6-upgrade.sh")"
+if printf '%s' "${dcobody}" | grep -q 'signals.db-wal'; then
   ok "db_copy_out copies the SQLite -wal sidecar (WAL-consistent hot copy, #966)"
 else
   bad "db_copy_out copies only signals.db — would miss WAL-mode committed data (#966)"
+fi
+# Consistency under concurrent writes/checkpoints: db_copy_out must CONSOLIDATE the
+# trio on the host (wal_checkpoint) and VALIDATE (quick_check) with a retry, so a
+# torn hot-copy is rejected, not trusted.
+if printf '%s' "${dcobody}" | grep -q 'wal_checkpoint' && printf '%s' "${dcobody}" | grep -q 'quick_check'; then
+  ok "db_copy_out consolidates (wal_checkpoint) + integrity-checks (quick_check) the copy — torn concurrent copy rejected (#966)"
+else
+  bad "db_copy_out does not consolidate+quick_check the copy (torn concurrent-write copy could be trusted, #966)"
 fi
 # Behavioural: a WAL-mode DB with an OPEN connection (like the live daemon) keeps
 # committed rows in the -wal, leaving the main file a bare header. Copying the main
@@ -105,6 +114,17 @@ if [ "${mo}" != "1" ] && [ "${fu}" = "1" ]; then
   ok "behavioural: main-only copy misses WAL data (got '${mo}'); main+wal copy sees it (snapshots=${fu}) (#966)"
 else
   bad "behavioural WAL: main-only='${mo}' full='${fu}' (expected main-only!=1 + full=1)"
+fi
+# Behavioural: the consolidation db_copy_out performs (wal_checkpoint TRUNCATE +
+# quick_check) must yield a SELF-CONTAINED consistent copy — data present, quick_check
+# ok, with the -wal/-shm removed (no sidecar dependency).
+cons="$(sqlite3 "${waltmp}/full.db" 'PRAGMA wal_checkpoint(TRUNCATE); PRAGMA quick_check;' 2>/dev/null | tail -1)"
+rm -f "${waltmp}/full.db-wal" "${waltmp}/full.db-shm" 2>/dev/null || true
+cc="$(sqlite3 "${waltmp}/full.db" 'SELECT COUNT(*) FROM snapshots' 2>/dev/null || echo MISSING)"
+if [ "${cons}" = "ok" ] && [ "${cc}" = "1" ]; then
+  ok "behavioural: consolidated copy is self-contained + integrity-ok (quick_check=${cons}, snapshots=${cc} with no -wal) (#966)"
+else
+  bad "behavioural consolidation: quick_check='${cons}' snapshots-after='${cc}' (expected ok + 1)"
 fi
 rm -rf "${waltmp}"
 
