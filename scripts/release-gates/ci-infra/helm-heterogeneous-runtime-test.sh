@@ -118,6 +118,14 @@ kubectl -n "$ns" rollout status deploy/mysql --timeout=240s
 # The `targets[]` list adds a second PostgreSQL (same server, a second logical
 # target) and a MySQL target whose engine MUST be honoured; its password comes
 # from an env var supplied through extraEnv (the list-target password path).
+#
+# The in-cluster test databases serve plaintext (no server TLS), so every target
+# uses sslmode=disable. The daemon hard-rejects an insecure sslmode even in a
+# non-prod env unless SIGNALS_ALLOW_INSECURE_PG_TLS=true (ValidateProdTLS,
+# config.go) — without it the pod crash-loops at config validation
+# ("sslmode=disable is insecure; set SIGNALS_ALLOW_INSECURE_PG_TLS=true"). Pass
+# that flag via extraEnv; this is an acceptance harness against throwaway
+# plaintext DBs, never a production posture.
 image_args=()
 if [ -n "${SIGNALS_IMAGE:-}" ]; then
   image_args=(--set "image.repository=${SIGNALS_IMAGE%%:*}" --set "image.tag=${SIGNALS_IMAGE##*:}")
@@ -170,7 +178,9 @@ if ! helm install "$rel" "$chart" -n "$ns" --wait --timeout 240s "${image_args[@
   --set "targets[1].passwordEnv=MYSQL_PASSWORD" \
   --set "extraEnv[0].name=MYSQL_PASSWORD" \
   --set "extraEnv[0].valueFrom.secretKeyRef.name=my-secret" \
-  --set "extraEnv[0].valueFrom.secretKeyRef.key=password"; then
+  --set "extraEnv[0].valueFrom.secretKeyRef.key=password" \
+  --set "extraEnv[1].name=SIGNALS_ALLOW_INSECURE_PG_TLS" \
+  --set-string "extraEnv[1].value=true"; then
   diag_signals
   echo "FAIL: signals install/rollout did not reach Ready — see diagnostics above"
   exit 1
