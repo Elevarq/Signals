@@ -208,12 +208,19 @@ wait_for_pg() {
 
 wait_for_mysql() {
   # wait_for_mysql <container>
+  # Probe over TCP to the REAL networked server (port 3306). The mysql:8.0
+  # first-boot init runs a TEMPORARY socket-only server (--skip-networking) that
+  # answers the unix socket while it creates the data dir, then shuts down and
+  # starts the real server. A socket probe can pass against that temporary
+  # server, after which the restart leaves a window where a grant hits
+  # `ERROR 2002 ... socket`. A TCP probe ignores the temporary server and only
+  # succeeds once the real networked server is up, eliminating the race.
   local c="$1" i ver
   for i in $(seq 1 90); do
-    ver="$(docker exec "$c" mysql -uroot -p"${MYSQL_ROOT_PW}" -N -B \
+    ver="$(docker exec "$c" mysql -uroot -p"${MYSQL_ROOT_PW}" --protocol=TCP -h127.0.0.1 -P3306 -N -B \
       -e 'SELECT VERSION()' 2>/dev/null | tr -d '[:space:]')" || true
     if [ -n "${ver:-}" ]; then
-      info "mysql '$c' ready after ${i}s (version ${ver})"
+      info "mysql '$c' ready (networked) after ${i}s (version ${ver})"
       return 0
     fi
     sleep 2
@@ -250,7 +257,18 @@ start_databases() {
   echo "$PG_INIT_SQL" | docker exec -i cr947-pg1 psql -U postgres -v ON_ERROR_STOP=1
   echo "$PG_INIT_SQL" | docker exec -i cr947-pg2 psql -U postgres -v ON_ERROR_STOP=1
   info "MySQL: CREATE USER signals_ro + GRANT SELECT, PROCESS (mysql-grants.md)"
-  echo "$MYSQL_INIT_SQL" | docker exec -i cr947-mysql mysql -uroot -p"${MYSQL_ROOT_PW}"
+  # Over TCP to the real server, with a short retry: the first-boot init can
+  # still be settling immediately after wait_for_mysql returns, so tolerate a
+  # transient connection failure rather than fail the whole clean-room on it.
+  local gi
+  for gi in $(seq 1 10); do
+    if echo "$MYSQL_INIT_SQL" | docker exec -i cr947-mysql \
+        mysql -uroot -p"${MYSQL_ROOT_PW}" --protocol=TCP -h127.0.0.1 -P3306; then
+      break
+    fi
+    [ "$gi" = 10 ] && { docker logs --tail 60 cr947-mysql || true; die "MySQL grant failed after retries"; }
+    sleep 3
+  done
 }
 
 # ---------------------------------------------------------------------------
