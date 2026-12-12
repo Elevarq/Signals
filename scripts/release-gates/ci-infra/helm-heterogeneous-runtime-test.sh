@@ -40,7 +40,12 @@ set -euo pipefail
 ns="${KUBE_NS:-signals-het-976}"
 rel="het976"
 here="$(cd "$(dirname "$0")" && pwd)"
-chart="${here}/../../../deploy/helm/signals"
+# Chart source. Default: the PROPOSED (working-tree) chart — the CI pre-merge
+# gate must qualify the chart changes under review. The release-qualification
+# gate (qualify-candidate.yml) sets SIGNALS_CHART to the IMMUTABLE candidate
+# chart it has already pulled by OCI digest, so the acceptance runs against the
+# exact released artifact. Same harness, two chart sources — no divergent impl.
+chart="${SIGNALS_CHART:-${here}/../../../deploy/helm/signals}"
 pgpw="pg-$(date +%s)"
 mypw="my-$(date +%s)"
 

@@ -95,6 +95,23 @@ Output: the `signals.yaml` ConfigMap `targets:` list.
   truthiness, for every field whose valid value space includes a falsy value.
   A `port: 0` is schema-invalid (`minimum: 1`) and fails render — there is no
   valid-zero port case.
+- HMT-R011 (#978, enforced acceptance — no hollow gate): the heterogeneous
+  runtime acceptance (a real helm install of a 2× PostgreSQL + 1× MySQL config
+  that proves all three targets collect with their configured engine) MUST be a
+  MANDATORY gate at BOTH authorization points, and a failed, cancelled, skipped
+  or missing result MUST block the operation:
+  (a) **pre-merge** — the `helm-heterogeneous-runtime` job MUST be in
+  `ci-gate.needs` AND its result MUST be aggregated by the terminal gate (the
+  gate fails on any non-`success` result); more generally EVERY `ci-gate`
+  dependency MUST be aggregated, so no acceptance job can run green yet fail to
+  block a merge;
+  (b) **release** — `qualify-candidate.yml` MUST list `G_HELM_HET` in
+  `MANDATORY_GATES`, run it against the candidate image AND chart bound by their
+  immutable digests (chart pulled by OCI digest), and the fail-closed aggregator
+  MUST reject (`all_mandatory_satisfied=false`) when `G_HELM_HET` evidence is
+  missing or failed, which the promotion consumer refuses. The release gate MUST
+  reuse the same runtime harness as the pre-merge gate (no divergent
+  implementation).
 
 ## Invariants
 

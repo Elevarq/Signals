@@ -26,8 +26,13 @@ func (f *flexStrings) UnmarshalYAML(value *yaml.Node) error {
 	return nil
 }
 
+type ciStep struct {
+	Run string `yaml:"run"`
+}
+
 type ciJob struct {
 	Needs    flexStrings `yaml:"needs"`
+	Steps    []ciStep    `yaml:"steps"`
 	Strategy struct {
 		Matrix struct {
 			PG []int `yaml:"pg"`
@@ -111,5 +116,70 @@ func TestCIGateRequiresPostgreSQL(t *testing.T) {
 		if strings.HasPrefix(name, "integration-") && !gateNeeds[name] {
 			t.Errorf("ci.yml: engine integration job %q is not in ci-gate.needs — it bypasses the PostgreSQL-mandatory gate (#528)", name)
 		}
+	}
+}
+
+// TestCIGateHasNoHollowDependencies is the hollow-gate guard (#978).
+//
+// A job can be listed in ci-gate.needs yet never have its result inspected by
+// the gate's aggregation step. Then the job runs, can fail, and the gate still
+// passes green — a "hollow gate": behavioural acceptance that cannot block a
+// merge. PR #978 was rejected for exactly this: helm-heterogeneous-runtime ran
+// and passed but was not aggregated, so a failing heterogeneous install could
+// not stop a merge.
+//
+// This asserts the gate fails closed on any non-"success" result AND that EVERY
+// ci-gate dependency is actually aggregated — its name compared in the gate's
+// shell step. It reads the real ci.yml, so it cannot drift from what CI runs.
+func TestCIGateHasNoHollowDependencies(t *testing.T) {
+	b, err := os.ReadFile("../.github/workflows/ci.yml")
+	if err != nil {
+		t.Fatalf("read ci.yml: %v", err)
+	}
+	var wf ciWorkflow
+	if err := yaml.Unmarshal(b, &wf); err != nil {
+		t.Fatalf("parse ci.yml: %v", err)
+	}
+	gate, ok := wf.Jobs["ci-gate"]
+	if !ok {
+		t.Fatal("ci.yml: terminal job `ci-gate` is missing (#978)")
+	}
+
+	// The gate's shell steps, concatenated.
+	var body strings.Builder
+	for _, s := range gate.Steps {
+		body.WriteString(s.Run)
+		body.WriteString("\n")
+	}
+	gateBody := body.String()
+
+	// The gate must fail closed: it treats any result other than "success" as a
+	// failure. Without this, a cancelled/skipped/failed dependency could slip
+	// through.
+	if !strings.Contains(gateBody, `!= "success"`) {
+		t.Error(`ci.yml: ci-gate does not fail closed on a non-"success" dependency result — it cannot reliably block a merge (#978)`)
+	}
+
+	// Every ci-gate dependency must be aggregated: its name appears as a checked
+	// "<job>:$RESULT..." pair in the gate step. A need that is never compared is
+	// a hollow dependency — it can fail while the gate stays green.
+	for _, n := range gate.Needs {
+		if !strings.Contains(gateBody, `"`+n+`:`) {
+			t.Errorf("ci.yml: ci-gate needs %q but never checks its result in the aggregation step — hollow gate: a failure of %q cannot block merge (#978)", n, n)
+		}
+	}
+
+	// The heterogeneous Helm runtime acceptance (#976) specifically must exist
+	// and be a mandatory, aggregated dependency — a render-only guard proved
+	// insufficient (#978 REJECT).
+	if _, ok := wf.Jobs["helm-heterogeneous-runtime"]; !ok {
+		t.Error("ci.yml: job `helm-heterogeneous-runtime` is missing — the heterogeneous Helm acceptance no longer runs (#976/#978)")
+	}
+	needs := map[string]bool{}
+	for _, n := range gate.Needs {
+		needs[n] = true
+	}
+	if !needs["helm-heterogeneous-runtime"] {
+		t.Error("ci.yml: ci-gate.needs must include `helm-heterogeneous-runtime` so a failed heterogeneous install blocks merge (#978)")
 	}
 }

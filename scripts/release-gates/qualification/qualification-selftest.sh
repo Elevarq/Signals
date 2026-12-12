@@ -13,6 +13,15 @@ here="$(cd "$(dirname "$0")" && pwd)"
 VERIFY="${here}/verify-inventory.py"
 EMIT="${here}/emit-gate-evidence.py"
 AGG="${here}/aggregate-decision.py"
+WF="${here}/../../../.github/workflows/qualify-candidate.yml"
+# The REAL mandatory-gate set the workflow enforces, read FROM the workflow so
+# this selftest cannot drift from it. The aggregator's own default is only
+# G1-G6; the recovery added G6_PVC (#961) and G_HELM_HET (#978) via the
+# workflow's MANDATORY_GATES. The enforcement tests below run against THIS set,
+# so a gate that is wired but silently not listed as mandatory fails this test.
+MG="$(grep -E '^[[:space:]]*MANDATORY_GATES:' "${WF}" 2>/dev/null | head -1 | sed -E 's/.*MANDATORY_GATES:[[:space:]]*//; s/[[:space:]]+$//')"
+[ -n "${MG}" ] || MG="G1,G2,G3,G4,G5,G6"
+MG_LIST="$(printf '%s' "${MG}" | tr ',' ' ')"
 pass=0; fail=0
 ok()  { echo "  OK  $1"; pass=$((pass + 1)); }
 bad() { echo "  FAIL $1"; fail=$((fail + 1)); }
@@ -59,11 +68,14 @@ if mm --image-digest "${IMG}" --chart-digest "sha256:$(printf 'bad%061d' 0)" --b
 if mm --image-digest "${IMG}" --chart-digest "${CHART}" --build-source-sha "0000000000000000000000000000000000000000"; then ok "verify-inventory rejects a wrong source sha (exit 2)"; else bad "wrong source sha not rejected"; fi
 
 # --- emit helper: produce per-gate evidence into a clean dir -------------------
+# Emits one evidence doc for EVERY gate in the real workflow mandatory set
+# (${MG_LIST}), so the full-mandatory tests below exercise G6_PVC + G_HELM_HET,
+# not only the aggregator's G1-G6 default.
 emit_all() { # <dir> <result-for-each: G1=..,...>  (default all success)
   local d="$1"; shift
   mkdir -p "$d"
-  local g res
-  for g in G1 G2 G3 G4 G5 G6; do
+  local g res kv
+  for g in ${MG_LIST}; do
     res=success
     for kv in "$@"; do [ "${kv%%=*}" = "$g" ] && res="${kv#*=}"; done
     python3 "${EMIT}" --gate "$g" --result "$res" --candidate-file "${cand}" \
@@ -72,17 +84,25 @@ emit_all() { # <dir> <result-for-each: G1=..,...>  (default all success)
   done
 }
 
-agg() { # <dir> -> prints decision, returns aggregator exit code
+agg() { # <dir> [extra-args] -> prints decision, returns aggregator exit code
   python3 "${AGG}" --evidence-dir "$1" --candidate-file "${cand}" \
     --harness-sha "${HARNESS}" --run-id "${RUNID}-1" --run-url "https://x" "${@:2}"
 }
 
-# assert_rejected <dir> <reason-substring>: the aggregator exits non-zero AND the
-# decision carries the reason. Output is captured FIRST (not piped) so pipefail
-# does not make a matching grep inherit the aggregator's intended non-zero exit.
+# agg_full runs the aggregator with the REAL workflow mandatory set, so a gate
+# that the workflow marks mandatory (G6_PVC, G_HELM_HET) is actually required.
+agg_full() { # <dir> -> prints decision, returns aggregator exit code
+  agg "$1" --mandatory "${MG}"
+}
+
+# assert_rejected <dir> <reason-substring> [--full]: the aggregator exits
+# non-zero AND the decision carries the reason. Output is captured FIRST (not
+# piped) so pipefail does not make a matching grep inherit the aggregator's
+# intended non-zero exit.
 assert_rejected() {
-  local d="$1" pat="$2" out rc
-  out="$(agg "$d" 2>/dev/null)"; rc=$?
+  local d="$1" pat="$2" mode="${3:-}" out rc
+  if [ "$mode" = "--full" ]; then out="$(agg_full "$d" 2>/dev/null)"; else out="$(agg "$d" 2>/dev/null)"; fi
+  rc=$?
   [ "$rc" != 0 ] && printf '%s' "$out" | grep -q "$pat"
 }
 
@@ -122,6 +142,39 @@ if assert_rejected "$d" "G5: no evidence"; then
   ok "aggregate: a missing gate -> rejected (missing)"
 else
   bad "aggregate did not reject a missing gate"
+fi
+
+# --- aggregate (FULL workflow mandatory set): release-authorization gate ------
+# #978 systemic prevention: prove that the gates the workflow marks mandatory —
+# including G6_PVC (#961) and G_HELM_HET (#978) — actually BLOCK release. These
+# run the aggregator with --mandatory "${MG}" read from the workflow, so they
+# fail if a recovery gate is wired but silently absent from MANDATORY_GATES.
+d="${work}/full-happy"; emit_all "$d"
+if out="$(agg_full "$d" 2>/dev/null)" && printf '%s' "$out" | grep -q '"decision": "qualified"'; then
+  ok "aggregate(full ${MG}): every mandatory gate success -> qualified"
+else
+  bad "aggregate(full) did not qualify a complete evidence set for ${MG}"
+fi
+# missing heterogeneous-Helm qualification -> release REJECTED (#978)
+d="${work}/het-missing"; emit_all "$d"; rm -f "${d}/gate-evidence-G_HELM_HET.json"
+if assert_rejected "$d" "G_HELM_HET: no evidence" --full; then
+  ok "aggregate(full): MISSING G_HELM_HET -> release rejected (#978)"
+else
+  bad "aggregate(full) did not reject a missing G_HELM_HET — release authorization is hollow"
+fi
+# failed heterogeneous-Helm qualification -> release REJECTED (#978)
+d="${work}/het-fail"; emit_all "$d" "G_HELM_HET=failure"
+if assert_rejected "$d" "G_HELM_HET: result='failure'" --full; then
+  ok "aggregate(full): FAILED G_HELM_HET -> release rejected (#978)"
+else
+  bad "aggregate(full) did not reject a failed G_HELM_HET — release authorization is hollow"
+fi
+# the recovery's K8s-PVC gate is enforced too: missing G6_PVC -> rejected (#961)
+d="${work}/pvc-missing"; emit_all "$d"; rm -f "${d}/gate-evidence-G6_PVC.json"
+if assert_rejected "$d" "G6_PVC: no evidence" --full; then
+  ok "aggregate(full): MISSING G6_PVC -> release rejected (#961 enforced)"
+else
+  bad "aggregate(full) did not reject a missing G6_PVC — gate wired but not release-mandatory"
 fi
 
 # --- aggregate: AMBIGUOUS (duplicate) gate evidence -> rejected ----------------
@@ -192,6 +245,44 @@ if [ -f "${wf}" ]; then
       ok "C ${g} is an independent job gated only on verify-inventory"
     else
       bad "C ${g} is not an independent verify-inventory-only job"
+    fi
+  done
+  # #961/#978 hollow-gate prevention: the recovery runtime gates (G6_PVC,
+  # G_HELM_HET) must be LISTED as mandatory AND fanned into the aggregate, or
+  # they run green yet cannot block a release — the exact class this guards.
+  for g in G6_PVC G_HELM_HET; do
+    case ",${MG}," in
+      *",${g},"*) ok "C MANDATORY_GATES lists ${g} (release-enforced)" ;;
+      *) bad "C MANDATORY_GATES does NOT list ${g} — gate runs but is not release-mandatory (hollow)" ;;
+    esac
+  done
+  # helm-het-runtime (#978): an independent verify-inventory-only job that reuses
+  # the SHARED heterogeneous harness and binds the candidate chart BY DIGEST.
+  hetblk="$(awk -v job="  helm-het-runtime:" '$0==job{inj=1;next} inj&&/^  [a-z]/{inj=0} inj' "${wf}")"
+  if printf '%s\n' "${hetblk}" | grep -q 'needs: verify-inventory'; then
+    ok "C helm-het-runtime is an independent verify-inventory-only job"
+  else
+    bad "C helm-het-runtime is not an independent verify-inventory-only job"
+  fi
+  if printf '%s\n' "${hetblk}" | grep -q 'helm-heterogeneous-runtime-test.sh'; then
+    ok "C helm-het-runtime reuses the shared heterogeneous harness (no divergent impl)"
+  else
+    bad "C helm-het-runtime does not invoke the shared heterogeneous harness"
+  fi
+  if printf '%s\n' "${hetblk}" | grep -q 'validate-digest.sh' \
+     && printf '%s\n' "${hetblk}" | grep -q 'CANDIDATE_CHART_DIGEST'; then
+    ok "C helm-het-runtime validates + pulls the candidate chart BY DIGEST (immutable binding)"
+  else
+    bad "C helm-het-runtime does not bind the candidate chart by digest"
+  fi
+  # the aggregate must fan in on the recovery gate jobs so their evidence reaches
+  # the decision (a gate whose job result is never collected is hollow).
+  aggneeds="$(awk '/^  aggregate:/{a=1} a&&/needs:/{print;exit}' "${wf}")"
+  for j in g6-k8s-pvc helm-het-runtime; do
+    if printf '%s' "${aggneeds}" | grep -q "${j}"; then
+      ok "C aggregate.needs includes ${j} (its evidence is fanned in)"
+    else
+      bad "C aggregate.needs is MISSING ${j} — its result never reaches the decision"
     fi
   done
   # exactly ONE needs: line references gate names — the aggregate job. If a gate

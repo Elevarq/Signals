@@ -1006,8 +1006,13 @@ jobs:
   # assert all three targets CONNECT and COLLECT with their configured engines
   # (a mis-engined target never collects). CI-ONLY: it needs a kind cluster plus
   # two database pods and the Signals image, which the dev Mac's ~6 GB Docker VM
-  # cannot host — never run it locally. Non-blocking relative to the gate
-  # (requires the published image); the render selftest is the blocking guard.
+  # cannot host — never run it locally. It installs the PROPOSED (working-tree)
+  # chart, so it qualifies this PR's chart changes, and binds the running daemon
+  # to the immutable candidate by digest (the harness fails closed if the image
+  # is not the expected candidate). This job is a MANDATORY member of ci-gate
+  # (#978 REJECT): a render-only guard proved insufficient — behavioural
+  # acceptance that cannot block a merge is a hollow gate. ci-gate aggregates
+  # this job's actual result and fails closed on failure/cancellation/skip.
   helm-heterogeneous-runtime:
     runs-on: ubuntu-24.04
     steps:
@@ -1026,7 +1031,7 @@ jobs:
         run: bash scripts/release-gates/ci-infra/helm-heterogeneous-runtime-test.sh
 
   ci-gate:
-    needs: [test, integration-pg, integration-timescaledb, integration-mysql, integration-mariadb, integration-clickhouse, integration-clickhouse-replicated, integration-singlestore, built-image-smoke, security-scan, g3-verifier-negatives, g3-producer-verifier-compat, integration-mysql-replica-lag, gate-diagnostics-selftest, deploy-resolver-selftest, jkl-export-match-selftest, jkl-clear-exports-selftest, jkl-db-readiness-selftest, qualification-selftest, qualification-orchestration-selftest, promote-authz-negatives-selftest, g5-storage-harness-selftest, g1-inbound-listener-selftest, provision-evidence-selftest, g3-producer-readiness-selftest, g6-upgrade-helpers-selftest, g3-fixture-client-selftest, g3-collect-verb-selftest, g3-matrix-completeness-selftest, g6-k8s-pvc-upgrade-selftest, helm-target-engine-render-selftest]
+    needs: [test, integration-pg, integration-timescaledb, integration-mysql, integration-mariadb, integration-clickhouse, integration-clickhouse-replicated, integration-singlestore, built-image-smoke, security-scan, g3-verifier-negatives, g3-producer-verifier-compat, integration-mysql-replica-lag, gate-diagnostics-selftest, deploy-resolver-selftest, jkl-export-match-selftest, jkl-clear-exports-selftest, jkl-db-readiness-selftest, qualification-selftest, qualification-orchestration-selftest, promote-authz-negatives-selftest, g5-storage-harness-selftest, g1-inbound-listener-selftest, provision-evidence-selftest, g3-producer-readiness-selftest, g6-upgrade-helpers-selftest, g3-fixture-client-selftest, g3-collect-verb-selftest, g3-matrix-completeness-selftest, g6-k8s-pvc-upgrade-selftest, helm-target-engine-render-selftest, helm-heterogeneous-runtime]
     if: always()
     runs-on: ubuntu-24.04
     steps:
@@ -1063,6 +1068,7 @@ jobs:
           RESULT_G6UPGRADE: ${{ needs.g6-upgrade-helpers-selftest.result }}
           RESULT_G6PVC: ${{ needs.g6-k8s-pvc-upgrade-selftest.result }}
           RESULT_HELMRENDER: ${{ needs.helm-target-engine-render-selftest.result }}
+          RESULT_HELMHET: ${{ needs.helm-heterogeneous-runtime.result }}
         run: |
           set -euo pipefail
           echo "test=$RESULT_TEST integration-pg=$RESULT_PG integration-timescaledb=$RESULT_TSDB integration-mysql=$RESULT_MYSQL integration-mariadb=$RESULT_MARIADB integration-clickhouse=$RESULT_CLICKHOUSE integration-clickhouse-replicated=$RESULT_CLICKHOUSE_REPL integration-singlestore=$RESULT_SINGLESTORE built-image-smoke=$RESULT_SMOKE security-scan=$RESULT_SECURITY"
@@ -1098,7 +1104,8 @@ jobs:
             "g3-matrix-completeness-selftest:$RESULT_G3MATRIXCOMPLETE" \
             "g6-upgrade-helpers-selftest:$RESULT_G6UPGRADE" \
             "g6-k8s-pvc-upgrade-selftest:$RESULT_G6PVC" \
-            "helm-target-engine-render-selftest:$RESULT_HELMRENDER"; do
+            "helm-target-engine-render-selftest:$RESULT_HELMRENDER" \
+            "helm-heterogeneous-runtime:$RESULT_HELMHET"; do
             name="${pair%%:*}"
             res="${pair#*:}"
             if [ "$res" != "success" ]; then
