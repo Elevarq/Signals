@@ -104,5 +104,43 @@ else
   bad "ci.yml pre-merge jobs do not load the central config / still default to the staging tag"
 fi
 
+# (6) g3-collect-verb path (#991 REJECT follow-up): g3-collect-verb-test.sh PULLS
+# the real candidate image to prove the #975 runtime contract, so it is a mandatory
+# pre-merge acceptance path that MUST consume the approved immutable artifact the
+# same way — no historical-candidate default, fail closed. Structural + behavioural.
+g3cv="${here}/g3-collect-verb-test.sh"
+code_g3cv="$(grep -vE '^[[:space:]]*#' "${g3cv}")"
+if printf '%s' "${code_g3cv}" | grep -qiE 'ab53d6d4|97b4791668|:2\.0\.0-beta\.4-staging'; then
+  bad "g3-collect-verb harness hardcodes a candidate digest / staging tag"
+else
+  ok "g3-collect-verb harness carries no hardcoded candidate digest / historical default"
+fi
+if printf '%s' "${code_g3cv}" | grep -q 'CANDIDATE_IMAGE_DIGEST:?' \
+   && printf '%s' "${code_g3cv}" | grep -q 'SIGNALS_EXPECTED_DIGEST:?' \
+   && printf '%s' "${code_g3cv}" | grep -q 'verify-image-digest.sh'; then
+  ok "g3-collect-verb requires the ref + expected digest and runs the shared verifier"
+else
+  bad "g3-collect-verb does not require the ref + expected digest via the shared verifier"
+fi
+if awk '/^  g3-collect-verb-selftest:/{f=1} f&&/pre-merge-test-image.env/{print; exit}' "${ci}" | grep -q 'pre-merge-test-image.env'; then
+  ok "ci.yml g3-collect-verb-selftest loads the central approved config"
+else
+  bad "ci.yml g3-collect-verb-selftest does not load the central approved config"
+fi
+# behavioural: missing approved-artifact configuration fails closed BEFORE any
+# collection (the ${VAR:?} guard fires before the docker fixture is started).
+if CANDIDATE_IMAGE_DIGEST="" SIGNALS_EXPECTED_DIGEST="" bash "${g3cv}" >/dev/null 2>&1; then
+  bad "g3-collect-verb ran with no approved artifact configured (should fail closed)"
+else
+  ok "g3-collect-verb fails closed when the approved artifact is unset (no default)"
+fi
+# behavioural: a valid ref with the WRONG expected digest is refused — never a
+# fallback to a historical candidate.
+if CANDIDATE_IMAGE_DIGEST="${REF}" SIGNALS_EXPECTED_DIGEST="sha256:$(printf '%064d' 0)" bash "${g3cv}" >/dev/null 2>&1; then
+  bad "g3-collect-verb accepted a ref whose digest != the expected digest"
+else
+  ok "g3-collect-verb refuses a ref not matching the expected digest (fail closed)"
+fi
+
 echo "PRE-MERGE ARTIFACT-GUARD TEST: ${pass} passed, ${fail} failed"
 [ "${fail}" = 0 ] || exit 1

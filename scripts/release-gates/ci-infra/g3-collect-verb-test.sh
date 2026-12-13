@@ -11,8 +11,10 @@
 #
 # A source assertion alone (g3-producer-readiness-test.sh guard #10) proves the
 # producer uses the right STRING; it cannot prove the candidate's RUNTIME contract.
-# This test proves it against the pinned candidate #8 image, with the daemon's
-# autonomous scheduler effectively DISABLED, so any new snapshot/export is
+# This test proves it against the APPROVED IMMUTABLE candidate image (supplied by
+# the central pre-merge test-artifact config or the candidate inventory, #991),
+# with the daemon's autonomous scheduler effectively DISABLED, so any new
+# snapshot/export is
 # attributable to the EXPLICIT trigger — not to the scheduler:
 #
 #   * Scheduler disabled. The candidate is started in cron SCHEDULE mode with an
@@ -35,18 +37,34 @@
 #     ORIGINAL invocation cannot satisfy acceptance.
 #
 # Run as the mandatory CI job `g3-collect-verb-selftest` (ubuntu-24.04 + Docker).
-# Requires: docker. The candidate image is pinned to candidate #8 (public) unless
-# CANDIDATE_IMAGE_DIGEST overrides it. Fail-loud; tears every container + network
-# down on exit. Throwaway fixture creds only; no signing material is needed.
+# Requires: docker + CANDIDATE_IMAGE_DIGEST and SIGNALS_EXPECTED_DIGEST — the
+# approved immutable candidate image ref (@sha256:-pinned) and its expected digest,
+# supplied by an INDEPENDENT source: the central pre-merge test-artifact config
+# (.github/pre-merge-test-image.env) for pre-merge, or the candidate inventory for
+# release. Both are REQUIRED and fail closed — NO default, NO historical-candidate
+# fallback, NO mutable staging tag (#991). Fail-loud; tears every container +
+# network down on exit. Throwaway fixture creds only; no signing material needed.
 set -uo pipefail
 
 pass=0; fail=0
 ok()  { echo "  OK  $1"; pass=$((pass + 1)); }
 bad() { echo "  FAIL $1"; fail=$((fail + 1)); }
 
-# Candidate #8 (immutable, public). Overridable so a later candidate can run the
-# same behavioural proof.
-CANDIDATE="${CANDIDATE_IMAGE_DIGEST:-ghcr.io/elevarq/signals@sha256:ab53d6d44b8d1f748d0b75ce72e5a7c71b965c3775bb12fed4fba16e89ea7479}"
+# Artifact selection (#991): the candidate image is supplied by an independent
+# source, pinned BY DIGEST, with its expected digest from the same independent
+# source (never derived from the artifact under test). Both REQUIRED (fail closed);
+# the ref must be @sha256:-pinned; the shared verifier asserts the ref resolves to
+# EXACTLY the expected digest (registry metadata, no layer pull) before any use.
+CANDIDATE="${CANDIDATE_IMAGE_DIGEST:?CANDIDATE_IMAGE_DIGEST required (approved pre-merge config or candidate inventory; no default, no historical-candidate fallback, #991)}"
+SIGNALS_EXPECTED_DIGEST="${SIGNALS_EXPECTED_DIGEST:?SIGNALS_EXPECTED_DIGEST required (independent source: config/inventory; no default, #991)}"
+case "${CANDIDATE}" in
+  *@sha256:*) : ;;
+  *) echo "FAIL: CANDIDATE_IMAGE_DIGEST must be a @sha256:-pinned digest ref, got '${CANDIDATE}' (#991)" >&2; exit 1 ;;
+esac
+if ! bash "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/verify-image-digest.sh" "${CANDIDATE}" "${SIGNALS_EXPECTED_DIGEST}"; then
+  echo "FAIL: candidate image does not resolve to the approved/expected digest — refusing a non-approved artifact (#991)" >&2
+  exit 1
+fi
 PG_IMAGE="${PG_IMAGE:-postgres:17}"
 TOKEN="g3-collect-verb-local-only-token-abcdefgh"
 UID_SIGNALS=10001   # the candidate image's runtime user
