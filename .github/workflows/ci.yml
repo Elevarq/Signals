@@ -1018,49 +1018,56 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      # #991: the approved immutable pre-merge test image comes from the central
+      # config (pinned by digest), NOT a floating :<version>-staging tag that a
+      # newly-staged candidate would move.
+      - name: Load the approved pre-merge test artifact (central config, #991)
+        run: grep -E '^[A-Z_]+=' .github/pre-merge-test-image.env >> "$GITHUB_ENV"
       - name: Install Helm
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e  # v5
       - name: Create kind cluster
         uses: helm/kind-action@a1b0e391336a6ee6713a0583f8c6240d70863de3  # v1.12.0
       - name: Helm heterogeneous runtime acceptance (2 PostgreSQL + 1 MySQL)
         env:
-          # beta.4 ships as the ...-staging image on ghcr (no bare :2.0.0-beta.4
-          # tag exists — beta.4 is the unpublished consolidated recovery build),
-          # so the default must name the real, pullable artifact.
-          SIGNALS_IMAGE: ${{ vars.SIGNALS_RUNTIME_IMAGE || 'ghcr.io/elevarq/signals:2.0.0-beta.4-staging' }}
+          SIGNALS_IMAGE: ${{ env.PRE_MERGE_IMAGE_REF }}
+          SIGNALS_EXPECTED_DIGEST: ${{ env.PRE_MERGE_IMAGE_DIGEST }}
         run: bash scripts/release-gates/ci-infra/helm-heterogeneous-runtime-test.sh
 
   # #947 / #980 REJECT: the standalone clean-room acceptance is a MANDATORY
   # pre-merge gate, not a separate advisory workflow. Each of the three
   # installation methods (Docker, Helm/kind, native binaries) is its own ci-gate
   # dependency, aggregated fail-closed, so a failure/cancel/skip of ANY method
-  # blocks merge. They run the SAME harness as the release G_CLEANROOM gate
-  # against the immutable candidate (no commercial dependency). CI-ONLY — the
-  # dev Mac cannot host the kind + multi-DB fleet; never run locally.
+  # blocks merge. The pre-merge test artifact comes from the central approved
+  # config (#991) — pinned by digest / immutable build-run, never a floating tag.
+  # CI-ONLY — the dev Mac cannot host the kind + multi-DB fleet; never local.
   docker-cleanroom:
-    name: Standalone clean-room — Docker (3 targets, candidate)
+    name: Standalone clean-room — Docker (approved pre-merge artifact)
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout (harness only — NOT an install dependency)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Load the approved pre-merge test artifact (central config, #991)
+        run: grep -E '^[A-Z_]+=' .github/pre-merge-test-image.env >> "$GITHUB_ENV"
       - name: Docker clean-room
-        run: bash scripts/release-gates/ci-infra/standalone-cleanroom.sh docker
+        run: bash scripts/release-gates/ci-infra/standalone-cleanroom.sh docker "$PRE_MERGE_IMAGE_REF"
 
   helm-cleanroom:
-    name: Standalone clean-room — Helm on kind (3 targets, candidate)
+    name: Standalone clean-room — Helm on kind (approved pre-merge artifact)
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout (harness only — NOT an install dependency)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Load the approved pre-merge test artifact (central config, #991)
+        run: grep -E '^[A-Z_]+=' .github/pre-merge-test-image.env >> "$GITHUB_ENV"
       - name: Install Kubernetes tooling (kind / kubectl / helm)
         uses: helm/kind-action@a1b0e391336a6ee6713a0583f8c6240d70863de3  # v1.12.0
         with:
           install_only: true
       - name: Helm clean-room (kind)
-        run: bash scripts/release-gates/ci-infra/standalone-cleanroom.sh helm
+        run: bash scripts/release-gates/ci-infra/standalone-cleanroom.sh helm "$PRE_MERGE_IMAGE_REF"
 
   native-cleanroom:
-    name: Standalone clean-room — native binaries (3 targets, candidate)
+    name: Standalone clean-room — native binaries (approved pre-merge artifact)
     runs-on: ubuntu-24.04
     # actions:read is the ONLY extra scope — it lets `gh run download` fetch the
     # distributed release-artifacts bundle (native binaries + SHA256SUMS). Not a
@@ -1071,16 +1078,32 @@ jobs:
     steps:
       - name: Checkout (harness only — NOT an install dependency)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Load the approved pre-merge test artifact (central config, #991)
+        run: grep -E '^[A-Z_]+=' .github/pre-merge-test-image.env >> "$GITHUB_ENV"
       - name: Native-binary clean-room (sha256-verified distributed binaries)
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/release-gates/ci-infra/standalone-cleanroom.sh native
+        run: bash scripts/release-gates/ci-infra/standalone-cleanroom.sh native "$PRE_MERGE_BUILD_RUN_ID" "$PRE_MERGE_VERSION"
 
   # #947/#980: static regression guard that the clean-room fixtures stay gated on
   # #934/#943 authenticated-TCP readiness (never pg_isready / socket ping / blind
   # retry). The behavioural half is the mandatory jkl-db-readiness-selftest, which
   # drives the SAME pg_server_ready/mysql_server_ready functions the clean-room
   # now calls. Static, fast, runs anywhere.
+  # #991: behavioural + structural guard that pre-merge acceptance consumes the
+  # central approved immutable test artifact (digest-pinned), never a floating
+  # staging tag or a hardcoded candidate digest — so staging a new candidate
+  # cannot break pre-merge. Metadata-only (no layer pull); fast.
+  premerge-artifact-guard-selftest:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+      - name: Pre-merge artifact-guard selftest
+        run: bash scripts/release-gates/ci-infra/premerge-artifact-guard-test.sh
+
   cleanroom-readiness-selftest:
     runs-on: ubuntu-24.04
     steps:
@@ -1090,7 +1113,7 @@ jobs:
         run: bash scripts/release-gates/ci-infra/standalone-cleanroom-readiness-test.sh
 
   ci-gate:
-    needs: [test, integration-pg, integration-timescaledb, integration-mysql, integration-mariadb, integration-clickhouse, integration-clickhouse-replicated, integration-singlestore, built-image-smoke, security-scan, g3-verifier-negatives, g3-producer-verifier-compat, integration-mysql-replica-lag, gate-diagnostics-selftest, deploy-resolver-selftest, jkl-export-match-selftest, jkl-clear-exports-selftest, jkl-db-readiness-selftest, qualification-selftest, qualification-orchestration-selftest, promote-authz-negatives-selftest, g5-storage-harness-selftest, g1-inbound-listener-selftest, provision-evidence-selftest, g3-producer-readiness-selftest, g6-upgrade-helpers-selftest, g3-fixture-client-selftest, g3-collect-verb-selftest, g3-matrix-completeness-selftest, g6-k8s-pvc-upgrade-selftest, helm-target-engine-render-selftest, helm-heterogeneous-runtime, docker-cleanroom, helm-cleanroom, native-cleanroom, cleanroom-readiness-selftest]
+    needs: [test, integration-pg, integration-timescaledb, integration-mysql, integration-mariadb, integration-clickhouse, integration-clickhouse-replicated, integration-singlestore, built-image-smoke, security-scan, g3-verifier-negatives, g3-producer-verifier-compat, integration-mysql-replica-lag, gate-diagnostics-selftest, deploy-resolver-selftest, jkl-export-match-selftest, jkl-clear-exports-selftest, jkl-db-readiness-selftest, qualification-selftest, qualification-orchestration-selftest, promote-authz-negatives-selftest, g5-storage-harness-selftest, g1-inbound-listener-selftest, provision-evidence-selftest, g3-producer-readiness-selftest, g6-upgrade-helpers-selftest, g3-fixture-client-selftest, g3-collect-verb-selftest, g3-matrix-completeness-selftest, g6-k8s-pvc-upgrade-selftest, helm-target-engine-render-selftest, helm-heterogeneous-runtime, docker-cleanroom, helm-cleanroom, native-cleanroom, cleanroom-readiness-selftest, premerge-artifact-guard-selftest]
     if: always()
     runs-on: ubuntu-24.04
     steps:
@@ -1132,6 +1155,7 @@ jobs:
           RESULT_CRHELM: ${{ needs.helm-cleanroom.result }}
           RESULT_CRNATIVE: ${{ needs.native-cleanroom.result }}
           RESULT_CRREADY: ${{ needs.cleanroom-readiness-selftest.result }}
+          RESULT_PREMERGEART: ${{ needs.premerge-artifact-guard-selftest.result }}
         run: |
           set -euo pipefail
           echo "test=$RESULT_TEST integration-pg=$RESULT_PG integration-timescaledb=$RESULT_TSDB integration-mysql=$RESULT_MYSQL integration-mariadb=$RESULT_MARIADB integration-clickhouse=$RESULT_CLICKHOUSE integration-clickhouse-replicated=$RESULT_CLICKHOUSE_REPL integration-singlestore=$RESULT_SINGLESTORE built-image-smoke=$RESULT_SMOKE security-scan=$RESULT_SECURITY"
@@ -1172,7 +1196,8 @@ jobs:
             "docker-cleanroom:$RESULT_CRDOCKER" \
             "helm-cleanroom:$RESULT_CRHELM" \
             "native-cleanroom:$RESULT_CRNATIVE" \
-            "cleanroom-readiness-selftest:$RESULT_CRREADY"; do
+            "cleanroom-readiness-selftest:$RESULT_CRREADY" \
+            "premerge-artifact-guard-selftest:$RESULT_PREMERGEART"; do
             name="${pair%%:*}"
             res="${pair#*:}"
             if [ "$res" != "success" ]; then

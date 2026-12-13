@@ -70,9 +70,12 @@
 set -euo pipefail
 
 # ---------------------------------------------------------------------------
-# Immutable candidate image + the chart under test (no credentials; anonymous).
+# Image + chart under test (no credentials; anonymous).
 # ---------------------------------------------------------------------------
-readonly DEFAULT_IMAGE_DIGEST="ghcr.io/elevarq/signals@sha256:ab53d6d44b8d1f748d0b75ce72e5a7c71b965c3775bb12fed4fba16e89ea7479"
+# #991: NO candidate-specific image default. The caller MUST supply a
+# digest-pinned image ref — pre-merge from the central approved test-artifact
+# config (.github/pre-merge-test-image.env), release from the candidate
+# inventory. resolve_image() fails closed if it is missing or not digest-pinned.
 # Chart source for the Helm path. The corrected #976 chart (per-target `engine`
 # rendering, fail-closed on an unsupported engine) is NOT yet published as an OCI
 # tag — candidate #9's co-build publishes it. Until then the Helm clean-room
@@ -1213,22 +1216,20 @@ cleanup() {
   exit "$rc"
 }
 
-# Default build run + version for the NATIVE path — the immutable candidate #8
-# build run (release-staged.yml build-stage) and its release version. The
-# binaries are the actual independently-distributed artifacts that run uploaded.
-readonly DEFAULT_NATIVE_BUILD_RUN_ID="48885678983"
-readonly DEFAULT_NATIVE_VERSION="2.0.0-beta.4"
+# #991: NO candidate-specific native defaults. The caller MUST supply the
+# build-run id + version — pre-merge from the central approved test-artifact
+# config (.github/pre-merge-test-image.env), release from the candidate build
+# run + version. main() fails closed if either is missing.
 
 resolve_image() {
-  # resolve_image <arg> -> prints the validated digest-pinned image ref
-  local image="$1"
-  if [ -z "$image" ]; then
-    image="$DEFAULT_IMAGE_DIGEST"
-  fi
+  # resolve_image <arg> -> prints the validated digest-pinned image ref. REQUIRED;
+  # no candidate-specific default (#991) — pre-merge passes the approved config
+  # ref, release passes the candidate inventory digest. Fails closed otherwise.
+  local image="${1:-}"
+  [ -n "$image" ] || die "image ref required (approved pre-merge config or candidate inventory; no default, #991)"
   case "$image" in
     *@sha256:*) : ;;
-    ghcr.io/elevarq/signals) image="$DEFAULT_IMAGE_DIGEST" ;;
-    *) die "image must be pinned by digest (ghcr.io/elevarq/signals@sha256:...), got '$image'" ;;
+    *) die "image must be pinned by digest (…@sha256:...), got '$image'" ;;
   esac
   printf '%s' "$image"
 }
@@ -1249,11 +1250,12 @@ main() {
       ;;
     native)
       # native <build-run-id> <version> — the independently-distributed BINARY
-      # artifacts from the release inventory (verified vs their SHA-256).
-      local run_id="${2:-$DEFAULT_NATIVE_BUILD_RUN_ID}"
-      local version="${3:-$DEFAULT_NATIVE_VERSION}"
-      [ -n "$run_id" ] || run_id="$DEFAULT_NATIVE_BUILD_RUN_ID"
-      [ -n "$version" ] || version="$DEFAULT_NATIVE_VERSION"
+      # artifacts from the release inventory (verified vs their SHA-256). REQUIRED
+      # (no candidate-specific default, #991): pre-merge supplies the approved
+      # config build-run; release supplies the candidate build-run.
+      local run_id="${2:-}" version="${3:-}"
+      [ -n "$run_id" ]  || die "native build-run id required (approved pre-merge config or candidate build run; no default, #991)"
+      [ -n "$version" ] || die "native version required (no default, #991)"
       log "Standalone clean-room (#947): mode=native, build_run=${run_id}, version=${version}"
       info "boundary: distributed BINARY artifacts (sha256-verified); NO Analyzer/Workbench/Insight/license/registry.elevarq.com"
       run_native "$run_id" "$version"
