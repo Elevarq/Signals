@@ -1187,8 +1187,8 @@ jobs:
           bash scripts/install-pinned-tool.sh \
             https://github.com/oras-project/oras/releases/download/v1.2.0/oras_1.2.0_linux_amd64.tar.gz \
             5b3f1cbb86d869eee68120b9b45b9be983f3738442f87ee5f06b00edd0bab336 \
-            oras "${RUNNER_TEMP}/bin"
-          echo "${RUNNER_TEMP}/bin" >> "$GITHUB_PATH"
+            oras /usr/local/bin
+          oras version
       - name: Chart copy-by-digest promotion behavioural selftest
         run: bash scripts/release-gates/ci-infra/chart-promotion-copy-test.sh
 
