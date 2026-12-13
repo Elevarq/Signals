@@ -24,22 +24,17 @@ on:
   workflow_dispatch:
     inputs:
       image_digest:
-        description: "Candidate image digest (ghcr.io/elevarq/signals@sha256:...). Empty = immutable candidate #8."
+        description: "Candidate image digest (ghcr.io/elevarq/signals@sha256:...). Empty = the approved pre-merge reference (#991)."
         required: false
         type: string
       build_run_id:
-        description: "Build run id whose release-artifacts-<version> bundle holds the native binaries. Empty = candidate #8 (48885678983)."
+        description: "Build run id whose release-artifacts-<version> bundle holds the native binaries. Empty = the approved pre-merge reference (#991)."
         required: false
         type: string
       version:
-        description: "Release version of the native binary bundle. Empty = candidate #8 (2.0.0-beta.4)."
+        description: "Release version of the native binary bundle. Empty = the approved pre-merge reference (#991)."
         required: false
         type: string
-  pull_request:
-    paths:
-      - ".github/workflows/standalone-cleanroom.yml"
-      - "scripts/release-gates/ci-infra/standalone-cleanroom.sh"
-      - "deploy/helm/signals/**"
 
 # No secrets. No packages:write. No environment. Read-only is all the
 # clean-room needs: everything is pulled anonymously from public ghcr.
@@ -52,22 +47,26 @@ concurrency:
 
 jobs:
   docker-cleanroom:
-    name: Docker clean-room (3 targets, candidate #8)
+    name: Docker clean-room (on-demand)
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout (harness script only — NOT an install dependency)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Load the approved pre-merge test artifact (central config, #991)
+        run: grep -E '^[A-Z_]+=' .github/pre-merge-test-image.env >> "$GITHUB_ENV"
       - name: Run standalone clean-room (Docker)
         env:
           IMAGE_DIGEST: ${{ inputs.image_digest }}
-        run: bash scripts/release-gates/ci-infra/standalone-cleanroom.sh docker "$IMAGE_DIGEST"
+        run: bash scripts/release-gates/ci-infra/standalone-cleanroom.sh docker "${IMAGE_DIGEST:-$PRE_MERGE_IMAGE_REF}"
 
   helm-cleanroom:
-    name: Helm clean-room on kind (3 targets, candidate #8)
+    name: Helm clean-room on kind (on-demand)
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout (harness script only — NOT an install dependency)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Load the approved pre-merge test artifact (central config, #991)
+        run: grep -E '^[A-Z_]+=' .github/pre-merge-test-image.env >> "$GITHUB_ENV"
       - name: Install Kubernetes tooling (kind / kubectl / helm)
         uses: helm/kind-action@a1b0e391336a6ee6713a0583f8c6240d70863de3  # v1.12.0
         with:
@@ -75,10 +74,10 @@ jobs:
       - name: Run standalone clean-room (Helm on kind)
         env:
           IMAGE_DIGEST: ${{ inputs.image_digest }}
-        run: bash scripts/release-gates/ci-infra/standalone-cleanroom.sh helm "$IMAGE_DIGEST"
+        run: bash scripts/release-gates/ci-infra/standalone-cleanroom.sh helm "${IMAGE_DIGEST:-$PRE_MERGE_IMAGE_REF}"
 
   native-cleanroom:
-    name: Native-binary clean-room (3 targets, candidate #8)
+    name: Native-binary clean-room (on-demand)
     runs-on: ubuntu-24.04
     # The runner is linux/amd64, so the distributed linux/amd64 binaries run
     # NATIVELY — no container, no QEMU. `actions: read` is the ONLY extra scope
@@ -91,11 +90,13 @@ jobs:
     steps:
       - name: Checkout (harness script only — NOT an install dependency)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Load the approved pre-merge test artifact (central config, #991)
+        run: grep -E '^[A-Z_]+=' .github/pre-merge-test-image.env >> "$GITHUB_ENV"
       - name: Run standalone clean-room (native binaries, sha256-verified)
         env:
-          # Empty inputs fall back to the harness defaults (candidate #8:
-          # build run 48885678983, version 2.0.0-beta.4).
+          # Empty inputs fall back to the central approved pre-merge reference
+          # (#991) — NOT a harness-embedded candidate default.
           BUILD_RUN_ID: ${{ inputs.build_run_id }}
           VERSION: ${{ inputs.version }}
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/release-gates/ci-infra/standalone-cleanroom.sh native "$BUILD_RUN_ID" "$VERSION"
+        run: bash scripts/release-gates/ci-infra/standalone-cleanroom.sh native "${BUILD_RUN_ID:-$PRE_MERGE_BUILD_RUN_ID}" "${VERSION:-$PRE_MERGE_VERSION}"
