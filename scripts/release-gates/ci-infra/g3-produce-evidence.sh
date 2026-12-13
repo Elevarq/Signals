@@ -602,9 +602,14 @@ YAML
   # no fixture in the contract, so their binding fixture_id legitimately stays unset.
   local g3_fixture_id=""
   [ "${fam}" = ch ] && g3_fixture_id="single-node"
-  G3_FIXTURE_ID="${g3_fixture_id}" run_candidate_collect "${work}" "${net}" "${pw}" "${leg}" || return 1
+  run_candidate_collect "${work}" "${net}" "${pw}" "${leg}" || return 1
   verify_manifest "${work}/export" || return 1
-  place_leg_evidence "${work}" "${cfg_engine}" "${engine}" "${server_version}" "${fixture}" "${tsdb_version}" "${rec}" || return 1
+  # #1000: the signed-binding fixture identity is read by place_leg_evidence (the
+  # binding signer, which invokes g3-sign-binding.py), NOT run_candidate_collect.
+  # Set G3_FIXTURE_ID on THIS call — mirroring produce_replicated_clickhouse — so
+  # the single-node ClickHouse binding carries fixture_id="single-node". Other
+  # engines declare no fixture in the contract, so their binding fixture_id stays unset.
+  G3_FIXTURE_ID="${g3_fixture_id}" place_leg_evidence "${work}" "${cfg_engine}" "${engine}" "${server_version}" "${fixture}" "${tsdb_version}" "${rec}" || return 1
 }
 
 # produce_replicated_clickhouse stands up the REAL replicated cluster (keeper +
