@@ -451,7 +451,10 @@ jobs:
           # digest. inputs.chart_digest is `sha256:...`; the ref is validated as a
           # pinned <ref>@sha256:<hex> before any pull, so a tag or malformed digest
           # is rejected fail-closed — never qualified.
-          CHART_OCI_REPO: oci://ghcr.io/elevarq/charts/signals
+          # #989: the candidate chart lives in the ISOLATED charts-staging repo
+          # until promote (#913); the production `charts` repo does not have it at
+          # qualify time. Pull by digest from staging, consistent with G4/G6_PVC.
+          CHART_OCI_REPO: oci://ghcr.io/elevarq/charts-staging/signals
         run: |
           set +e
           (
@@ -550,7 +553,10 @@ jobs:
       - name: Run the standalone clean-room — ALL THREE methods against the candidate
         id: gate
         env:
-          CHART_OCI_REPO: oci://ghcr.io/elevarq/charts/signals
+          # #989: the candidate chart lives in the ISOLATED charts-staging repo
+          # until promote (#913); the production `charts` repo does not have it at
+          # qualify time. Pull by digest from staging, consistent with G4/G6_PVC.
+          CHART_OCI_REPO: oci://ghcr.io/elevarq/charts-staging/signals
         run: |
           set +e
           (

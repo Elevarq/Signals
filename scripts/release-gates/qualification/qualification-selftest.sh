@@ -288,6 +288,14 @@ if [ -f "${wf}" ]; then
   else
     bad "C helm-het-runtime does not bind the candidate chart by digest"
   fi
+  # #989: the candidate chart is in the ISOLATED charts-staging repo at qualify
+  # time (not the production charts repo). The gate MUST pull from staging.
+  if printf '%s\n' "${hetblk}" | grep -q 'charts-staging/signals' \
+     && ! printf '%s\n' "${hetblk}" | grep -qE 'charts/signals' ; then
+    ok "C helm-het-runtime pulls the chart from charts-staging, not the production repo (#989)"
+  else
+    bad "C helm-het-runtime pulls the chart from the production charts repo — absent until promote (#913/#989)"
+  fi
   # cleanroom (#947/#980): an independent verify-inventory-only job that runs ALL
   # THREE standalone install methods against the candidate (image+chart digests).
   crblk="$(awk -v job="  cleanroom:" '$0==job{inj=1;next} inj&&/^  [a-z]/{inj=0} inj' "${wf}")"
@@ -312,6 +320,14 @@ if [ -f "${wf}" ]; then
     ok "C cleanroom validates + binds the candidate image+chart BY DIGEST"
   else
     bad "C cleanroom does not bind the candidate artifacts by digest"
+  fi
+  # #989: the cleanroom gate's Helm leg must pull the candidate chart from the
+  # ISOLATED charts-staging repo (not production, absent until promote).
+  if printf '%s\n' "${crblk}" | grep -q 'charts-staging/signals' \
+     && ! printf '%s\n' "${crblk}" | grep -qE 'charts/signals' ; then
+    ok "C cleanroom pulls the chart from charts-staging, not the production repo (#989)"
+  else
+    bad "C cleanroom pulls the chart from the production charts repo — absent until promote (#913/#989)"
   fi
   # the aggregate must fan in on the recovery gate jobs so their evidence reaches
   # the decision (a gate whose job result is never collected is hollow).
