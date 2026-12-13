@@ -596,7 +596,13 @@ database:
   path: /data/signals.db
 YAML
 
-  run_candidate_collect "${work}" "${net}" "${pw}" "${leg}" || return 1
+  # #996 (B2): stamp the signed-binding fixture identity for the single-node
+  # ClickHouse leg. The contract declares clickhouse:24.8 fixture="single-node"; the
+  # replicated leg already stamps "replicated-keeper-ch1-ch2". Other engines declare
+  # no fixture in the contract, so their binding fixture_id legitimately stays unset.
+  local g3_fixture_id=""
+  [ "${fam}" = ch ] && g3_fixture_id="single-node"
+  G3_FIXTURE_ID="${g3_fixture_id}" run_candidate_collect "${work}" "${net}" "${pw}" "${leg}" || return 1
   verify_manifest "${work}/export" || return 1
   place_leg_evidence "${work}" "${cfg_engine}" "${engine}" "${server_version}" "${fixture}" "${tsdb_version}" "${rec}" || return 1
 }

@@ -1,0 +1,16 @@
+{
+  "algorithm": "sha256",
+  "files": {
+    "collector_status.json": "3f61309612c9ac510f7cfe760ceac137ea19f2b0591241ba7e5e16db80e07adf",
+    "metadata.json": "c5c41c11816b9be4aefd27c88c039a251b4769c50996e469dbf18a6c8a1d209f",
+    "query_catalog.json": "2fce08ca3d8dc2456e4e503c28ae63ffabba48ecc170cc88c40a9a7ecc693dbd",
+    "query_results.ndjson": "473cb8b96dd701b4ef3ad02019edd41259d5e16f089e19fcb2f819420a431ada",
+    "query_runs.ndjson": "12c68f750fac1e22139d5deff480abde8cc24aebc2783e25ff79109f6cec7703",
+    "snapshots.ndjson": "bd7b9a7dd42626ad431a76a78c34e59e5647cdef87a064422db78ea415777209"
+  },
+  "generated_at": "2026-12-13T06:09:15Z",
+  "manifest_version": 3,
+  "public_key": "aa4fb5825292a43225451bf72b5a76f989f54c4d3e2a23ded83c98f4e460f13d",
+  "signals_version": "2.0.0-beta.4",
+  "signature_alg": "ed25519"
+}

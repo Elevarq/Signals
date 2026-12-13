@@ -1,0 +1,1 @@
+{"collect_high_sensitivity":true,"collect_unsafe_mode":false,"collected_at":"2026-12-13T06:09:15Z","engine":"clickhouse","engine_version":"24.8.14.39","id":"01M9Q0A41B3SGQ0V16F44N6H5V","payload":{"collectors":14,"engine":"clickhouse","engine_version":"24.8.14.39"},"target_id":1,"target_identity":{"host":"g3db-2243","port":9000,"dbname":"default","username":"signals_ro"}}

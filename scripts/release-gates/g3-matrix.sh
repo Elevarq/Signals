@@ -48,7 +48,9 @@ EXP="${root}/scripts/release-gates/reviewer/g3-expected.json"
 # The authoritative required matrix IS the reviewer's g3-expected.json: every
 # leg key there MUST be qualified (a leg with no entry is fail-closed, R125).
 # Evidence dir for a leg key "<engine>:<label>" is "<engine>-<label>/".
-mapfile -t LEGS < <(python3 -c 'import json,sys;[print(k) for k in json.load(open(sys.argv[1])) if not k.startswith("_")]' "${EXP}")
+# Portable (no mapfile: macOS bash 3.2 lacks it — matches g3-matrix-completeness-test.sh).
+LEGS=()
+while IFS= read -r _leg; do [ -n "${_leg}" ] && LEGS+=("${_leg}"); done < <(python3 -c 'import json,sys;[print(k) for k in json.load(open(sys.argv[1])) if not k.startswith("_")]' "${EXP}")
 [ "${#LEGS[@]}" -gt 0 ] || { echo "G3: REJECT — g3-expected.json lists no legs" >&2; exit 1; }
 
 echo "G3: rendering the independent per-leg verdict over ${#LEGS[@]} required legs (image ${CANDIDATE_IMAGE_DIGEST})"

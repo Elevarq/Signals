@@ -1,0 +1,1 @@
+{"collect_high_sensitivity":true,"collect_unsafe_mode":false,"collected_at":"2026-12-13T06:06:47Z","engine":"mysql","engine_version":"8.0.46","id":"01M9Q05KYJKD7V4EKJ9BYAD8HJ","payload":{"collectors":27,"engine":"mysql","engine_version":"8.0.46"},"target_id":1,"target_identity":{"host":"g3db-2243","port":3306,"dbname":"app","username":"signals_ro"}}

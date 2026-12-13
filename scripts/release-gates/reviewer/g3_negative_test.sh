@@ -94,4 +94,30 @@ PY
 chk "13 UNTRUSTED binding signer (wrong qualification key)" "$(run "$d")" 1
 d=$(mk b5); REPLAY="ghcr.io/elevarq/signals@sha256:$(printf 'd%.0s' $(seq 1 64))"; python3 "$here/g3-verify.py" --evidence "$G" --expected "$EXP" --leg "$LEG" --digest "$REPLAY" --pubkey "$SIG_PUB" --qual-pubkey "$QUAL_PUB" >/dev/null 2>&1; chk "14 REPLAYED evidence (valid binding vs a different candidate)" "$?" 1
 
+# --- #996: expected_skips (fixture-conditional documented skip) exact-outcome semantics ---
+# Reuses the SAME throwaway-key signing harness. A PG leg carries expected_skips
+# (pg_hba_file_rules_v1/privilege_restricted, pg_statistic_ext_data_v1/privilege_owner_only);
+# under its declared least-privilege fixture the EXPECTED outcome is skipped+exact-reason.
+PGLEG="postgresql:16"
+pg_build(){ local d="$1" mode="$2"; mkdir -p "$d"; printf 'runs\n' >"$d/query_runs.ndjson"
+  printf '%s' '{"engine":"postgresql","server_version":"16.16","snapshot_count":1}' >"$d/metadata.json"
+  EXP="$EXP" PGLEG="$PGLEG" MODE="$mode" python3 - "$d/collector_status.json" <<'PYC'
+import os,json,sys
+e=json.load(open(os.environ["EXP"]))[os.environ["PGLEG"]]
+rows=[{"collector":c,"status":"success"} for c in e["mandatory_collectors"]]
+mode=os.environ["MODE"]
+for coll,reason in e.get("expected_skips",{}).items():
+    if mode=="good":        rows.append({"collector":coll,"status":"skipped","reason":reason})
+    elif mode=="success":   rows.append({"collector":coll,"status":"success"})                 # drift: unexpected success
+    elif mode=="wrongreason":rows.append({"collector":coll,"status":"skipped","reason":"config_disabled"})
+    elif mode=="missing":   pass                                                               # omit entirely
+json.dump(rows,open(sys.argv[1],"w"))
+PYC
+  sign_snapshot "$d"; sign_binding "$d"; }
+pgrun(){ python3 "$here/g3-verify.py" --evidence "$1" --expected "$EXP" --leg "$PGLEG" --digest "$DIGEST" --pubkey "$SIG_PUB" --qual-pubkey "$QUAL_PUB" >/dev/null 2>&1; echo $?; }
+d="$root/e1"; pg_build "$d" good;        chk "E1 expected_skips present + exact reason ACCEPTED" "$(pgrun "$d")" 0
+d="$root/e2"; pg_build "$d" success;     chk "E2 expected-skip collector UNEXPECTEDLY SUCCEEDS -> REJECT" "$(pgrun "$d")" 1
+d="$root/e3"; pg_build "$d" wrongreason; chk "E3 expected-skip collector WRONG reason -> REJECT" "$(pgrun "$d")" 1
+d="$root/e4"; pg_build "$d" missing;     chk "E4 expected-skip collector MISSING -> REJECT" "$(pgrun "$d")" 1
+
 echo "NEGATIVE SUITE v2: $pass passed, $fail failed"; [ "$fail" = 0 ] || exit 1

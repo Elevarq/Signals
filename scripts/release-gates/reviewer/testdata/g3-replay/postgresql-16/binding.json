@@ -1,0 +1,11 @@
+{
+  "contract_version": 2,
+  "engine": "postgresql",
+  "execution_timestamp": "2026-12-13T06:04:16Z",
+  "fixture_image": "postgres@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a",
+  "image_digest": "ghcr.io/elevarq/signals@sha256:97b4791668f150b1d13a5aeb9c2ff35702ba49ca32dddadd73a877542936cf3d",
+  "qualification_run_id": "49074002587-1",
+  "server_version": "16.16(Debian16.16-1.pgdg13+1)",
+  "snapshot_manifest_sha256": "2a3b3870c44924ef8f936a9cfcb81f669f6ecfdf0973bee1ec54cab90feaa580",
+  "snapshot_signature_sha256": "ddfb3815ce07ffd135ca710721b82a6bea8a1208e627f889692387c2538e5f75"
+}

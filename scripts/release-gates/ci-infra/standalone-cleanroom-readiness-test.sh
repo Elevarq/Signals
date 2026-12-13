@@ -28,26 +28,31 @@ code="$(grep -vE '^[[:space:]]*#' "$CR")"
 
 # (1) It reuses the #934 helpers — the SAME functions the behavioural
 #     jkl-db-readiness-selftest proves refuse the temp server — not a reimpl.
-if printf '%s\n' "$code" | grep -q 'jkl-db-readiness.sh'; then
+# #999: match via a here-string (`grep <<<"$var"`), never `printf | grep -q`.
+# `grep -q` exits on the first match and closes the pipe; the upstream `printf`
+# then gets SIGPIPE, and under `set -o pipefail` that turns a MATCHING check into
+# a failure (intermittent "printf: write error: Broken pipe"). A here-string has
+# no upstream writer process, so the assertion semantics are identical but stable.
+if grep -q 'jkl-db-readiness.sh' <<<"$code"; then
   ok "clean-room sources the #934 jkl-db-readiness helpers (no reimplementation)"
 else
   bad "clean-room does not source jkl-db-readiness.sh"
 fi
-if printf '%s\n' "$code" | grep -q 'pg_server_ready ' \
-   && printf '%s\n' "$code" | grep -q 'mysql_server_ready '; then
+if grep -q 'pg_server_ready ' <<<"$code" \
+   && grep -q 'mysql_server_ready ' <<<"$code"; then
   ok "clean-room gates both PostgreSQL and MySQL fixtures on *_server_ready (authenticated)"
 else
   bad "clean-room does not gate both fixtures on pg_server_ready + mysql_server_ready"
 fi
 
 # (2) #943 class — readiness is NOT pg_isready-only / a bare socket ping.
-if printf '%s\n' "$code" | grep -qE 'pg_isready'; then
+if grep -qE 'pg_isready' <<<"$code"; then
   bad "clean-room still gates PostgreSQL readiness on pg_isready (#934/#943 race)"
 else
   ok "clean-room does not gate readiness on pg_isready"
 fi
-if printf '%s\n' "$code" | grep -qE '(mysqladmin|mariadb-admin)[[:space:]]+ping' \
-   && ! printf '%s\n' "$code" | grep -qE 'mysql_server_ready '; then
+if grep -qE '(mysqladmin|mariadb-admin)[[:space:]]+ping' <<<"$code" \
+   && ! grep -qE 'mysql_server_ready ' <<<"$code"; then
   bad "clean-room gates MySQL readiness on a bare socket ping (#934 race)"
 else
   ok "clean-room does not gate MySQL readiness on a bare socket ping"
@@ -55,14 +60,14 @@ fi
 
 # (3) No blind retry / arbitrary sleep standing in for real readiness: the role
 #     grants must run ONCE after authenticated readiness, never in a retry loop.
-if printf '%s\n' "$code" | grep -qE 'for .* in \$\(seq 1 [0-9]+\);.*MYSQL_INIT_SQL' ; then
+if grep -qE 'for .* in \$\(seq 1 [0-9]+\);.*MYSQL_INIT_SQL' <<<"$code" ; then
   bad "clean-room wraps the MySQL grant in a blind retry loop (readiness must be real, not retried)"
 else
   ok "clean-room runs the MySQL grant once after authenticated readiness (no blind retry)"
 fi
 # The grant block must not fall back to a sleep between grant attempts.
-grant_block="$(printf '%s\n' "$code" | awk '/Create least-privilege monitoring roles/{f=1} f; /MYSQL_INIT_SQL/{if(f) exit}')"
-if printf '%s\n' "$grant_block" | grep -qE '^[[:space:]]*sleep '; then
+grant_block="$(awk '/Create least-privilege monitoring roles/{f=1} f; /MYSQL_INIT_SQL/{if(f) exit}' <<<"$code")"
+if grep -qE '^[[:space:]]*sleep ' <<<"$grant_block"; then
   bad "clean-room sleeps inside the grant block (arbitrary sleep is not readiness)"
 else
   ok "clean-room does not use an arbitrary sleep as readiness in the grant path"

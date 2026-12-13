@@ -33,7 +33,6 @@
       "pg_constraints_v1",
       "pg_db_role_settings_v1",
       "pg_functions_v1",
-      "pg_hba_file_rules_v1",
       "pg_identity_columns_v1",
       "pg_indexes_v1",
       "pg_locks_summary_v1",
@@ -62,7 +61,6 @@
       "pg_stat_wal_v1",
       "pg_statio_user_indexes_v1",
       "pg_statio_user_tables_v1",
-      "pg_statistic_ext_data_v1",
       "pg_statistic_ext_v1",
       "pg_stats_v1",
       "pg_tablespaces_v1",
@@ -82,6 +80,10 @@
       "wraparound_db_level_v1",
       "wraparound_rel_level_v1"
     ],
+    "expected_skips": {
+      "pg_hba_file_rules_v1": "privilege_restricted",
+      "pg_statistic_ext_data_v1": "privilege_owner_only"
+    },
     "snapshot_count": 1,
     "allowed_skips": {
       "pg_functions_definitions_v1": "config_disabled",
@@ -146,7 +148,6 @@
       "pg_constraints_v1",
       "pg_db_role_settings_v1",
       "pg_functions_v1",
-      "pg_hba_file_rules_v1",
       "pg_identity_columns_v1",
       "pg_indexes_v1",
       "pg_locks_summary_v1",
@@ -175,7 +176,6 @@
       "pg_stat_wal_v1",
       "pg_statio_user_indexes_v1",
       "pg_statio_user_tables_v1",
-      "pg_statistic_ext_data_v1",
       "pg_statistic_ext_v1",
       "pg_stats_v1",
       "pg_tablespaces_v1",
@@ -195,6 +195,10 @@
       "wraparound_db_level_v1",
       "wraparound_rel_level_v1"
     ],
+    "expected_skips": {
+      "pg_hba_file_rules_v1": "privilege_restricted",
+      "pg_statistic_ext_data_v1": "privilege_owner_only"
+    },
     "snapshot_count": 1,
     "allowed_skips": {
       "pg_functions_definitions_v1": "config_disabled",
@@ -259,7 +263,6 @@
       "pg_constraints_v1",
       "pg_db_role_settings_v1",
       "pg_functions_v1",
-      "pg_hba_file_rules_v1",
       "pg_identity_columns_v1",
       "pg_indexes_v1",
       "pg_locks_summary_v1",
@@ -289,7 +292,6 @@
       "pg_stat_wal_v1",
       "pg_statio_user_indexes_v1",
       "pg_statio_user_tables_v1",
-      "pg_statistic_ext_data_v1",
       "pg_statistic_ext_v1",
       "pg_stats_v1",
       "pg_tablespaces_v1",
@@ -309,6 +311,10 @@
       "wraparound_db_level_v1",
       "wraparound_rel_level_v1"
     ],
+    "expected_skips": {
+      "pg_hba_file_rules_v1": "privilege_restricted",
+      "pg_statistic_ext_data_v1": "privilege_owner_only"
+    },
     "snapshot_count": 1,
     "allowed_skips": {
       "pg_functions_definitions_v1": "config_disabled",
@@ -373,7 +379,6 @@
       "pg_constraints_v1",
       "pg_db_role_settings_v1",
       "pg_functions_v1",
-      "pg_hba_file_rules_v1",
       "pg_identity_columns_v1",
       "pg_indexes_v1",
       "pg_locks_summary_v1",
@@ -403,7 +408,6 @@
       "pg_stat_wal_v1",
       "pg_statio_user_indexes_v1",
       "pg_statio_user_tables_v1",
-      "pg_statistic_ext_data_v1",
       "pg_statistic_ext_v1",
       "pg_stats_v1",
       "pg_tablespaces_v1",
@@ -423,6 +427,10 @@
       "wraparound_db_level_v1",
       "wraparound_rel_level_v1"
     ],
+    "expected_skips": {
+      "pg_hba_file_rules_v1": "privilege_restricted",
+      "pg_statistic_ext_data_v1": "privilege_owner_only"
+    },
     "snapshot_count": 1,
     "allowed_skips": {
       "pg_functions_definitions_v1": "config_disabled",
@@ -486,7 +494,6 @@
       "pg_constraints_v1",
       "pg_db_role_settings_v1",
       "pg_functions_v1",
-      "pg_hba_file_rules_v1",
       "pg_identity_columns_v1",
       "pg_indexes_v1",
       "pg_locks_summary_v1",
@@ -516,7 +523,6 @@
       "pg_stat_wal_v1",
       "pg_statio_user_indexes_v1",
       "pg_statio_user_tables_v1",
-      "pg_statistic_ext_data_v1",
       "pg_statistic_ext_v1",
       "pg_stats_v1",
       "pg_tablespaces_v1",
@@ -536,6 +542,10 @@
       "wraparound_db_level_v1",
       "wraparound_rel_level_v1"
     ],
+    "expected_skips": {
+      "pg_hba_file_rules_v1": "privilege_restricted",
+      "pg_statistic_ext_data_v1": "privilege_owner_only"
+    },
     "snapshot_count": 1,
     "allowed_skips": {
       "pg_functions_definitions_v1": "config_disabled",
@@ -599,7 +609,6 @@
       "pg_constraints_v1",
       "pg_db_role_settings_v1",
       "pg_functions_v1",
-      "pg_hba_file_rules_v1",
       "pg_identity_columns_v1",
       "pg_indexes_v1",
       "pg_locks_summary_v1",
@@ -629,7 +638,6 @@
       "pg_stat_wal_v1",
       "pg_statio_user_indexes_v1",
       "pg_statio_user_tables_v1",
-      "pg_statistic_ext_data_v1",
       "pg_statistic_ext_v1",
       "pg_stats_v1",
       "pg_tablespaces_v1",
@@ -649,6 +657,10 @@
       "wraparound_db_level_v1",
       "wraparound_rel_level_v1"
     ],
+    "expected_skips": {
+      "pg_hba_file_rules_v1": "privilege_restricted",
+      "pg_statistic_ext_data_v1": "privilege_owner_only"
+    },
     "snapshot_count": 1,
     "allowed_skips": {
       "pg_functions_definitions_v1": "config_disabled",
@@ -711,7 +723,6 @@
       "pg_constraints_v1",
       "pg_db_role_settings_v1",
       "pg_functions_v1",
-      "pg_hba_file_rules_v1",
       "pg_identity_columns_v1",
       "pg_indexes_v1",
       "pg_locks_summary_v1",
@@ -740,7 +751,6 @@
       "pg_stat_wal_v1",
       "pg_statio_user_indexes_v1",
       "pg_statio_user_tables_v1",
-      "pg_statistic_ext_data_v1",
       "pg_statistic_ext_v1",
       "pg_stats_v1",
       "pg_tablespaces_v1",
@@ -772,6 +782,10 @@
       "wraparound_db_level_v1",
       "wraparound_rel_level_v1"
     ],
+    "expected_skips": {
+      "pg_hba_file_rules_v1": "privilege_restricted",
+      "pg_statistic_ext_data_v1": "privilege_owner_only"
+    },
     "snapshot_count": 1,
     "allowed_skips": {
       "pg_functions_definitions_v1": "config_disabled",
@@ -828,7 +842,6 @@
       "pg_constraints_v1",
       "pg_db_role_settings_v1",
       "pg_functions_v1",
-      "pg_hba_file_rules_v1",
       "pg_identity_columns_v1",
       "pg_indexes_v1",
       "pg_locks_summary_v1",
@@ -858,7 +871,6 @@
       "pg_stat_wal_v1",
       "pg_statio_user_indexes_v1",
       "pg_statio_user_tables_v1",
-      "pg_statistic_ext_data_v1",
       "pg_statistic_ext_v1",
       "pg_stats_v1",
       "pg_tablespaces_v1",
@@ -890,6 +902,10 @@
       "wraparound_db_level_v1",
       "wraparound_rel_level_v1"
     ],
+    "expected_skips": {
+      "pg_hba_file_rules_v1": "privilege_restricted",
+      "pg_statistic_ext_data_v1": "privilege_owner_only"
+    },
     "snapshot_count": 1,
     "allowed_skips": {
       "pg_functions_definitions_v1": "config_disabled",
@@ -946,7 +962,6 @@
       "pg_constraints_v1",
       "pg_db_role_settings_v1",
       "pg_functions_v1",
-      "pg_hba_file_rules_v1",
       "pg_identity_columns_v1",
       "pg_indexes_v1",
       "pg_locks_summary_v1",
@@ -976,7 +991,6 @@
       "pg_stat_wal_v1",
       "pg_statio_user_indexes_v1",
       "pg_statio_user_tables_v1",
-      "pg_statistic_ext_data_v1",
       "pg_statistic_ext_v1",
       "pg_stats_v1",
       "pg_tablespaces_v1",
@@ -1008,6 +1022,10 @@
       "wraparound_db_level_v1",
       "wraparound_rel_level_v1"
     ],
+    "expected_skips": {
+      "pg_hba_file_rules_v1": "privilege_restricted",
+      "pg_statistic_ext_data_v1": "privilege_owner_only"
+    },
     "snapshot_count": 1,
     "allowed_skips": {
       "pg_functions_definitions_v1": "config_disabled",
@@ -1063,7 +1081,6 @@
       "pg_constraints_v1",
       "pg_db_role_settings_v1",
       "pg_functions_v1",
-      "pg_hba_file_rules_v1",
       "pg_identity_columns_v1",
       "pg_indexes_v1",
       "pg_locks_summary_v1",
@@ -1093,7 +1110,6 @@
       "pg_stat_wal_v1",
       "pg_statio_user_indexes_v1",
       "pg_statio_user_tables_v1",
-      "pg_statistic_ext_data_v1",
       "pg_statistic_ext_v1",
       "pg_stats_v1",
       "pg_tablespaces_v1",
@@ -1125,6 +1141,10 @@
       "wraparound_db_level_v1",
       "wraparound_rel_level_v1"
     ],
+    "expected_skips": {
+      "pg_hba_file_rules_v1": "privilege_restricted",
+      "pg_statistic_ext_data_v1": "privilege_owner_only"
+    },
     "snapshot_count": 1,
     "allowed_skips": {
       "pg_functions_definitions_v1": "config_disabled",
@@ -1179,7 +1199,6 @@
       "pg_constraints_v1",
       "pg_db_role_settings_v1",
       "pg_functions_v1",
-      "pg_hba_file_rules_v1",
       "pg_identity_columns_v1",
       "pg_indexes_v1",
       "pg_locks_summary_v1",
@@ -1208,7 +1227,6 @@
       "pg_stat_wal_v1",
       "pg_statio_user_indexes_v1",
       "pg_statio_user_tables_v1",
-      "pg_statistic_ext_data_v1",
       "pg_statistic_ext_v1",
       "pg_stats_v1",
       "pg_tablespaces_v1",
@@ -1240,6 +1258,10 @@
       "wraparound_db_level_v1",
       "wraparound_rel_level_v1"
     ],
+    "expected_skips": {
+      "pg_hba_file_rules_v1": "privilege_restricted",
+      "pg_statistic_ext_data_v1": "privilege_owner_only"
+    },
     "snapshot_count": 1,
     "allowed_skips": {
       "pg_functions_definitions_v1": "config_disabled",
@@ -1485,12 +1507,14 @@
       "mariadb_partitions_v1",
       "mariadb_processlist_v1",
       "mariadb_schemata_v1",
-      "mariadb_statement_digests_v1",
       "mariadb_table_statistics_v1",
       "mariadb_user_accounts_v1",
       "mariadb_user_privileges_v1",
       "server_identity_v1"
     ],
+    "expected_skips": {
+      "mariadb_statement_digests_v1": "perf_schema_disabled"
+    },
     "allowed_skips": {
       "mariadb_replication_status_v1": "standalone server: no replication/galera configured",
       "mariadb_galera_status_v1": "standalone server: no replication/galera configured"
@@ -1520,12 +1544,14 @@
       "mariadb_partitions_v1",
       "mariadb_processlist_v1",
       "mariadb_schemata_v1",
-      "mariadb_statement_digests_v1",
       "mariadb_table_statistics_v1",
       "mariadb_user_accounts_v1",
       "mariadb_user_privileges_v1",
       "server_identity_v1"
     ],
+    "expected_skips": {
+      "mariadb_statement_digests_v1": "perf_schema_disabled"
+    },
     "allowed_skips": {
       "mariadb_replication_status_v1": "standalone server: no replication/galera configured",
       "mariadb_galera_status_v1": "standalone server: no replication/galera configured"
@@ -1555,12 +1581,14 @@
       "mariadb_partitions_v1",
       "mariadb_processlist_v1",
       "mariadb_schemata_v1",
-      "mariadb_statement_digests_v1",
       "mariadb_table_statistics_v1",
       "mariadb_user_accounts_v1",
       "mariadb_user_privileges_v1",
       "server_identity_v1"
     ],
+    "expected_skips": {
+      "mariadb_statement_digests_v1": "perf_schema_disabled"
+    },
     "allowed_skips": {
       "mariadb_replication_status_v1": "standalone server: no replication/galera configured",
       "mariadb_galera_status_v1": "standalone server: no replication/galera configured"
@@ -1590,12 +1618,14 @@
       "mariadb_partitions_v1",
       "mariadb_processlist_v1",
       "mariadb_schemata_v1",
-      "mariadb_statement_digests_v1",
       "mariadb_table_statistics_v1",
       "mariadb_user_accounts_v1",
       "mariadb_user_privileges_v1",
       "server_identity_v1"
     ],
+    "expected_skips": {
+      "mariadb_statement_digests_v1": "perf_schema_disabled"
+    },
     "allowed_skips": {
       "mariadb_replication_status_v1": "standalone server: no replication/galera configured",
       "mariadb_galera_status_v1": "standalone server: no replication/galera configured"
@@ -1625,12 +1655,14 @@
       "mariadb_partitions_v1",
       "mariadb_processlist_v1",
       "mariadb_schemata_v1",
-      "mariadb_statement_digests_v1",
       "mariadb_table_statistics_v1",
       "mariadb_user_accounts_v1",
       "mariadb_user_privileges_v1",
       "server_identity_v1"
     ],
+    "expected_skips": {
+      "mariadb_statement_digests_v1": "perf_schema_disabled"
+    },
     "allowed_skips": {
       "mariadb_replication_status_v1": "standalone server: no replication/galera configured",
       "mariadb_galera_status_v1": "standalone server: no replication/galera configured"
@@ -1660,12 +1692,14 @@
       "mariadb_partitions_v1",
       "mariadb_processlist_v1",
       "mariadb_schemata_v1",
-      "mariadb_statement_digests_v1",
       "mariadb_table_statistics_v1",
       "mariadb_user_accounts_v1",
       "mariadb_user_privileges_v1",
       "server_identity_v1"
     ],
+    "expected_skips": {
+      "mariadb_statement_digests_v1": "perf_schema_disabled"
+    },
     "allowed_skips": {
       "mariadb_replication_status_v1": "standalone server: no replication/galera configured",
       "mariadb_galera_status_v1": "standalone server: no replication/galera configured"

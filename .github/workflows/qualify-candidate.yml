@@ -648,9 +648,17 @@ jobs:
           G3_QUAL_PUBKEY: ${{ vars.G3_QUAL_PUBKEY }}
         run: |
           set +e
-          bash scripts/release-gates/ci-infra/g3-produce-evidence.sh \
-            && bash scripts/release-gates/g3-matrix.sh
-          echo "$?" > "${RUNNER_TEMP}/gate.rc"
+          # #996 (B3): run the producer, then ALWAYS run the independent verifier —
+          # never `producer && matrix`. A producer leg-production failure must NOT
+          # conceal the per-leg verdicts of the legs that DID produce evidence.
+          # g3-matrix.sh evaluates every available evidence package and fails closed
+          # on any MISSING or REJECTED required leg, so the aggregate still fails.
+          # The three concepts are reported separately: producer completion,
+          # independent verifier verdict, and the aggregate gate result.
+          bash scripts/release-gates/ci-infra/g3-produce-evidence.sh; prod_rc=$?
+          bash scripts/release-gates/g3-matrix.sh; matrix_rc=$?
+          echo "G3 producer completion: rc=${prod_rc}; independent verifier verdict: rc=${matrix_rc}"
+          if [ "${prod_rc}" = 0 ] && [ "${matrix_rc}" = 0 ]; then echo 0; else echo 1; fi > "${RUNNER_TEMP}/gate.rc"
       - name: Emit G3 evidence (always)
         if: always()
         run: |
