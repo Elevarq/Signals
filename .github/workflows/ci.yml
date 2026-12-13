@@ -1162,8 +1162,38 @@ jobs:
       - name: Clean-room fixture-readiness invariant selftest
         run: bash scripts/release-gates/ci-infra/standalone-cleanroom-readiness-test.sh
 
+  # #1002: BEHAVIOURAL regression that the promotion workflow publishes the
+  # qualified OCI helm chart BY DIGEST (ORAS copy), preserving the exact manifest
+  # digest — not via `helm push` of a re-ingested .tgz (which only preserves the
+  # digest for byte-identical bytes and silently landed the wrong public chart).
+  # Stands up a real local OCI registry and exercises helm + oras + cosign end to
+  # end: reproduces the mismatch, proves oras cp preserves the digest, proves
+  # idempotent recovery from the wrong-tag partial-publication state, and proves
+  # the copied chart is helm-consumable + cosign-verifiable at the destination.
+  # Mandatory ci-gate member (aggregated fail-closed) so the promotion fix can
+  # never regress green. docker/registry:2 are preinstalled on ubuntu-24.04.
+  chart-promotion-copy-selftest:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Install Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e  # v5
+      - name: Install cosign (pinned)
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+      - name: Install ORAS (pinned; same release as the promotion workflow)
+        run: |
+          set -euo pipefail
+          bash scripts/install-pinned-tool.sh \
+            https://github.com/oras-project/oras/releases/download/v1.2.0/oras_1.2.0_linux_amd64.tar.gz \
+            5b3f1cbb86d869eee68120b9b45b9be983f3738442f87ee5f06b00edd0bab336 \
+            oras /usr/local/bin
+          oras version
+      - name: Chart copy-by-digest promotion behavioural selftest
+        run: bash scripts/release-gates/ci-infra/chart-promotion-copy-test.sh
+
   ci-gate:
-    needs: [test, integration-pg, integration-timescaledb, integration-mysql, integration-mariadb, integration-clickhouse, integration-clickhouse-replicated, integration-singlestore, built-image-smoke, security-scan, g3-verifier-negatives, g3-producer-verifier-compat, integration-mysql-replica-lag, gate-diagnostics-selftest, deploy-resolver-selftest, jkl-export-match-selftest, jkl-clear-exports-selftest, jkl-db-readiness-selftest, qualification-selftest, qualification-orchestration-selftest, promote-authz-negatives-selftest, g5-storage-harness-selftest, g1-inbound-listener-selftest, provision-evidence-selftest, g3-producer-readiness-selftest, g6-upgrade-helpers-selftest, g3-fixture-client-selftest, g3-collect-verb-selftest, g3-matrix-completeness-selftest, g3-replay-regression-selftest, g3-fixture-id-binding-selftest, g6-k8s-pvc-upgrade-selftest, helm-target-engine-render-selftest, helm-heterogeneous-runtime, docker-cleanroom, helm-cleanroom, native-cleanroom, cleanroom-readiness-selftest, premerge-artifact-guard-selftest, staged-chart-retrieval-selftest]
+    needs: [test, integration-pg, integration-timescaledb, integration-mysql, integration-mariadb, integration-clickhouse, integration-clickhouse-replicated, integration-singlestore, built-image-smoke, security-scan, g3-verifier-negatives, g3-producer-verifier-compat, integration-mysql-replica-lag, gate-diagnostics-selftest, deploy-resolver-selftest, jkl-export-match-selftest, jkl-clear-exports-selftest, jkl-db-readiness-selftest, qualification-selftest, qualification-orchestration-selftest, promote-authz-negatives-selftest, g5-storage-harness-selftest, g1-inbound-listener-selftest, provision-evidence-selftest, g3-producer-readiness-selftest, g6-upgrade-helpers-selftest, g3-fixture-client-selftest, g3-collect-verb-selftest, g3-matrix-completeness-selftest, g3-replay-regression-selftest, g3-fixture-id-binding-selftest, g6-k8s-pvc-upgrade-selftest, helm-target-engine-render-selftest, helm-heterogeneous-runtime, docker-cleanroom, helm-cleanroom, native-cleanroom, cleanroom-readiness-selftest, premerge-artifact-guard-selftest, staged-chart-retrieval-selftest, chart-promotion-copy-selftest]
     if: always()
     runs-on: ubuntu-24.04
     steps:
@@ -1209,6 +1239,7 @@ jobs:
           RESULT_CRREADY: ${{ needs.cleanroom-readiness-selftest.result }}
           RESULT_PREMERGEART: ${{ needs.premerge-artifact-guard-selftest.result }}
           RESULT_STAGEDCHART: ${{ needs.staged-chart-retrieval-selftest.result }}
+          RESULT_CHARTPROMOCOPY: ${{ needs.chart-promotion-copy-selftest.result }}
         run: |
           set -euo pipefail
           echo "test=$RESULT_TEST integration-pg=$RESULT_PG integration-timescaledb=$RESULT_TSDB integration-mysql=$RESULT_MYSQL integration-mariadb=$RESULT_MARIADB integration-clickhouse=$RESULT_CLICKHOUSE integration-clickhouse-replicated=$RESULT_CLICKHOUSE_REPL integration-singlestore=$RESULT_SINGLESTORE built-image-smoke=$RESULT_SMOKE security-scan=$RESULT_SECURITY"
@@ -1253,7 +1284,8 @@ jobs:
             "native-cleanroom:$RESULT_CRNATIVE" \
             "cleanroom-readiness-selftest:$RESULT_CRREADY" \
             "premerge-artifact-guard-selftest:$RESULT_PREMERGEART" \
-            "staged-chart-retrieval-selftest:$RESULT_STAGEDCHART"; do
+            "staged-chart-retrieval-selftest:$RESULT_STAGEDCHART" \
+            "chart-promotion-copy-selftest:$RESULT_CHARTPROMOCOPY"; do
             name="${pair%%:*}"
             res="${pair#*:}"
             if [ "$res" != "success" ]; then

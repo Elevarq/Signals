@@ -254,26 +254,46 @@ jobs:
             echo "::error::Docker Hub ${DOCKERHUB_IMAGE}:${REL} did not resolve to the qualified digest ${D}." >&2
             exit 1
           fi
-      # 4) Helm chart — push the IDENTICAL packaged .tgz (same bytes -> same OCI
-      #    digest, no repackage); verify the published digest == qualified chart.
-      - name: Install helm
-        uses: helm/kind-action@a1b0e391336a6ee6713a0583f8c6240d70863de3  # v1.12.0
-        with:
-          install_only: true
-      - name: Promote the qualified chart to the customer OCI repo (no repackage)
+      # 4) Helm chart — COPY the qualified OCI chart by digest (ORAS, registry->
+      #    registry). helm push re-ingests a .tgz and only preserves the digest if
+      #    the bytes are byte-identical to the qualified staged chart (#1002); copy
+      #    by digest is the only faithful publish. Verify published digest == qualified.
+      - name: Install ORAS (pinned; OCI artifact copy-by-digest)
+        run: |
+          set -euo pipefail
+          bash scripts/install-pinned-tool.sh \
+            https://github.com/oras-project/oras/releases/download/v1.2.0/oras_1.2.0_linux_amd64.tar.gz \
+            5b3f1cbb86d869eee68120b9b45b9be983f3738442f87ee5f06b00edd0bab336 \
+            oras /usr/local/bin
+          oras version
+      - name: Promote the qualified chart to the customer OCI repo (copy by digest, no repackage)
         env:
           GH_ACTOR: ${{ github.actor }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          WANT="$(case "$CHART_DIGEST" in *@*) echo "${CHART_DIGEST##*@}";; *) echo "$CHART_DIGEST";; esac)"
-          printf '%s' "${GH_TOKEN}" | helm registry login ghcr.io -u "${GH_ACTOR}" --password-stdin
-          helm push "dist/signals-${REL}.tgz" "${CHART_REPO}" 2>&1 | tee /tmp/chart-promote.log
-          PUBLISHED="$(grep -oE 'sha256:[0-9a-f]{64}' /tmp/chart-promote.log | head -1)"
-          if [ -z "${PUBLISHED}" ] || [ "${PUBLISHED}" != "${WANT}" ]; then
-            echo "::error::promoted chart digest ${PUBLISHED} != qualified ${WANT} — refusing (no repackage)." >&2
+          # Expected chart digest from the VERIFIED immutable decision (not hardcoded,
+          # not the mutable input alone); re-assert the input matches it (defence in depth).
+          WANT="$(python3 -c 'import json;print(json.load(open("decision/qualification-decision.json"))["candidate"]["chart_digest"])')"
+          WANT="${WANT##*@}"
+          IN="$(case "$CHART_DIGEST" in *@*) echo "${CHART_DIGEST##*@}";; *) echo "$CHART_DIGEST";; esac)"
+          [ "${IN}" = "${WANT}" ] || { echo "::error::input chart_digest ${IN} != decision ${WANT}" >&2; exit 1; }
+          SRC="ghcr.io/elevarq/charts-staging/signals@${WANT}"
+          DST_REPO="${CHART_REPO#oci://}/signals"            # ghcr.io/elevarq/charts/signals
+          # helm push repackages and does NOT reproduce the qualified OCI manifest
+          # digest (#1002). Copy the EXACT qualified manifest + referenced blobs by
+          # digest with ORAS — registry->registry, no repackage — preserving the digest.
+          oras login ghcr.io -u "${GH_ACTOR}" -p "${GH_TOKEN}"
+          oras cp "${SRC}" "${DST_REPO}:${REL}"
+          GOT="$(oras manifest fetch --descriptor "${DST_REPO}:${REL}" | python3 -c 'import json,sys;print(json.load(sys.stdin)["digest"])')"
+          if [ "${GOT}" != "${WANT}" ]; then
+            echo "::error::promoted chart digest ${GOT} != qualified ${WANT} — refusing (no repackage)." >&2
             exit 1
           fi
+          echo "promoted chart by digest: ${DST_REPO}:${REL} -> ${WANT}"
+          # Sign the qualified chart digest at the destination (idempotent), mirroring
+          # the image signing so the customer-repo chart is signature-verifiable.
+          scripts/cosign-sign-idempotent.sh "${DST_REPO}@${WANT}"
       - name: Verify GHCR image integrity at destination (resolves to the qualified digest)
         run: |
           set -euo pipefail

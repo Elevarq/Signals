@@ -195,7 +195,15 @@ if [ -f "${wf}" ]; then
   fi
   # complete inventory (RQ-R008): image + chart + binaries/SBOM + signature
   if grep -q 'imagetools create' "${wf}"; then ok "R5 inventory: promotes the container image (retag)"; else bad "R5 inventory: no image promotion"; fi
-  if grep -Eq 'helm push .*CHART_REPO|helm push "dist/signals' "${wf}"; then ok "R5 inventory: promotes the Helm chart (.tgz, no repackage)"; else bad "R5 inventory: no chart promotion"; fi
+  # #1002: the chart is promoted by COPYING the qualified OCI manifest by digest
+  # (ORAS, from the isolated charts-staging repo) — never `helm push` of a .tgz,
+  # which re-ingests and does not reproduce the qualified digest.
+  # shellcheck disable=SC2016  # intentional: grep for the LITERAL ${SRC} / SRC=... text in the workflow
+  if grep -q 'oras cp "${SRC}"' "${wf}" && grep -q 'SRC="ghcr.io/elevarq/charts-staging/signals@' "${wf}"; then
+    ok "R5 inventory: promotes the Helm chart by digest (ORAS copy from charts-staging@<digest>, no repackage)"
+  else
+    bad "R5 inventory: no chart copy-by-digest promotion"
+  fi
   if grep -q 'action-gh-release' "${wf}" && grep -q 'dist/signals-\*' "${wf}" && grep -q 'dist/sbom.spdx.json' "${wf}"; then ok "R5 inventory: publishes binaries + SBOM + checksums as release assets"; else bad "R5 inventory: binaries/SBOM/checksums not published"; fi
   if grep -q 'cosign-sign-idempotent.sh' "${wf}"; then ok "R5 inventory: signs the qualified digest (signature/provenance)"; else bad "R5 inventory: no signature step"; fi
   if grep -q 'release-artifacts-' "${wf}"; then ok "R5 inventory: distributes the ALREADY-BUILT artifacts from the build run (no rebuild)"; else bad "R5 inventory: does not reuse the built-once artifacts"; fi
