@@ -170,6 +170,7 @@ type g3Leg struct {
 	Engine              string            `json:"engine"`
 	MandatoryCollectors []string          `json:"mandatory_collectors"`
 	AllowedSkips        map[string]string `json:"allowed_skips"`
+	ExpectedSkips       map[string]string `json:"expected_skips"`
 	Extension           *struct {
 		Name string `json:"name"`
 	} `json:"extension"`
@@ -184,8 +185,8 @@ type g3Leg struct {
 // never restate but must stay consistent with:
 //
 //	DIRECTION A (no phantom) — every collector referenced by any leg
-//	  (mandatory ∪ allowed_skips ∪ replication) exists in the inventory under
-//	  that leg's engine. A leg that names a non-existent collector fails.
+//	  (mandatory ∪ allowed_skips ∪ expected_skips ∪ replication) exists in the
+//	  inventory under that leg's engine. A leg that names a non-existent collector fails.
 //	DIRECTION B (no orphan) — every inventory collector for an engine that has
 //	  at least one leg is referenced by some leg of that engine. A newly
 //	  registered collector the reviewer has not yet accounted for fails,
@@ -241,6 +242,13 @@ func TestConsistentWithG3Expected(t *testing.T) {
 
 		refAll := append([]string{}, leg.MandatoryCollectors...)
 		for id := range leg.AllowedSkips {
+			refAll = append(refAll, id)
+		}
+		// #996: expected_skips — collectors whose EXPECTED outcome under the leg's
+		// declared least-privilege/feature-off fixture is a documented skip; they
+		// are referenced (with an expected outcome), so they are neither phantom
+		// (must exist in the inventory) nor orphan (coverage preserved).
+		for id := range leg.ExpectedSkips {
 			refAll = append(refAll, id)
 		}
 		if leg.Replication != nil {

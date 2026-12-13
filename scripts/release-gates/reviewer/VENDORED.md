@@ -39,9 +39,9 @@ g3_db_matrix.sh            sha256:68abea08887856d1c7f583df157b3f2cbd7fe98cbda6fb
 g4_reviewer_entrypoint.sh  sha256:8f0adabc633baa20122d076ab71d56f1c368bfc0be5614345c1a6a58fdec641b
 g5_reviewer_entrypoint.sh  sha256:b65bd485ab497f0d688cc4e47709485f3228779a617e79f9cf47fb78d03d262c
 g6_lineage_provenance.sh   sha256:f791d86a76c251a2118963fc1c44bb2f09ee97069d83df3a0bb17a3e2eef75e6
-g3-verify.py               sha256:eb048894e908c2dfb2d7c2973a390797ec2a595cfde041fd07ffdbdd8e418098
-g3-expected.json           sha256:cfcaef3b0454a94d3c70fc5007c5aa178ea44a498dabde4f65e0b20b19d4aca3
-g3_negative_test.sh        sha256:9262ffe63117dde37f2fe464f83b4b7c475daa1f8d610e2b4a56ef45aff39b00
+g3-verify.py               sha256:36f29a56a3a8b3461c130a75a55c3b630b233b3d040c81d4721f6602f34acea9
+g3-expected.json           sha256:cb00eee244f2e5861307dc6921566ef8f9baa08a63f86b42580ab151b9fe500d
+g3_negative_test.sh        sha256:5e8594e4225e0862f73453d1318029515fd0988a1d942268d3c055f553beaa1e
 EVIDENCE-CONTRACT.md       sha256:4b86c51971b6d92abb6d674191b31e003e6ff8c26b125de4cc9b3ea0db79b70a
 INFRA-INTERFACE.md         sha256:a0b5fef8cf01b9a9a746966dc0337bc069ae803ebf5acd0b02fb59f729ae105e
 MATRIX.md                  sha256:ecebff14d8f0aaa84739744b11c11e14ab18d5be5652e1a70fcf0fa7927d45d3
@@ -62,3 +62,25 @@ superseded by it.
 
 Re-vendor only from the reviewer's released suite, preserving the assertions
 exactly.
+
+## #996 correction — no longer byte-identical to the delivery branch
+
+`g3-expected.json`, `g3-verify.py` and `g3_negative_test.sh` were CORRECTED under
+**#996** and the digests above were recomputed; they are intentionally no longer
+byte-identical to `defaa09`. The vendored suite had been accepted (#912) without
+ever executing against genuine product evidence, so it penalised Signals' documented
+fault tolerance: collectors that a least-privilege fixture / disabled optional
+feature makes legitimately `skipped` (`pg_hba_file_rules_v1`/`privilege_restricted`,
+`pg_statistic_ext_data_v1`/`privilege_owner_only`, `mariadb_statement_digests_v1`/
+`perf_schema_disabled`) were marked mandatory-success. The correction:
+
+- moves those collectors from `mandatory_collectors` to a per-leg `expected_skips`
+  map (exact status+reason the spec defines for that fixture) — `g3-verify.py`
+  asserts actual == expected (present + `skipped` + exact reason);
+- `g3_negative_test.sh` gains the `expected_skips` drift negatives (E1–E4);
+- a MANDATORY genuine-evidence replay regression (`g3-replay-regression-test.sh` +
+  `testdata/g3-replay/`) prevents re-accepting any verifier change that has not
+  demonstrated correct behaviour against real preserved evidence.
+
+Future re-vendoring must preserve these corrections (do not blind-overwrite from
+the delivery branch).

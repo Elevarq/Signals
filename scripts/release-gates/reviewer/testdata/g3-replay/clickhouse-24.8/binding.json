@@ -1,0 +1,11 @@
+{
+  "contract_version": 2,
+  "engine": "clickhouse",
+  "execution_timestamp": "2026-12-13T06:09:16Z",
+  "fixture_image": "clickhouse/clickhouse-server@sha256:1ffa82edee000a42c09313bd9f1293d94c570aee74babc1b3ca9983a35fa597b",
+  "image_digest": "ghcr.io/elevarq/signals@sha256:97b4791668f150b1d13a5aeb9c2ff35702ba49ca32dddadd73a877542936cf3d",
+  "qualification_run_id": "49074002587-1",
+  "server_version": "24.8.14.39",
+  "snapshot_manifest_sha256": "392d91e8391514b670e1de0b5efed5006c8bb0babc1b7acef5be7fc8d5021bc9",
+  "snapshot_signature_sha256": "d5e62271eecd265da233500f105d6eca7e4abec6820ba0a008ff24aa371d7efc"
+}

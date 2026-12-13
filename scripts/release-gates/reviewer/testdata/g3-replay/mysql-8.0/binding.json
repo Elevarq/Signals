@@ -1,0 +1,11 @@
+{
+  "contract_version": 2,
+  "engine": "mysql",
+  "execution_timestamp": "2026-12-13T06:06:48Z",
+  "fixture_image": "mysql@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b",
+  "image_digest": "ghcr.io/elevarq/signals@sha256:97b4791668f150b1d13a5aeb9c2ff35702ba49ca32dddadd73a877542936cf3d",
+  "qualification_run_id": "49074002587-1",
+  "server_version": "8.0.46",
+  "snapshot_manifest_sha256": "005a5e8fc4337a805c6853533fe4f24e4092cf7d972cb873aa2e75d27231c25d",
+  "snapshot_signature_sha256": "15ddf153539fbf758201ee45abd802b820041340fd5e2d5dc4ba0f86b4fcbd8d"
+}

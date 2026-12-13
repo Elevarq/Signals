@@ -103,8 +103,25 @@ def main():
             al=exp.get("allowed_skips",{})
             if not (r.get("status")=="skipped" and mc in al and re.fullmatch(al[mc], r.get("reason","") or "")):
                 errs.append(f"mandatory collector {mc} status={r.get('status')} reason={r.get('reason')!r} (not an approved skip)")
+    # Expected-outcome collectors (#996): under the leg's DECLARED fixture (a
+    # deliberately least-privilege role and/or a disabled optional feature), the
+    # authoritative STDD spec defines a documented skip as the EXPECTED, correct
+    # outcome — test verdict = actual == expected, NOT "every collector collected".
+    # Assert EXACTLY: present, status==skipped, reason==the exact documented reason.
+    # status==success here means the fixture was NOT in its declared least-privilege
+    # /feature-off state (permission/feature drift) → mismatch; a different reason →
+    # mismatch. This validates Signals' fault tolerance; it does not penalise it.
+    for mc, want in exp.get("expected_skips", {}).items():
+        r=status.get(mc)
+        if r is None:
+            errs.append(f"expected-skip collector {mc} MISSING (must be present + skipped/{want})")
+        elif r.get("status")!="skipped":
+            errs.append(f"expected-skip collector {mc} status={r.get('status')!r} != skipped (expected skipped/{want} under the declared fixture — permission/feature drift)")
+        elif (r.get("reason") or "")!=want:
+            errs.append(f"expected-skip collector {mc} reason={r.get('reason')!r} != expected {want!r}")
+    known_skip = dict(exp.get("allowed_skips",{})); known_skip.update(exp.get("expected_skips",{}))
     for n,r in status.items():
-        if r.get("status")=="skipped" and n not in exp.get("allowed_skips",{}):
+        if r.get("status")=="skipped" and n not in known_skip:
             errs.append(f"unexpected skipped collector {n}")
 
     # --- 4. Execution facts from the SIGNED binding ---
@@ -119,6 +136,7 @@ def main():
 
     if errs: fail(errs)
     print(f"  OK: {a['leg']} engine={meta.get('engine')} server={sv} — snapshot sig+hashes verified, binding sig+snapshot-bound+candidate-bound, "
-          f"{len(exp['mandatory_collectors'])} mandatory collectors success")
+          f"{len(exp['mandatory_collectors'])} mandatory collectors success, "
+          f"{len(exp.get('expected_skips',{}))} expected documented skips matched")
 
 if __name__ == "__main__": main()

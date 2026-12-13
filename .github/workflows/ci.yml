@@ -758,8 +758,21 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - name: Run the independent verifier negative suite (15/15)
+      - name: Run the independent verifier negative suite (19/19 incl. expected_skips drift)
         run: bash scripts/release-gates/reviewer/g3_negative_test.sh
+
+  # #996/#912: MANDATORY genuine-evidence replay regression. Replays preserved
+  # candidate #9 evidence (verbatim, never re-signed) through the real verifier +
+  # matrix and asserts EXACT verdicts (incl. ClickHouse single-node stays rejected,
+  # missing legs never PASS, producer exit never silently PASS). Prevents re-accepting
+  # qualification infra that has never run against genuine product evidence.
+  g3-replay-regression-selftest:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Replay genuine preserved G3 evidence through the verifier (exact verdicts)
+        run: bash scripts/release-gates/reviewer/g3-replay-regression-test.sh
 
   # #916: prove ACTUAL producer<->verifier compatibility — our g3-sign-binding.py
   # v2 signed binding is accepted by the reviewer's g3-verify.py end to end (real
@@ -1137,7 +1150,7 @@ jobs:
         run: bash scripts/release-gates/ci-infra/standalone-cleanroom-readiness-test.sh
 
   ci-gate:
-    needs: [test, integration-pg, integration-timescaledb, integration-mysql, integration-mariadb, integration-clickhouse, integration-clickhouse-replicated, integration-singlestore, built-image-smoke, security-scan, g3-verifier-negatives, g3-producer-verifier-compat, integration-mysql-replica-lag, gate-diagnostics-selftest, deploy-resolver-selftest, jkl-export-match-selftest, jkl-clear-exports-selftest, jkl-db-readiness-selftest, qualification-selftest, qualification-orchestration-selftest, promote-authz-negatives-selftest, g5-storage-harness-selftest, g1-inbound-listener-selftest, provision-evidence-selftest, g3-producer-readiness-selftest, g6-upgrade-helpers-selftest, g3-fixture-client-selftest, g3-collect-verb-selftest, g3-matrix-completeness-selftest, g6-k8s-pvc-upgrade-selftest, helm-target-engine-render-selftest, helm-heterogeneous-runtime, docker-cleanroom, helm-cleanroom, native-cleanroom, cleanroom-readiness-selftest, premerge-artifact-guard-selftest, staged-chart-retrieval-selftest]
+    needs: [test, integration-pg, integration-timescaledb, integration-mysql, integration-mariadb, integration-clickhouse, integration-clickhouse-replicated, integration-singlestore, built-image-smoke, security-scan, g3-verifier-negatives, g3-producer-verifier-compat, integration-mysql-replica-lag, gate-diagnostics-selftest, deploy-resolver-selftest, jkl-export-match-selftest, jkl-clear-exports-selftest, jkl-db-readiness-selftest, qualification-selftest, qualification-orchestration-selftest, promote-authz-negatives-selftest, g5-storage-harness-selftest, g1-inbound-listener-selftest, provision-evidence-selftest, g3-producer-readiness-selftest, g6-upgrade-helpers-selftest, g3-fixture-client-selftest, g3-collect-verb-selftest, g3-matrix-completeness-selftest, g3-replay-regression-selftest, g6-k8s-pvc-upgrade-selftest, helm-target-engine-render-selftest, helm-heterogeneous-runtime, docker-cleanroom, helm-cleanroom, native-cleanroom, cleanroom-readiness-selftest, premerge-artifact-guard-selftest, staged-chart-retrieval-selftest]
     if: always()
     runs-on: ubuntu-24.04
     steps:
@@ -1171,6 +1184,7 @@ jobs:
           RESULT_G3FIXCLIENT: ${{ needs.g3-fixture-client-selftest.result }}
           RESULT_G3COLLECTVERB: ${{ needs.g3-collect-verb-selftest.result }}
           RESULT_G3MATRIXCOMPLETE: ${{ needs.g3-matrix-completeness-selftest.result }}
+          RESULT_G3REPLAY: ${{ needs.g3-replay-regression-selftest.result }}
           RESULT_G6UPGRADE: ${{ needs.g6-upgrade-helpers-selftest.result }}
           RESULT_G6PVC: ${{ needs.g6-k8s-pvc-upgrade-selftest.result }}
           RESULT_HELMRENDER: ${{ needs.helm-target-engine-render-selftest.result }}
@@ -1214,6 +1228,7 @@ jobs:
             "g3-fixture-client-selftest:$RESULT_G3FIXCLIENT" \
             "g3-collect-verb-selftest:$RESULT_G3COLLECTVERB" \
             "g3-matrix-completeness-selftest:$RESULT_G3MATRIXCOMPLETE" \
+            "g3-replay-regression-selftest:$RESULT_G3REPLAY" \
             "g6-upgrade-helpers-selftest:$RESULT_G6UPGRADE" \
             "g6-k8s-pvc-upgrade-selftest:$RESULT_G6PVC" \
             "helm-target-engine-render-selftest:$RESULT_HELMRENDER" \
