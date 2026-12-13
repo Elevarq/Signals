@@ -212,10 +212,13 @@ if grep -q 'retired-path' "${wfdir}/release.yml" && grep -q 'no longer publishes
 else
   bad "R6 release.yml is not retired (possible bypass)"
 fi
-if grep -q 'Legacy promote retired' "${wfdir}/release-staged.yml"; then
-  ok "R6 release-staged.yml promote is retired (fail-closed), directs to promote-candidate.yml"
+# #984: release-staged.yml's integrated qualify/promote were RETIRED by removal
+# (stronger than a fenced-but-present job) — it is now BUILD-ONLY. Assert no
+# `qualify`/`promote` job exists, so there is no alternative production path.
+if ! grep -qE '^  (qualify|promote):' "${wfdir}/release-staged.yml"; then
+  ok "R6 release-staged.yml is BUILD-ONLY — qualify/promote retired, no alternative production path (#984)"
 else
-  bad "R6 release-staged.yml promote is NOT retired (alternative production path / bypass)"
+  bad "R6 release-staged.yml still has a qualify/promote job (alternative production path / bypass)"
 fi
 # No OTHER workflow carries an independent production publish (retag to release
 # tags / chart push / gh-release) without the decision. Allowed publishers:
