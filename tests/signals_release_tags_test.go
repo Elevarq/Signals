@@ -8,15 +8,17 @@ import (
 )
 
 // Anti-drift guard for the unified digest-bound release contract (#497, #499,
-// #899/RSR). Under the approved RSR architecture the SINGLE customer-facing
-// publication path is release-staged.yml (build once -> qualify the exact
-// inventory -> owner-approved promote that DISTRIBUTES, never rebuilds). The
-// legacy tag-triggered rebuild-and-publish in release.yml is RETIRED. These
-// assertions pin the load-bearing lines so a regression fails CI instead of
-// silently (a) reviving release.yml's tag-publish bypass, (b) dropping a
-// registry/channel, (c) moving `latest` onto a pre-release, or (d) rebuilding at
-// promote. They are string assertions against the workflow YAML because the
-// thing under guard IS the declarative config.
+// #899/RSR, #984). Under the corrected RSR architecture the SINGLE customer-
+// facing publication path is promote-candidate.yml (consume-decision.py over the
+// nine-gate qualification decision, owner-approved, DISTRIBUTES — never
+// rebuilds). release-staged.yml BUILDS ONCE only (its former integrated
+// qualify/promote was retired in #984 — it could publish after only G1-G6). The
+// legacy tag-triggered rebuild-and-publish in release.yml is RETIRED fail-closed.
+// These assertions pin the load-bearing lines so a regression fails CI instead
+// of silently (a) reviving a publish bypass, (b) dropping a registry/channel,
+// (c) moving `latest` onto a pre-release, or (d) rebuilding at promote. They are
+// string assertions against the workflow YAML because the thing under guard IS
+// the declarative config.
 
 func readWorkflow(t *testing.T, name string) string {
 	t.Helper()
@@ -29,6 +31,7 @@ func readWorkflow(t *testing.T, name string) string {
 
 func readReleaseWorkflow(t *testing.T) string { return readWorkflow(t, "release.yml") }
 func readStagedWorkflow(t *testing.T) string  { return readWorkflow(t, "release-staged.yml") }
+func readPromoteWorkflow(t *testing.T) string { return readWorkflow(t, "promote-candidate.yml") }
 
 // release.yml's tag-triggered rebuild-and-publish path is RETIRED (RSR-R013):
 // no `push: tags` trigger, and a fail-closed `retired-path` guard that every
@@ -41,7 +44,6 @@ func TestRelease_TagPublishBypassRetired(t *testing.T) {
 	if !strings.Contains(wf, "retired-path:") {
 		t.Error("release.yml: missing the fail-closed `retired-path` guard job (#899 RSR-R013)")
 	}
-	// Every publication job must depend on the retired-path guard.
 	for _, needs := range []string{
 		"needs: [retired-path, validate, require-qualification, require-acceptance, test, lint, security-scan, built-image-smoke]", // publish
 		"needs: [retired-path, validate, test, security-scan]",                                                                     // build-binaries
@@ -52,132 +54,142 @@ func TestRelease_TagPublishBypassRetired(t *testing.T) {
 	}
 }
 
-// The single publisher is release-staged.yml, and it targets BOTH registries at
-// the same qualified digest (#497/#499 contract, now owned by the staged path).
-func TestStaged_PublishesBothRegistries(t *testing.T) {
+// release-staged.yml is BUILD-ONLY (#984): it builds once and pushes ONLY to the
+// isolated -staging artifacts; it must NOT qualify or publish.
+func TestStaged_IsBuildOnly(t *testing.T) {
 	wf := readStagedWorkflow(t)
+	// Binaries/chart/image are built ONCE here.
+	if !strings.Contains(wf, "Build Go binaries ONCE") {
+		t.Error("release-staged.yml: binaries must be built ONCE in build-stage (RSR-R002)")
+	}
+	if !strings.Contains(wf, "oci://ghcr.io/elevarq/charts-staging") {
+		t.Error("release-staged.yml: the chart must be pushed to the ISOLATED charts-staging repo (#913)")
+	}
+	// No qualify/promote jobs; no customer-facing publication op (#984).
+	for _, forbidden := range []string{
+		"\n  qualify:",
+		"\n  promote:",
+		"imagetools create",             // customer retag
+		"docker.io/${DOCKERHUB_IMAGE}",  // Docker Hub mirror
+		"MOVE_LATEST",                   // moving latest
+		"authorize-publication.sh",      // the <9-gate authorizer
+		"oci://ghcr.io/elevarq/charts ", // customer chart repo (trailing space excludes charts-staging)
+	} {
+		if strings.Contains(wf, forbidden) {
+			t.Errorf("release-staged.yml: must be BUILD-ONLY but contains %q — the integrated qualify/promote bypass was retired in #984", forbidden)
+		}
+	}
+}
+
+// The single publisher is promote-candidate.yml, and it targets BOTH registries
+// at the same qualified digest (#497/#499).
+func TestPromote_PublishesBothRegistries(t *testing.T) {
+	wf := readPromoteWorkflow(t)
 	for _, want := range []string{
 		"IMAGE_NAME: ghcr.io/elevarq/signals",
 		"DOCKERHUB_IMAGE: elevarq/signals",
 		"registry: docker.io",
 	} {
 		if !strings.Contains(wf, want) {
-			t.Errorf("release-staged.yml: missing %q — GHCR/Docker Hub dual publish broken (#497/#499)", want)
+			t.Errorf("promote-candidate.yml: missing %q — GHCR/Docker Hub dual publish broken (#497/#499)", want)
 		}
 	}
 }
 
-// Docker Hub stays a REQUIRED target and cannot silently disappear (#499): the
+// Docker Hub stays a REQUIRED channel and cannot silently disappear (#499): the
 // mirror is gated on the explicit publish-mode output, missing creds hard-fail,
 // and the destination digest is verified.
-func TestStaged_DockerHubCannotSilentlyDisappear(t *testing.T) {
-	wf := readStagedWorkflow(t)
+func TestPromote_DockerHubCannotSilentlyDisappear(t *testing.T) {
+	wf := readPromoteWorkflow(t)
 	for _, want := range []string{
 		"vars.DOCKERHUB_PUBLISH",
-		"Docker Hub is a required release target but credentials are unset",
+		"Docker Hub is a required channel but credentials are unset",
 		"did not resolve to the qualified digest", // destination integrity verify (RSR-R007)
 	} {
 		if !strings.Contains(wf, want) {
-			t.Errorf("release-staged.yml: missing %q — a required-but-unpublished Docker Hub target could pass silently (#499)", want)
+			t.Errorf("promote-candidate.yml: missing %q — a required-but-unpublished Docker Hub target could pass silently (#499)", want)
 		}
 	}
 	if strings.Contains(wf, "continue-on-error: true") {
-		t.Error("release-staged.yml: `continue-on-error: true` reintroduces the fail-soft/silent-degrade path (#499)")
+		t.Error("promote-candidate.yml: `continue-on-error: true` reintroduces the fail-soft/silent-degrade path (#499)")
 	}
 }
 
-// Every customer-facing publication must pass the single fail-closed
-// authorization gate, and promotion must NOT rebuild (RSR-R006): no `go build`
-// and no SBOM generation at promote; distribution is by `imagetools create` of
-// the exact qualified digest + the pre-built artifacts.
-func TestStaged_AuthorizedAndNoRebuild(t *testing.T) {
-	wf := readStagedWorkflow(t)
-	if !strings.Contains(wf, "authorize-publication.sh") {
-		t.Error("release-staged.yml: promote does not invoke authorize-publication.sh — publication is not gated (#899)")
+// Customer-facing publication passes the single fail-closed authorization gate
+// (consume-decision.py over the nine-gate decision), and promotion must NOT
+// rebuild (RSR-R006): no `go build` and no SBOM generation at promote;
+// distribution is by `imagetools create` of the exact qualified digest + the
+// pre-built artifacts. Binaries are built ONCE in release-staged.yml build-stage.
+func TestPromote_AuthorizedAndNoRebuild(t *testing.T) {
+	wf := readPromoteWorkflow(t)
+	if !strings.Contains(wf, "consume-decision.py") {
+		t.Error("promote-candidate.yml: promotion must be gated by the nine-gate consume-decision.py (#936/#984)")
 	}
 	if !strings.Contains(wf, "imagetools create") {
-		t.Error("release-staged.yml: promote must retag the qualified digest via `imagetools create` (no rebuild, RSR-R006)")
+		t.Error("promote-candidate.yml: must retag the qualified digest via `imagetools create` (no rebuild, RSR-R006)")
 	}
-	// Artifacts are built ONCE in build-stage; promote distributes them.
-	if !strings.Contains(wf, "Build Go binaries ONCE") {
+	if strings.Contains(wf, "go build") {
+		t.Error("promote-candidate.yml: must NOT `go build` — it distributes the already-qualified binaries (RSR-R006)")
+	}
+	if strings.Contains(wf, "sbom-action") {
+		t.Error("promote-candidate.yml: must NOT generate the SBOM — it distributes the one built + qualified upstream (RSR-R002/R006)")
+	}
+	if !strings.Contains(readStagedWorkflow(t), "Build Go binaries ONCE") {
 		t.Error("release-staged.yml: binaries must be built ONCE in build-stage before qualification (RSR-R002)")
-	}
-	// Guard against promote rebuilding: the promote job must download the
-	// pre-built artifacts, not go build them.
-	promote := wf[strings.Index(wf, "promote:"):]
-	if strings.Contains(promote, "go build") {
-		t.Error("release-staged.yml: promote must NOT `go build` — it distributes the already-qualified binaries (RSR-R006)")
-	}
-	if strings.Contains(promote, "sbom-action") {
-		t.Error("release-staged.yml: promote must NOT generate the SBOM — it distributes the one built + qualified in build-stage (RSR-R002/R006)")
 	}
 }
 
 // `latest` tracks the newest GA only; a prerelease never moves latest/stable
 // (#497 / RSR-R010), and the semver tag set buyers pin against stays intact.
-func TestStaged_LatestIsGAOnlyAndSemverTags(t *testing.T) {
-	wf := readStagedWorkflow(t)
-	if !strings.Contains(wf, "MOVE_LATEST=false") {
-		t.Error("release-staged.yml: a prerelease must set MOVE_LATEST=false (latest is GA-only, RSR-R010)")
+func TestPromote_LatestIsGAOnlyAndSemverTags(t *testing.T) {
+	wf := readPromoteWorkflow(t)
+	// Prerelease (REL contains `-`) does NOT move latest/stable.
+	if !strings.Contains(wf, "not moving latest") {
+		t.Error("promote-candidate.yml: a prerelease must not move latest/stable (GA-only, RSR-R010)")
 	}
-	// The GA-only tag set (major.minor, major, latest) is created only under the
-	// move_latest guard.
+	// The GA-only tag set (major.minor, major, latest).
 	for _, want := range []string{
 		"${IMAGE_NAME}:${MM}",
 		"${IMAGE_NAME}:${MAJOR}",
 		"${IMAGE_NAME}:latest",
 	} {
 		if !strings.Contains(wf, want) {
-			t.Errorf("release-staged.yml: missing GA tag %q", want)
+			t.Errorf("promote-candidate.yml: missing GA tag %q", want)
 		}
 	}
-	// No UNCONDITIONAL latest.
+	// No UNCONDITIONAL latest (would move latest onto a prerelease).
 	if strings.Contains(wf, "type=raw,value=latest") || strings.Contains(wf, "latest=true") {
-		t.Error("release-staged.yml: found an unconditional latest tag — it would move latest onto prereleases (RSR-R010)")
-	}
-	// Prerelease flagged on the GitHub release from the channel.
-	if !strings.Contains(wf, "prerelease: ${{ steps.authz.outputs.channel != 'ga' }}") {
-		t.Error("release-staged.yml: pre-release flag not derived from the channel")
+		t.Error("promote-candidate.yml: found an unconditional latest tag — it would move latest onto prereleases (RSR-R010)")
 	}
 }
 
-// #913: the Helm chart must be built + pushed to an ISOLATED staging repo
-// (charts-staging) before qualification, and only PROMOTED to the customer
-// `charts` repo in the owner-gated promote job by pushing the identical packaged
-// .tgz (same bytes -> same digest, no repackage), with a digest-match check.
-func TestStaged_ChartIsolatedUntilPromote(t *testing.T) {
-	wf := readStagedWorkflow(t)
-	bsEnd := strings.Index(wf, "qualify:")
-	if bsEnd < 0 {
-		t.Fatal("release-staged.yml: no qualify job")
-	}
-	buildStage := wf[:bsEnd]
-	// build-stage must push the chart to the ISOLATED staging repo, never the
-	// customer-facing charts repo.
-	if !strings.Contains(buildStage, "oci://ghcr.io/elevarq/charts-staging") {
+// #913: the Helm chart is built + pushed to an ISOLATED staging repo
+// (charts-staging) in release-staged.yml build-stage, and only PROMOTED to the
+// customer `charts` repo in promote-candidate.yml by pushing the identical
+// packaged .tgz (same bytes -> same digest, no repackage), with a digest-match
+// check that refuses on mismatch.
+func TestChartIsolatedUntilPromote(t *testing.T) {
+	staged := readStagedWorkflow(t)
+	if !strings.Contains(staged, "oci://ghcr.io/elevarq/charts-staging") {
 		t.Error("release-staged.yml: build-stage must push the chart to the isolated charts-staging repo (#913)")
 	}
-	if strings.Contains(buildStage, "helm push") && strings.Contains(buildStage, "oci://ghcr.io/elevarq/charts ") {
-		t.Error("release-staged.yml: build-stage must NOT push the chart to the customer `charts` repo before qualification (#913)")
+	if strings.Contains(staged, "helm push") && strings.Contains(staged, "oci://ghcr.io/elevarq/charts ") {
+		t.Error("release-staged.yml: build-stage must NOT push the chart to the customer `charts` repo (#913)")
 	}
-	// promote must publish the chart to the customer repo and verify its digest
-	// equals the qualified one (no repackage/substitution).
-	promote := wf[strings.Index(wf, "promote:"):]
-	if !strings.Contains(promote, "oci://ghcr.io/elevarq/charts ") {
-		t.Error("release-staged.yml: promote must publish the chart to the customer `charts` repo (#913)")
+	promote := readPromoteWorkflow(t)
+	if !strings.Contains(promote, "CHART_REPO: oci://ghcr.io/elevarq/charts") {
+		t.Error("promote-candidate.yml: must publish the chart to the customer `charts` repo (#913)")
 	}
-	if !strings.Contains(promote, "QUALIFIED_CHART_DIGEST") || !strings.Contains(promote, "!= \"${QUALIFIED_CHART_DIGEST}\"") {
-		t.Error("release-staged.yml: promote must verify the promoted chart digest equals the qualified digest (#913)")
+	if !strings.Contains(promote, "refusing (no repackage)") {
+		t.Error("promote-candidate.yml: must verify the promoted chart digest equals the qualified digest, refusing a repackage (#913)")
 	}
 }
 
 // Nothing outside the SANCTIONED release workflows may push an image or log in to
-// Docker Hub — PR/branch/dev builds must never publish or touch the token. The
-// sanctioned publishers are: release-staged.yml (build-stage builder) and
-// promote-candidate.yml (the #936/#931 authoritative, decision-gated production
-// promotion path); release.yml is retired. promote-candidate.yml's Docker Hub
-// access is additionally required to be decision-gated (consume-decision.py under
-// the production environment), asserted below.
+// Docker Hub. Sanctioned: release-staged.yml (build-stage builder -> -staging
+// only), promote-candidate.yml (authoritative, decision-gated production
+// publisher), release.yml (retired fail-closed). promote-candidate.yml's publish
+// is additionally required to be decision-gated under the production environment.
 func TestRelease_NoPublishOutsideSanctionedWorkflows(t *testing.T) {
 	dir := filepath.Join(repoRoot(t), ".github", "workflows")
 	entries, err := os.ReadDir(dir)
@@ -209,14 +221,9 @@ func TestRelease_NoPublishOutsideSanctionedWorkflows(t *testing.T) {
 			if strings.Contains(s, "pull_request:") {
 				t.Error("release-staged.yml must NOT trigger on pull_request (no auto-publish)")
 			}
-			if !strings.Contains(s, "environment: production") {
-				t.Error("release-staged.yml: promote must be gated by the `production` environment (owner approval, RSR-R011)")
-			}
 		}
-		// #936/#931: promote-candidate.yml, the authoritative production publisher,
-		// must be DECISION-GATED — it consumes the qualification decision under the
-		// production environment. A sanctioned publisher that touches the token
-		// without the decision gate would reintroduce a bypass.
+		// #936/#931/#984: promote-candidate.yml, the authoritative production
+		// publisher, must be DECISION-GATED under the production environment.
 		if e.Name() == "promote-candidate.yml" {
 			sawPromoteCandidate = true
 			if !strings.Contains(s, "environment: production") {
@@ -231,7 +238,7 @@ func TestRelease_NoPublishOutsideSanctionedWorkflows(t *testing.T) {
 		}
 	}
 	if !sawStagedDispatch {
-		t.Error("release-staged.yml must be workflow_dispatch-triggered (the single owner-driven publish entry)")
+		t.Error("release-staged.yml must be workflow_dispatch-triggered (the owner-driven build entry)")
 	}
 	if !sawPromoteCandidate {
 		t.Error("promote-candidate.yml (the decision-gated production promotion path) must exist (#936)")
