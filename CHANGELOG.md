@@ -56,6 +56,17 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **Release-control: one authoritative, nine-gated publication path** (#984).
+  `release-staged.yml`'s integrated `qualify`(G1–G6)+`promote` jobs were retired
+  — they could publish customer artifacts after only G1–G6, bypassing the
+  mandatory nine-gate contract and RSR-R013. `release-staged.yml` is now
+  BUILD-ONLY (build-once + immutable inventory). Customer-facing publication is
+  reachable only through `promote-candidate.yml`, gated by `consume-decision.py`
+  over the `qualify-candidate.yml` nine-gate decision (`qualified` +
+  `all_mandatory_satisfied` + digest match, behind the `production` owner
+  approval). `release.yml` remains retired fail-closed. Guarded by
+  `tests/release_publication_path_test.go` (RAG-R006/INV-RAG-03) plus the
+  behavioural `promote-authz-negatives-selftest`. No product or chart change.
 - **Helm chart now renders every supported per-target field, including
   `engine`** (#976). The config template previously emitted no `engine` for
   either the single `target` block or the `targets[]` list, so a
