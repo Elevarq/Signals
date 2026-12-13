@@ -66,8 +66,8 @@ if [ "${RC}" != 0 ]; then ok "genuine evidence vs wrong candidate digest -> REJE
 # are MISSING, and the aggregate MUST be FAIL — a missing leg never permits PASS.
 mout="$(CANDIDATE_IMAGE_DIGEST="${DIG}" SIGNALS_EXPECTED_SIGNING_PUBKEY="${SPUB}" \
         G3_QUAL_PUBKEY="${QPUB}" G3_EVIDENCE_DIR="${TD}" bash "${MATRIX}" 2>&1)"; mrc=$?
-if [ "${mrc}" != 0 ] && printf '%s' "${mout}" | grep -q 'MISSING evidence for required leg' \
-   && printf '%s' "${mout}" | grep -qE 'OK: (postgresql:16|mysql:8.0)'; then
+if [ "${mrc}" != 0 ] && grep -q 'MISSING evidence for required leg' <<<"${mout}" \
+   && grep -qE 'OK: (postgresql:16|mysql:8.0)' <<<"${mout}"; then
   ok "matrix aggregate FAIL on missing legs while still evaluating every available package (B3; missing never PASSES)"
 else
   bad "matrix did not fail-closed on missing legs / did not evaluate available packages (rc=${mrc})"
@@ -76,13 +76,13 @@ fi
 # (6) STRUCTURAL: the qualify-candidate G3 step must NOT chain `producer && matrix`,
 # and an unsuccessful producer exit must not be silently converted into aggregate PASS.
 g3step="$(awk '/Run G3 \(produce evidence/{f=1} f{print} f&&/gate\.rc/{exit}' "${QC}")"
-if printf '%s' "${g3step}" | grep -qE 'g3-produce-evidence\.sh[^&]*&&[^&]*g3-matrix'; then
+if grep -qE 'g3-produce-evidence\.sh[^&]*&&[^&]*g3-matrix' <<<"${g3step}"; then
   bad "qualify G3 step still chains 'producer && matrix' (a producer leg failure conceals other verdicts)"
 else
   ok "qualify G3 step does not gate the verifier behind the producer's exit"
 fi
-if printf '%s' "${g3step}" | grep -q 'prod_rc' && printf '%s' "${g3step}" | grep -q 'matrix_rc' \
-   && printf '%s' "${g3step}" | grep -qE 'prod_rc.* = 0 .*&&.*matrix_rc.* = 0'; then
+if grep -q 'prod_rc' <<<"${g3step}" && grep -q 'matrix_rc' <<<"${g3step}" \
+   && grep -qE 'prod_rc.* = 0 .*&&.*matrix_rc.* = 0' <<<"${g3step}"; then
   ok "aggregate requires BOTH producer completion AND verifier PASS (producer exit cannot silently become PASS)"
 else
   bad "qualify G3 aggregate does not require both producer completion and verifier PASS"
