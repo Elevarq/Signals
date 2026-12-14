@@ -671,34 +671,43 @@ func DefaultConfig() Config {
 }
 
 // Load reads configuration from the given file path, then applies env overrides.
+// A file named config.yaml (or discovered as such) is parsed as the customer
+// facade (customer-config-facade.md, CCF-R001); any other file is the advanced
+// signals.yaml schema (Appendix B). Both translate into the same in-memory
+// Config and share the env-override / port-default / duration-parse tail below.
 func Load(path string) (Config, error) {
 	cfg := DefaultConfig()
 
-	if path == "" {
-		// Try default locations.
-		for _, p := range []string{"/etc/signals/signals.yaml", "./signals.yaml"} {
-			if _, err := os.Stat(p); err == nil {
-				path = p
-				break
-			}
-		}
+	resolved, err := resolveConfigPath(path)
+	if err != nil {
+		return cfg, err
 	}
 
-	if path != "" {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return cfg, fmt.Errorf("read config %s: %w", path, err)
+	if resolved != "" {
+		data, rerr := os.ReadFile(resolved)
+		if rerr != nil {
+			return cfg, fmt.Errorf("read config %s: %w", resolved, rerr)
 		}
-		// Strict decode (CFG-R001): an unknown or misspelled field is a HARD
-		// error, not silently ignored. A silently-ignored `username:` (schema is
-		// `user:`) or `tls:` (schema is `sslmode:`) produced a misleading
-		// "successful" config whose target never connected — the JKL
-		// installation failure class. KnownFields names the offending key.
-		dec := yaml.NewDecoder(strings.NewReader(string(data)))
-		dec.KnownFields(true)
-		if err := dec.Decode(&cfg); err != nil {
-			return cfg, fmt.Errorf("parse config %s: %w — reject unknown/misspelled fields; "+
-				"the authoritative schema is features/signals/appendix-b-configuration-schema.md", path, err)
+		if isFacadeContent(data) {
+			// Customer facade (CCF-R001/R002): a document with a top-level
+			// `databases:` key is parsed directly into the in-memory Config — no
+			// generated signals.yaml is written (INV-CCF-03).
+			cfg, err = loadCustomerConfig(data)
+			if err != nil {
+				return cfg, err
+			}
+		} else {
+			// Strict decode (CFG-R001): an unknown or misspelled field is a HARD
+			// error, not silently ignored. A silently-ignored `username:` (schema is
+			// `user:`) or `tls:` (schema is `sslmode:`) produced a misleading
+			// "successful" config whose target never connected — the JKL
+			// installation failure class. KnownFields names the offending key.
+			dec := yaml.NewDecoder(strings.NewReader(string(data)))
+			dec.KnownFields(true)
+			if derr := dec.Decode(&cfg); derr != nil {
+				return cfg, fmt.Errorf("parse config %s: %w — reject unknown/misspelled fields; "+
+					"the authoritative schema is features/signals/appendix-b-configuration-schema.md", resolved, derr)
+			}
 		}
 	}
 
