@@ -177,7 +177,7 @@ jobs:
           name: qualification-candidate-${{ inputs.release_version }}
           path: cand/
       - name: Install Kubernetes tooling (kind / kubectl / helm)
-        uses: helm/kind-action@a1b0e391336a6ee6713a0583f8c6240d70863de3  # v1.12.0
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376  # v1.15.2
         with:
           install_only: true
       - name: Run G4 (provision + install + JKL e2e)
@@ -371,7 +371,7 @@ jobs:
           name: qualification-candidate-${{ inputs.release_version }}
           path: cand/
       - name: Install Kubernetes tooling (kind / kubectl / helm)
-        uses: helm/kind-action@a1b0e391336a6ee6713a0583f8c6240d70863de3  # v1.12.0
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376  # v1.15.2
         with:
           install_only: true
       - name: Run G6 Kubernetes-PVC populated upgrade (real kind + helm upgrade on a PVC)
@@ -443,7 +443,7 @@ jobs:
           name: qualification-candidate-${{ inputs.release_version }}
           path: cand/
       - name: Create kind cluster (helm + kubectl + a running cluster)
-        uses: helm/kind-action@a1b0e391336a6ee6713a0583f8c6240d70863de3  # v1.12.0
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376  # v1.15.2
       - name: Run Helm heterogeneous runtime against the candidate chart (by digest)
         id: gate
         env:
@@ -547,7 +547,7 @@ jobs:
           name: qualification-candidate-${{ inputs.release_version }}
           path: cand/
       - name: Install Kubernetes tooling (kind / kubectl / helm) for the Helm leg
-        uses: helm/kind-action@a1b0e391336a6ee6713a0583f8c6240d70863de3  # v1.12.0
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376  # v1.15.2
         with:
           install_only: true
       - name: Run the standalone clean-room — ALL THREE methods against the candidate
