@@ -1,0 +1,160 @@
+# Customer Installation Mechanism (non-root host installer)
+
+## Status
+
+ACTIVE
+
+## Purpose
+
+Define `signals-install.sh`, the host-side installer that turns the customer's
+single `config.yaml` (`customer-config-facade.md`, #1015) into a running Signals
+deployment, **without the customer ever touching Docker Compose, container paths,
+uids, secret mounts, chown, or chmod** (Elevarq/Signals #1014, #1016). It resolves
+the native-Linux permission reality (a non-root container uid cannot read a
+root/customer-owned `0600` bind mount, nor write a root-owned directory) by
+provisioning Signals' *own* files and dedicated storage with the correct
+ownership, while never modifying the customer's own files or directories.
+
+The container runtime stays **strictly non-root (uid 10001)**. There is no root
+entrypoint and no privilege escalation inside the container (permission model 2a).
+
+## Scope
+
+- The `signals-install.sh` verbs: `up`, `set-credential`, `down`, `status`.
+- Secure credential provisioning into Signals-owned, mode-`0600`, uid-10001-owned
+  password files, keyed by the facade's `credential:` reference (default = target
+  `name`).
+- Generation of the internal runtime wiring (Compose project + internal mounts)
+  from `config.yaml`, owned by the installer's dedicated install directory.
+- Shared-storage (`export_directory`) and CA readability validation performed as
+  the actual runtime identity (uid 10001).
+- Idempotent, repeatable operation across first install, config change, credential
+  rotation, and restart.
+
+Out of scope: the `config.yaml` schema and its parse/translate (that is #1015);
+the published image contents; marketplace/registry distribution.
+
+## Locations (documented, deterministic)
+
+- The customer authors and keeps `config.yaml` in the **install directory** (the
+  directory containing `signals-install.sh`). All installer verbs are run from
+  that directory.
+- Signals-managed state lives under a dedicated, installer-owned subtree of the
+  install directory (e.g. `./.signals/` for generated Compose + provisioned
+  credential files, and a named Docker volume for the internal store). The
+  customer never edits anything under it.
+
+## Rules
+
+- **CIM-R001** | `signals-install.sh up` reads `config.yaml`, and for every target
+  whose credential is **missing** (defaulted or explicit reference with no
+  provisioned credential, and no advanced auth) it **prompts securely** (no echo,
+  no shell history, no argv), provisions the credential, then starts the
+  deployment. The customer does not run a separate provisioning command per
+  database.
+- **CIM-R002** | `signals-install.sh set-credential <reference>` provisions or
+  **rotates** a single named credential non-interactively-safe (secure prompt),
+  independent of `up`, for explicit credential management.
+- **CIM-R003** | A provisioned credential is written as a **persisted** password
+  file, mode `0600`, owned by uid 10001, under the installer-owned subtree, and is
+  mounted to the container as that target's `password_file`. Credentials are
+  persisted secrets by this mechanism — they are never placed in `config.yaml`,
+  never written to the snapshot store, never logged, and never emitted in
+  diagnostics.
+- **CIM-R004** | The installer manages ownership and permissions of **only** its
+  own generated files and its dedicated storage. It **never** changes the
+  ownership or permissions of the customer's `config.yaml`, the customer's CA
+  source file(s), or an existing customer-owned `export_directory`.
+- **CIM-R005** | Before starting, the installer validates — **as the runtime
+  identity (uid 10001)** — that each referenced CA file is readable and that
+  `export_directory` is writable by the container. Validation uses an actual
+  access probe (create/remove a temp entry for the directory), not mode-bit
+  inspection. On failure it prints an **actionable** error naming the path, the
+  runtime uid, and the administrative fix required (e.g. grant group/other read,
+  or have an administrator adjust the shared-storage ACL) — it does not silently
+  chown/chmod the customer resource.
+- **CIM-R006** | The installer is idempotent. Re-running `up` after no change
+  converges to the same running state; after a `config.yaml` edit it applies the
+  new configuration; after `set-credential` it uses the rotated credential; across
+  a host restart the deployment comes back with the same configuration, internal
+  store, and provisioned credentials, with no manual repair.
+- **CIM-R007** | The generated Compose/runtime wiring runs the Signals container as
+  uid 10001 with no added capabilities and no root entrypoint. The internal store
+  is a Docker-managed volume the image initializes as uid 10001. Customer-provided
+  inputs (`config.yaml`, CA) are mounted read-only.
+- **CIM-R008** | The installer never parses `config.yaml` in shell. It derives its
+  plan — the credential references to provision (credential defaults to the
+  database name, CCF-R004), the CA files to validate, and the `export_directory`
+  — from the SAME facade loader the daemon uses, via
+  `signalsctl print-install-plan` run inside the published image. The plan output
+  is machine-consumable and carries no secret value, so installer and daemon can
+  never disagree about what a `config.yaml` means.
+- **CIM-R009** | Plan-time input validation. Because plan strings are consumed by
+  generated Compose mount lines and become file names in the credentials volume,
+  the plan fails loud — naming the offending target — on any input outside a
+  conservative charset: `export_directory` and every `ca_file` must be absolute
+  paths matching `[A-Za-z0-9._/-]` (no colons, whitespace, control characters, or
+  `..`); every credential reference must match `[A-Za-z0-9._-]+` (no separators,
+  no whitespace). A facade-resolved credential file not directly under the
+  credential mount is likewise a hard error, never silently skipped. No
+  unvalidated customer string ever reaches Compose generation or a volume
+  filename, so a crafted value cannot inject a service directive (e.g.
+  `user: "0:0"`), corrupt the generated YAML, silently mis-mount, or escape the
+  credentials volume.
+
+## Invariants
+
+- **INV-CIM-01** | The container runtime process is always uid 10001; the
+  installer never runs the container as root and adds no root entrypoint.
+- **INV-CIM-02** | The installer never mutates ownership/permissions of any path it
+  did not create (customer `config.yaml`, customer CA sources, pre-existing
+  `export_directory`).
+- **INV-CIM-03** | A secret value never appears in `config.yaml`, in argv, in shell
+  history, in logs, or in diagnostics; provisioned credential files are mode `0600`
+  uid-10001-owned.
+- **INV-CIM-04** | Re-running any verb is safe (no destructive surprise); a failed
+  validation stops before starting and changes nothing.
+
+## Behaviors
+
+- **Given** a fresh install directory with a `config.yaml` and no provisioned
+  credentials, **when** the customer runs `signals-install.sh up`, **then** it
+  securely prompts once per target for the missing credential, provisions each as a
+  `0600` uid-10001 file, validates CA readability + `export_directory` writability
+  as uid 10001, and starts the deployment reaching Ready.
+- **Given** a running deployment, **when** the customer edits `config.yaml` and
+  re-runs `up`, **then** the new configuration is applied without touching
+  unchanged credentials and without modifying customer-owned paths.
+- **Given** a need to rotate one database password, **when** the customer runs
+  `set-credential <reference>`, **then** only that credential file is rewritten
+  (0600, uid 10001) and the next collection uses it.
+- **Given** a root-owned `export_directory` the container cannot write, **when**
+  `up` validates, **then** it stops before starting and prints the path, uid
+  10001, and the admin fix — it does not chown the directory.
+
+## Failure conditions
+
+| Trigger | Response |
+|---------|----------|
+| Referenced CA file unreadable by uid 10001 | Stop before start; actionable error naming path + uid + fix; no mutation of the CA source. |
+| `export_directory` not writable by uid 10001 | Stop before start; actionable error naming path + uid + admin fix; never silently chowned. |
+| Credential prompt empty / cancelled | Abort the verb; nothing started; no partial credential written. |
+| `config.yaml` invalid (per #1015) | Surface the facade's fail-loud error; nothing started. |
+| Docker/Compose unavailable | Clear prerequisite error; nothing started. |
+
+## Constraints
+
+- Shell is POSIX `sh`-compatible and must pass the repo shellcheck gate (no
+  `A && B || C`; explicit `if`).
+- No capability requiring root inside the container; host-side ownership changes
+  are confined to installer-created paths and run with the customer's own host
+  privileges.
+
+## Traceability
+
+Acceptance: `specifications/customer-install-mechanism.acceptance.md`, including a
+REAL native-Linux Docker Engine run (not macOS) where the customer issues no
+chown/chmod, all targets collect, and a different-uid consumer reads the exported
+snapshots. Depends on `customer-config-facade.md` (#1015) for the `config.yaml`
+contract and on `data-dir-writable-preflight.md` (DDW/EDW) for the writability
+probe semantics. Inherits all cross-cutting decisions from epic #1014.

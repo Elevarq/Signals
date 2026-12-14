@@ -48,6 +48,7 @@ func newRootCmd() *cobra.Command {
 	root.AddCommand(connectCmd())
 	root.AddCommand(addTargetCmd())
 	root.AddCommand(printGrantCmd())
+	root.AddCommand(printInstallPlanCmd())
 
 	return root
 }
