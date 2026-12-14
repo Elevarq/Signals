@@ -170,7 +170,7 @@ only (password file, env var, or pgpass). The cloud-identity,
 
 ### TLS
 
-Elevarq Signals connects to PostgreSQL over TLS when the target's `sslmode` field is set to `require` or stricter. For production, use `verify-ca` or `verify-full` and provide `sslrootcert_file` pointing to the CA certificate:
+Elevarq Signals connects to PostgreSQL over TLS when the target's `sslmode` field is set to `require` or stricter. For production, use `verify-ca` or `verify-full`. Provide `sslrootcert_file` pointing to the CA certificate when the server uses a private CA; omit it to verify against the host system trust store (full chain — and, for `verify-full`, hostname — verification either way):
 
 ```yaml
 targets:
@@ -186,6 +186,8 @@ targets:
 ```
 
 In production (`env: prod`), weak TLS modes (`disable`, `allow`, `prefer`, `require`) are rejected. In non-production environments, set `SIGNALS_ALLOW_INSECURE_PG_TLS=true` to allow weak TLS for local development.
+
+The one sanctioned exception is the customer `config.yaml` facade: an explicit per-target `tls: false` (`specifications/customer-config-facade.md`, CCF-R009) opts that single target out of TLS entirely — permitted in every environment, including production, and surfaced as a security warning in the daemon log at startup. The advanced `signals.yaml` schema shown here has no such opt-out; its weak modes remain rejected in prod.
 
 For the HTTP API, place Elevarq Signals behind a TLS-terminating reverse proxy (nginx, Caddy, or a cloud load balancer).
 
@@ -224,8 +226,10 @@ exports.
 Every method authenticates **as the same read-only role** — a `LOGIN`
 role granted `pg_monitor` (see [Monitoring Role Setup](#monitoring-role-setup)).
 The cloud-identity and `secret_store` methods also require
-`sslmode: verify-full` with an `sslrootcert_file`, in **every**
-environment (stricter than the general prod-only TLS rule below).
+`sslmode: verify-full`, in **every** environment (stricter than the
+general prod-only TLS rule below) — with `sslrootcert_file` for a
+private CA (e.g. the AWS RDS bundle), or the host system trust store
+when none is configured.
 
 Full per-cloud recipes — the exact database grants, least-privilege IAM
 policies, prerequisites, and limitations for `aws_rds_iam`,
@@ -397,7 +401,7 @@ targets:
                                         # gcp_cloudsql_iam, secret_store, mtls
     password_file: /path/to/password    # password method: or password_env or pgpass_file
     sslmode: prefer
-    sslrootcert_file: /path/to/ca.crt   # required for verify-ca/verify-full
+    sslrootcert_file: /path/to/ca.crt   # verify-ca/verify-full: private CA; omit = host system trust store
     enabled: true
 database:
   path: /data/signals.db
@@ -559,9 +563,9 @@ For lab/dev environments only, set `SIGNALS_ALLOW_UNSAFE_ROLE=true` to override.
 **Symptom:** `sslmode=prefer is not allowed in prod`
 
 **Causes:**
-- Production mode (`env: prod`) requires `verify-ca` or `verify-full` with a CA certificate.
+- Production mode (`env: prod`) requires `verify-ca` or `verify-full`.
 
-**Fix:** Set `sslmode: verify-full` and provide `sslrootcert_file` in your target config. For non-production environments, set `SIGNALS_ALLOW_INSECURE_PG_TLS=true` to allow weaker TLS modes.
+**Fix:** Set `sslmode: verify-full` in your target config. Provide `sslrootcert_file` when the server uses a private CA; leave it unset to verify against the host system trust store (full chain + hostname verification either way). For non-production environments, set `SIGNALS_ALLOW_INSECURE_PG_TLS=true` to allow weaker TLS modes.
 
 ### Extension Not Found
 

@@ -28,6 +28,41 @@ import (
 // connections (doctor C3/C4, conntest).
 const AppName = "signals"
 
+// setSSLRootCert sets the sslrootcert connection parameter for a PostgreSQL
+// target. An explicitly configured sslrootcert_file is passed through verbatim
+// (byte-identical private-CA behavior, including pgx's fail-closed on an
+// unreadable file). When NO CA is configured and the target requests
+// sslmode=verify-full, it sets the libpq/pgx magic value `sslrootcert=system`
+// (CCF-R008, customer-config-facade.md, Elevarq/Signals#1018): pgconn then
+// loads x509.SystemCertPool() as the trust roots and keeps full verification —
+// chain AND hostname (ServerName) — with InsecureSkipVerify never set.
+//
+// Why explicit `system` instead of just omitting sslrootcert: libpq (and pgx's
+// default-settings parity) falls back to ~/.postgresql/root.crt when the
+// parameter is absent — libpq FAILS verify-full when that file is absent, and
+// pgx silently PINS to it when it happens to exist. `system` is deterministic:
+// always the host system trust store, independent of stray files in $HOME.
+//
+// verify-ca with no CA deliberately does NOT use `system` — pgconn upgrades
+// `sslrootcert=system` to verify-full (adding the hostname check), which would
+// change verify-ca's documented semantics. Instead the parameter is omitted.
+// RESIDUAL NONDETERMINISM (accepted, fail-closed): with the parameter omitted,
+// pgconn's defaults first stat ~/.postgresql/root.crt and, if that file
+// EXISTS, pin it as the SOLE root for the verify-ca chain check; only when it
+// is absent do nil roots resolve to the system pool. Narrower trust, never
+// weaker; matches libpq; unreachable from the customer facade (which only
+// emits verify-full or disable); the container image ships no such file. On
+// the advanced path, verify-ca no-CA is deterministic only on hosts without a
+// stray root.crt.
+func setSSLRootCert(q url.Values, tgt config.TargetConfig) {
+	switch {
+	case tgt.SSLRootCertFile != "":
+		q.Set("sslrootcert", tgt.SSLRootCertFile)
+	case tgt.SSLMode == "verify-full":
+		q.Set("sslrootcert", "system")
+	}
+}
+
 // BuildConnConfig creates a pgx.ConnConfig from structured target fields,
 // resolving the password at call time from the configured secret source.
 // Passwords are never cached — they are read fresh on every call to support rotation.
@@ -61,9 +96,7 @@ func BuildConnConfig(tgt config.TargetConfig) (*pgx.ConnConfig, error) {
 	if tgt.SSLMode != "" {
 		q.Set("sslmode", tgt.SSLMode)
 	}
-	if tgt.SSLRootCertFile != "" {
-		q.Set("sslrootcert", tgt.SSLRootCertFile)
-	}
+	setSSLRootCert(q, tgt)
 	u.RawQuery = q.Encode()
 
 	cfg, err := pgx.ParseConfig(u.String())
@@ -122,9 +155,7 @@ func BuildConnConfigWithCredential(tgt config.TargetConfig, cred Credential) (*p
 	if tgt.SSLMode != "" {
 		q.Set("sslmode", tgt.SSLMode)
 	}
-	if tgt.SSLRootCertFile != "" {
-		q.Set("sslrootcert", tgt.SSLRootCertFile)
-	}
+	setSSLRootCert(q, tgt)
 	u.RawQuery = q.Encode()
 
 	cfg, err := pgx.ParseConfig(u.String())
@@ -191,22 +222,39 @@ func BuildSafeDSN(tgt config.TargetConfig) (string, error) {
 		"connect_timeout=3",
 		"application_name=" + quoteDSNValue(AppName),
 	}
+	// #1005 (owner-authorized for Beta5): the diagnostic DSN carries the SAME
+	// effective connection security as the collector path — the explicit CA
+	// whenever one is configured (ANY auth method, not only mTLS), the system
+	// trust store for no-CA verify-full (CCF-R008, via pgx's magic
+	// `sslrootcert=system`; see setSSLRootCert), and plaintext only for the
+	// explicitly authorized sslmode=disable (CCF-R009). Before this fix the
+	// explicit-CA non-mTLS case omitted sslrootcert, so doctor/conntest
+	// verified a private-CA target against ~/.postgresql/root.crt-if-present
+	// or the system pool: healthy private-CA targets false-failed doctor C4/C5
+	// while the collector connected fine — and a MITM holding a
+	// publicly-trusted cert would have PASSED the diagnostic. Genuine
+	// connection/certificate failures remain visible: nothing here loosens a
+	// mode; the diagnostic simply trusts the same roots the collector trusts.
+	switch {
+	case tgt.SSLRootCertFile != "":
+		parts = append(parts, "sslrootcert="+quoteDSNValue(tgt.SSLRootCertFile))
+	case sslmode == "verify-full":
+		parts = append(parts, "sslrootcert="+quoteDSNValue("system"))
+	}
 	if password != "" {
 		parts = append(parts, "password="+quoteDSNValue(password))
 	}
 	// mtls (#98): present the client certificate in the diagnostic
 	// connection too (doctor/conntest). sslcert/sslkey are file paths, not
 	// secrets, so they are safe in the DSN. Encrypted keys are unsupported
-	// (#654); libpq loads sslcert/sslkey at connect time.
+	// (#654); libpq loads sslcert/sslkey at connect time. (sslrootcert is
+	// carried by the unified block above for every auth method — #1005.)
 	if tgt.EffectiveAuthMethod() == config.AuthMethodMTLS {
 		if tgt.SSLCert != "" {
 			parts = append(parts, "sslcert="+quoteDSNValue(tgt.SSLCert))
 		}
 		if tgt.SSLKey != "" {
 			parts = append(parts, "sslkey="+quoteDSNValue(tgt.SSLKey))
-		}
-		if tgt.SSLRootCertFile != "" {
-			parts = append(parts, "sslrootcert="+quoteDSNValue(tgt.SSLRootCertFile))
 		}
 	}
 	return strings.Join(parts, " "), nil

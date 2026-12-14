@@ -155,8 +155,13 @@ targets:
                              #   sslrootcert_file. `prod` rejects require/weak
                              #   modes for all engines (see §TLS semantics in
                              #   docs/release/auth-secret-integration-inventory.md).
-    sslrootcert_file: <path> # Optional. Path to CA certificate. Required for
-                             #   verify-ca / verify-full.
+    sslrootcert_file: <path> # Optional. Path to CA certificate. When EMPTY
+                             #   under verify-ca / verify-full, the HOST SYSTEM
+                             #   trust store is used (CCF-R008) — verification
+                             #   is never skipped. NOTE (PostgreSQL path): the
+                             #   literal value `system` is pgx/libpq's magic
+                             #   token for the system trust store, not a file
+                             #   named "system".
 
     # Credential provider (credential-providers.md #93). Optional.
     # Default (empty) = password. Token methods (aws_rds_iam,
@@ -482,7 +487,7 @@ present.
 
 | Environment | Behavior |
 |-------------|----------|
-| `prod` | Weak sslmode (disable, allow, prefer, require) is rejected. Only verify-ca and verify-full are allowed. `sslrootcert_file` is required. `SIGNALS_ALLOW_INSECURE_PG_TLS` is not permitted. |
+| `prod` | Weak sslmode (disable, allow, prefer, require) is rejected. Only verify-ca and verify-full are allowed — with an explicit `sslrootcert_file` (pinned CA) or without one (host system trust store, CCF-R008). The single exception is the customer facade's explicit per-target `tls: false` opt-out (CCF-R009), which is permitted with a logged security warning. `SIGNALS_ALLOW_INSECURE_PG_TLS` is not permitted. |
 | `dev`, `lab` | Weak sslmode is allowed only if `SIGNALS_ALLOW_INSECURE_PG_TLS=true` is set. Otherwise the system rejects weak modes with an actionable error message. |
 
 ## Validation rules

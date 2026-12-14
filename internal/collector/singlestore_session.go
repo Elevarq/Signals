@@ -45,7 +45,9 @@ type ssConnector func(ctx context.Context, tgt config.TargetConfig) (ssConn, err
 
 // singleStoreTLS maps a PostgreSQL-style sslmode onto a go-sql-driver TLS key.
 // Opportunistic by default; disable/require are honored. (verify-ca/verify-full
-// map to verified TLS; a full custom-CA path is a later refinement.)
+// map to verified TLS; the verifying config itself — explicit CA via
+// sslrootcert_file, or the system trust store when none is configured
+// (CCF-R008) — is resolved in mysqlwire from the fields set below.)
 func singleStoreTLS(sslmode string) string {
 	switch strings.ToLower(strings.TrimSpace(sslmode)) {
 	case "disable", "disabled":
@@ -61,7 +63,10 @@ func singleStoreTLS(sslmode string) string {
 // target config + a resolved password + the configured per-query timeout. Pure;
 // no I/O (ECD-R003). For verify-ca/verify-full it carries the configured CA path
 // + verification mode so the connection honors the private CA (#585, SCH-R001/
-// R002); the CA file is loaded (I/O) later, inside mysqlwire.Open.
+// R002); the CA file is loaded (I/O) later, inside mysqlwire.Open. TLSVerify
+// marks the verify request itself so that an EMPTY CA path still produces a
+// verifying connection rooted in the host system trust store (CCF-R008, #1018)
+// — never a fallback to the opportunistic driver key.
 func singleStoreConnConfig(tgt config.TargetConfig, password string, queryTimeout time.Duration) mysqlwire.ConnConfig {
 	cc := mysqlwire.ConnConfig{
 		Host:         tgt.Host,
@@ -75,9 +80,11 @@ func singleStoreConnConfig(tgt config.TargetConfig, password string, queryTimeou
 	switch strings.ToLower(strings.TrimSpace(tgt.SSLMode)) {
 	case "verify-ca":
 		cc.TLSRootCAFile = tgt.SSLRootCertFile
+		cc.TLSVerify = true
 		cc.TLSVerifyHostname = false
 	case "verify-full":
 		cc.TLSRootCAFile = tgt.SSLRootCertFile
+		cc.TLSVerify = true
 		cc.TLSVerifyHostname = true
 	}
 	return cc

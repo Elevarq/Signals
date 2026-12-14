@@ -33,7 +33,10 @@ type ConnConfig struct {
 	// "" / "disable" → plaintext; "require" → encrypt without verification;
 	// "verify-ca" → verify the chain against TLSRootCAFile (not the hostname);
 	// "verify-full" → verify the chain AND the hostname. TLSRootCAFile is the PEM
-	// CA bundle used by the verify modes. See specifications/clickhouse-connection-hardening.md.
+	// CA bundle used by the verify modes; when EMPTY, the verify modes root in
+	// the host system trust store instead (CCF-R008, #1018) — same verification
+	// semantics, system-pool roots. See
+	// specifications/clickhouse-connection-hardening.md.
 	TLSMode       string
 	TLSRootCAFile string
 }
@@ -41,8 +44,10 @@ type ConnConfig struct {
 // resolveTLS maps the PostgreSQL-style TLSMode to the native driver's
 // *tls.Config (#558, CCH-R001..R004). It returns (nil, nil) for plaintext
 // (disable/empty), a non-nil config for every TLS-required mode, and fails
-// closed (error) for a verify mode whose CA cannot be loaded or for an unknown
-// sslmode — never a silent plaintext/unverified downgrade (INV-CCH-01).
+// closed (error) for a verify mode whose CONFIGURED CA cannot be loaded or for
+// an unknown sslmode — never a silent plaintext/unverified downgrade
+// (INV-CCH-01). A verify mode with NO configured CA verifies against the host
+// system trust store (CCF-R008, #1018) via dbtls's empty-caFile handling.
 func (c ConnConfig) resolveTLS() (*tls.Config, error) {
 	switch strings.ToLower(strings.TrimSpace(c.TLSMode)) {
 	case "", "disable", "disabled":

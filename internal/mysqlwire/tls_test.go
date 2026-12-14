@@ -222,3 +222,96 @@ func TestResolveTLS_FailsClosedOnBadCA(t *testing.T) {
 		t.Errorf("resolveTLS without a CA must return the base key unchanged: key=%q err=%v", key, err)
 	}
 }
+
+// CCF-R008 (customer-config-facade.md, Elevarq/Signals#1018): an EMPTY caFile
+// means the host system trust store. BuildTLSConfig still returns a VERIFYING
+// config — verify-full/verify-ca semantics unchanged, never a bare
+// InsecureSkipVerify for the full mode. TC-CCF-06b.
+
+func TestBuildTLSConfig_SystemTrustVerifyFullShape(t *testing.T) {
+	cfg, err := BuildTLSConfig("", "db.example", true)
+	if err != nil {
+		t.Fatalf("empty caFile (system trust) must not error under verify-full: %v", err)
+	}
+	if cfg.RootCAs != nil {
+		t.Error("system-trust verify-full must leave RootCAs nil (Go uses the system pool)")
+	}
+	if cfg.InsecureSkipVerify {
+		t.Error("system-trust verify-full must NOT set InsecureSkipVerify")
+	}
+	if cfg.ServerName != "db.example" {
+		t.Errorf("system-trust verify-full must set ServerName for hostname verification, got %q", cfg.ServerName)
+	}
+	if cfg.MinVersion != tls.VersionTLS12 {
+		t.Errorf("MinVersion = %x, want TLS 1.2 floor", cfg.MinVersion)
+	}
+}
+
+func TestBuildTLSConfig_SystemTrustVerifyCAShape(t *testing.T) {
+	cfg, err := BuildTLSConfig("", "db.example", false)
+	if err != nil {
+		t.Fatalf("empty caFile (system trust) must not error under verify-ca: %v", err)
+	}
+	if cfg.RootCAs != nil {
+		t.Error("system-trust verify-ca must leave the chain-check roots nil (system pool)")
+	}
+	if !cfg.InsecureSkipVerify || cfg.VerifyPeerCertificate == nil {
+		t.Error("system-trust verify-ca must keep the custom chain verification (VerifyPeerCertificate)")
+	}
+}
+
+// TestBuildTLSConfig_SystemTrustRefusesPrivateCA: live negative — under system
+// trust a private-CA server certificate is refused (verify-full and verify-ca),
+// while the explicit-CA path keeps accepting it byte-identically.
+func TestBuildTLSConfig_SystemTrustRefusesPrivateCA(t *testing.T) {
+	pki := newTestPKI(t)
+	addr := startTLSServer(t, pki.serverCert)
+
+	full, err := BuildTLSConfig("", "localhost", true)
+	if err != nil {
+		t.Fatalf("build system-trust verify-full: %v", err)
+	}
+	if err := dialWith(addr, full); err == nil {
+		t.Error("system-trust verify-full accepted a private-CA server certificate — must be refused")
+	}
+
+	ca, err := BuildTLSConfig("", "localhost", false)
+	if err != nil {
+		t.Fatalf("build system-trust verify-ca: %v", err)
+	}
+	if err := dialWith(addr, ca); err == nil {
+		t.Error("system-trust verify-ca accepted a private-CA server certificate — must be refused")
+	}
+
+	pinned, err := BuildTLSConfig(pki.caPEMFile, "localhost", true)
+	if err != nil {
+		t.Fatalf("build explicit-CA verify-full: %v", err)
+	}
+	if err := dialWith(addr, pinned); err != nil {
+		t.Errorf("explicit private CA must keep succeeding (unchanged behavior), got %v", err)
+	}
+}
+
+// TestResolveTLS_SystemTrustRegisters: a verify-mode request with NO CA file
+// (TLSVerify set by the session mapping) must register and select a verifying
+// driver TLS config — never silently fall back to the opportunistic base key.
+// Without TLSVerify the base key passes through unchanged (existing behavior).
+func TestResolveTLS_SystemTrustRegisters(t *testing.T) {
+	cc := ConnConfig{Host: "db.example", TLS: "true", TLSVerify: true, TLSVerifyHostname: true}
+	key, err := cc.resolveTLS()
+	if err != nil {
+		t.Fatalf("resolveTLS system trust: %v", err)
+	}
+	if key == "true" || key == "" {
+		t.Errorf("system-trust verify mode must register a named verifying config, got key %q", key)
+	}
+
+	plain := ConnConfig{Host: "db.example", TLS: "preferred"}
+	key, err = plain.resolveTLS()
+	if err != nil {
+		t.Fatalf("resolveTLS passthrough: %v", err)
+	}
+	if key != "preferred" {
+		t.Errorf("non-verify config must pass the base TLS key through unchanged, got %q", key)
+	}
+}

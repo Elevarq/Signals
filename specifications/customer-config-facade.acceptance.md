@@ -81,15 +81,74 @@ never disabled. **Expected:** Pass.
 
 ---
 
-### TC-CCF-06b: system-trust fallback (CCF-R008 follow-up; PLANNED)
+### TC-CCF-06b: system-trust fallback (normal)
 
-**Rule:** CCF-R008
+**Rule:** CCF-R008, INV-CCF-04
 
-**Given:** a `config.yaml` with no `ca_file` anywhere. **When:** the facade loads.
-**Then (end state):** every target resolves to the host system trust store with
-`verify-full` + hostname verification. **Until the reviewed follow-up lands:** the
-load fails loud via the existing verify-full-requires-CA validation (never silently
-insecure). **Expected:** Pass once CCF-R008 ships.
+**Given:** a `config.yaml` with no `ca_file` anywhere. **When:** the facade loads
+and validates (including `env=prod`). **Then:** every target resolves
+`sslmode=verify-full` with an empty `SSLRootCertFile` (= system trust store) and
+validation accepts it; each engine connect path builds a verifying TLS
+configuration rooted in the system pool with hostname verification and
+`InsecureSkipVerify` false; a server certificate NOT signed by a system-trusted
+CA is refused at the handshake; an explicitly configured CA is byte-identical to
+before (private CA honored, unreadable CA fails closed); the production
+weak-`sslmode` rejection still fires.
+test: TestCustomerFacadeSystemTrustFallback,
+TestBuildConnConfig_SystemTrustVerifyFull, TestBuildSafeDSN_SystemTrust,
+TestSingleStoreConnConfig_SystemTrustMapping,
+TestBuildTLSConfig_SystemTrustVerifyFullShape,
+TestBuildTLSConfig_SystemTrustRefusesPrivateCA,
+TestBuildVerified_SystemTrustVerifyFullShape,
+TestBuildVerified_SystemTrustRefusesPrivateCA,
+TestResolveTLS_SystemTrustVerifyModes, TestValidateProdTLSRejectsWeakSSLMode.
+**Expected:** Pass.
+
+---
+
+### TC-CCF-11: explicit per-target TLS opt-out (normal + invalid + failure)
+
+**Rule:** CCF-R009, INV-CCF-04
+
+**Given:** (a) a `config.yaml` with `defaults.ca_file` and three targets — one
+`tls: false`, one `tls` omitted, one `tls: true`; (b) a target combining
+`tls: false` with its own `ca_file`, and a target combining `tls: false` with
+mTLS client-certificate auth; (c) a `tls: false` target's live connection
+and a default (TLS) target pointed at a plaintext-only server, per engine
+family; (d) an advanced `signals.yaml` trying to express the opt-out; (e) a
+running daemon whose config.yaml is edited to add `tls: false` and reloaded
+(POST /reload / SIGHUP).
+**When:** the facade loads/validates (a, b, d) and the engines connect (c).
+**Then:** (a) the opted-out target resolves `sslmode=disable`, empty
+`SSLRootCertFile`, marker set; the others resolve `verify-full` with the global
+CA; `ValidateStrict`/`ValidateProdTLS`/`ValidateEffective` accept the config in
+every environment including `env=prod` with NO environment-variable override,
+and exactly one non-blocking security warning names the opted-out target —
+default-on (`tls` omitted or `true`) emits no opt-out warning. (b) a hard load
+error names the target, `tls: false`, and the contradiction (ca_file and mTLS
+alike). (c) plaintext is genuine — the
+PostgreSQL path sends a plaintext StartupMessage (never an SSLRequest), the
+MySQL-wire driver key is `false` (never opportunistic, never a registered TLS
+config), the ClickHouse native path gets a nil `tls.Config` and sends a
+plaintext hello; and no-downgrade holds — verify-full against a plaintext-only
+server fails loud on the pgx, MySQL-wire, and ClickHouse paths. (d) the marker
+is rejected as an unknown field and an advanced `sslmode: disable` without the
+marker is still rejected in prod. (e) the security warning surfaces on the
+reload path too — the reload succeeds and its response/log carries the warning
+naming the opted-out target (never a silent plaintext switch until restart).
+test: TestCustomerFacadeTLSOptOutMixed, TestCustomerFacadeTLSOptOutContradiction,
+TestCustomerFacadeTLSOptOutMTLSContradiction, TestReloadSurfacesTLSOptOutWarning,
+TestCustomerFacadeTLSDefaultOn, TestAdvancedSchemaRejectsTLSOptOutMarker,
+TestValidateProdTLS_ExplicitOptOutPermittedWithWarning,
+TestBuildConnConfig_TLSDisabledPlaintext, TestPGDisableSendsPlaintextStartup,
+TestPGVerifyFullRefusesPlaintextServer, TestSingleStoreConnConfig_DisablePlaintext,
+TestOpen_TLSRequiredRefusesPlaintextServer, TestOpen_TLSFalseNeverNegotiatesTLS,
+TestOpen_VerifyFullRefusesPlaintextServer, TestOpen_DisableSendsPlaintextHello.
+The mixed-config end-to-end proof (a plaintext `tls: false` target collected
+alongside three verify-full targets, the startup warning in the daemon log, and
+the verify-full-vs-plaintext-server failed collection) runs in the
+installer-e2e harness (`scripts/release-gates/ci-infra/installer-e2e.sh`).
+**Expected:** Pass.
 
 ---
 

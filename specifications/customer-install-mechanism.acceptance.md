@@ -14,13 +14,16 @@ environment the prior install acceptance falsely passed on.
 **Rule:** CIM-R001, CIM-R003, CIM-R005, CIM-R007; INV-CIM-01
 
 **Given:** a native-Linux Docker Engine, an install directory with a `config.yaml`
-(2 PostgreSQL + 1 MySQL, least-privilege roles), a customer-owned CA file, a
+(2 TLS PostgreSQL + 1 TLS MySQL + 1 plaintext `tls: false` PostgreSQL —
+CCF-R009 mixed TLS/non-TLS — least-privilege roles), a customer-owned CA file, a
 customer-owned writable `export_directory`, and no provisioned credentials.
 **When:** the customer runs `signals-install.sh up` and supplies each password at
 the secure prompt — issuing NO chown and NO chmod. **Then:** credentials are
 provisioned `0600` uid-10001; CA + export validation pass as uid 10001; the
-container runs as uid 10001; the deployment reaches Ready; the first collection
-covers all three targets. **Expected:** Pass.
+container runs as uid 10001; the deployment reaches Ready; the daemon log
+carries the non-blocking security warning naming the `tls: false` target (and
+only that target); the first collection covers all four targets. **Expected:**
+Pass.
 
 ---
 

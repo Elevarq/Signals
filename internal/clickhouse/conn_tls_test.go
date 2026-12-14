@@ -130,3 +130,41 @@ func TestResolveTLS_UnknownModeErrors(t *testing.T) {
 		t.Error("unknown sslmode must not return a config")
 	}
 }
+
+// CCF-R008 / TC-CCF-06b (Elevarq/Signals#1018): a verify mode with NO
+// configured CA resolves to a verifying config rooted in the host system trust
+// store — same verify-ca/verify-full semantics, never InsecureSkipVerify for
+// the full mode, never plaintext. (A CONFIGURED-but-unusable CA still fails
+// closed: TestOpen_VerifyModeBadCAFailsClosed.)
+func TestResolveTLS_SystemTrustVerifyModes(t *testing.T) {
+	full, err := ConnConfig{Host: "ch.example", TLSMode: "verify-full"}.resolveTLS()
+	if err != nil {
+		t.Fatalf("verify-full with no CA (system trust) must not error: %v", err)
+	}
+	if full == nil {
+		t.Fatal("verify-full must apply TLS, never plaintext")
+	}
+	if full.RootCAs != nil {
+		t.Error("system-trust verify-full must leave RootCAs nil (Go uses the system pool)")
+	}
+	if full.InsecureSkipVerify {
+		t.Error("system-trust verify-full must NOT set InsecureSkipVerify")
+	}
+	if full.ServerName != "ch.example" {
+		t.Errorf("system-trust verify-full must set ServerName, got %q", full.ServerName)
+	}
+
+	ca, err := ConnConfig{Host: "ch.example", TLSMode: "verify-ca"}.resolveTLS()
+	if err != nil {
+		t.Fatalf("verify-ca with no CA (system trust) must not error: %v", err)
+	}
+	if ca == nil {
+		t.Fatal("verify-ca must apply TLS, never plaintext")
+	}
+	if ca.ServerName != "" {
+		t.Errorf("verify-ca must not set ServerName (hostname skipped), got %q", ca.ServerName)
+	}
+	if !ca.InsecureSkipVerify || ca.VerifyPeerCertificate == nil {
+		t.Error("system-trust verify-ca must keep the custom chain verification (VerifyPeerCertificate)")
+	}
+}

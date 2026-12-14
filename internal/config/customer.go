@@ -61,6 +61,13 @@ type customerDatabase struct {
 	Credential string `yaml:"credential"`
 	// CAFile overrides defaults.ca_file for this target (CCF-R005).
 	CAFile string `yaml:"ca_file"`
+	// TLS opts this target out of TLS when EXPLICITLY false (CCF-R009, #1028):
+	// the connection is UNENCRYPTED (sslmode=disable, never negotiating TLS),
+	// permitted in every environment including prod, and always accompanied by
+	// a non-blocking security warning. A pointer so that omitted (nil) and an
+	// explicit `tls: true` are both the secure verify-full default; nothing in
+	// between is expressible. Contradicts a per-target ca_file (hard error).
+	TLS *bool `yaml:"tls"`
 
 	// Advanced authentication passthrough (optional). When any of these is set,
 	// that auth method is used and the `credential:` default does not apply
@@ -177,6 +184,26 @@ func loadCustomerConfig(data []byte) (Config, error) {
 
 	cfg.Targets = make([]TargetConfig, 0, len(cc.Databases))
 	for _, d := range cc.Databases {
+		// CCF-R009 (#1028): explicit per-target TLS opt-out. tls: false with a
+		// per-target ca_file is a fail-loud contradiction (a CA has no effect
+		// on an unencrypted connection); a GLOBAL defaults.ca_file is not — it
+		// simply does not apply to the opted-out target, so mixed TLS and
+		// non-TLS targets coexist in one config.yaml.
+		tlsDisabled := d.TLS != nil && !*d.TLS
+		if tlsDisabled && strings.TrimSpace(d.CAFile) != "" {
+			return cfg, fmt.Errorf("config.yaml: database %q sets both tls: false and ca_file — contradictory: "+
+				"tls: false is an unencrypted connection, so a CA cannot apply; remove one of the two", d.Name)
+		}
+		// Same contradiction class for TLS-dependent auth: an mTLS client
+		// certificate is presented INSIDE the TLS handshake, so it cannot ride
+		// an unencrypted connection. Fail loud naming `tls` (the knob the
+		// customer actually set) — the downstream FC-MTLS-004 error names
+		// sslmode, which a facade customer never sees.
+		if tlsDisabled && (d.AuthMethod == AuthMethodMTLS || d.SSLCert != "" || d.SSLKey != "") {
+			return cfg, fmt.Errorf("config.yaml: database %q sets tls: false together with mTLS client-certificate auth — contradictory: "+
+				"the client certificate is presented inside the TLS handshake; remove tls: false or use a different auth method", d.Name)
+		}
+
 		t := TargetConfig{
 			Name:    d.Name,
 			Host:    d.Host,
@@ -185,8 +212,10 @@ func loadCustomerConfig(data []byte) (Config, error) {
 			User:    d.Username,
 			Engine:  d.Engine,
 			Enabled: true,
-			// CCF-R005 / INV-CCF-04: the facade always verifies the full chain and
-			// the server hostname; it never sets a weak sslmode.
+			// CCF-R005 / INV-CCF-04: the facade default verifies the full chain
+			// and the server hostname. The ONLY departure is the explicit
+			// per-target `tls: false` opt-out below (CCF-R009); no other weak
+			// sslmode is ever set and nothing in between is expressible.
 			SSLMode: "verify-full",
 			// Advanced auth passthrough (unchanged in-memory model).
 			AuthMethod:                   d.AuthMethod,
@@ -201,8 +230,16 @@ func loadCustomerConfig(data []byte) (Config, error) {
 			SSLKey:                       d.SSLKey,
 		}
 
-		// CCF-R005: per-target ca_file overrides the global default.
-		if ca := strings.TrimSpace(d.CAFile); ca != "" {
+		// CCF-R009 (#1028): the explicit opt-out maps to sslmode=disable plus
+		// the facade-only marker (ValidateStrict warns; ValidateProdTLS
+		// permits exactly this combination in every environment). No CA is
+		// carried — on an unencrypted connection it would be meaningless, and
+		// it must never flip an engine path back into a verifying TLS mode.
+		if tlsDisabled {
+			t.SSLMode = "disable"
+			t.TLSExplicitlyDisabled = true
+		} else if ca := strings.TrimSpace(d.CAFile); ca != "" {
+			// CCF-R005: per-target ca_file overrides the global default.
 			t.SSLRootCertFile = ca
 		} else {
 			t.SSLRootCertFile = strings.TrimSpace(cc.Defaults.CAFile)

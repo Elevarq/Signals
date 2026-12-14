@@ -200,3 +200,78 @@ func TestBuildVerified_FailsClosedOnBadCA(t *testing.T) {
 		t.Error("unparseable CA must fail closed (error)")
 	}
 }
+
+// CCF-R008 (customer-config-facade.md, Elevarq/Signals#1018): an EMPTY caFile
+// means the host system trust store — a verifying config is still built, with
+// unchanged verify-full/verify-ca semantics and never InsecureSkipVerify for
+// the full mode. TC-CCF-06b.
+
+func TestBuildVerified_SystemTrustVerifyFullShape(t *testing.T) {
+	cfg, err := BuildVerifiedTLSConfig("", "db.example", true)
+	if err != nil {
+		t.Fatalf("empty caFile (system trust) must not error under verify-full: %v", err)
+	}
+	if cfg.RootCAs != nil {
+		t.Error("system-trust verify-full must leave RootCAs nil (Go uses the system pool)")
+	}
+	if cfg.InsecureSkipVerify {
+		t.Error("system-trust verify-full must NOT set InsecureSkipVerify")
+	}
+	if cfg.ServerName != "db.example" {
+		t.Errorf("system-trust verify-full must set ServerName for hostname verification, got %q", cfg.ServerName)
+	}
+	if cfg.MinVersion != tls.VersionTLS12 {
+		t.Errorf("MinVersion = %x, want TLS 1.2 floor", cfg.MinVersion)
+	}
+}
+
+func TestBuildVerified_SystemTrustVerifyCAShape(t *testing.T) {
+	cfg, err := BuildVerifiedTLSConfig("", "db.example", false)
+	if err != nil {
+		t.Fatalf("empty caFile (system trust) must not error under verify-ca: %v", err)
+	}
+	if cfg.RootCAs != nil {
+		t.Error("system-trust verify-ca must leave the chain-check roots nil (system pool)")
+	}
+	// verify-ca semantics are unchanged: chain checked in VerifyPeerCertificate,
+	// hostname not checked (no ServerName constraint on the chain check).
+	if !cfg.InsecureSkipVerify || cfg.VerifyPeerCertificate == nil {
+		t.Error("system-trust verify-ca must keep the custom chain verification (VerifyPeerCertificate)")
+	}
+}
+
+// TestBuildVerified_SystemTrustRefusesPrivateCA is the live negative: under
+// system trust (no configured CA) a server certificate signed by a PRIVATE CA
+// — not present in the host trust store — must be refused by the handshake,
+// for verify-full AND verify-ca. System trust is a root-source change, never
+// an acceptance of untrusted chains.
+func TestBuildVerified_SystemTrustRefusesPrivateCA(t *testing.T) {
+	pki := newTestPKI(t)
+	addr := startTLSServer(t, pki.serverCert)
+
+	full, err := BuildVerifiedTLSConfig("", "localhost", true)
+	if err != nil {
+		t.Fatalf("build system-trust verify-full: %v", err)
+	}
+	if err := dialVerify(addr, full); err == nil {
+		t.Error("system-trust verify-full accepted a private-CA server certificate — must be refused")
+	}
+
+	ca, err := BuildVerifiedTLSConfig("", "localhost", false)
+	if err != nil {
+		t.Fatalf("build system-trust verify-ca: %v", err)
+	}
+	if err := dialVerify(addr, ca); err == nil {
+		t.Error("system-trust verify-ca accepted a private-CA server certificate — must be refused")
+	}
+
+	// Explicit-CA behavior is byte-identical: the same server IS accepted when
+	// its private CA is explicitly configured (verify-full, matching host).
+	pinned, err := BuildVerifiedTLSConfig(pki.caPEMFile, "localhost", true)
+	if err != nil {
+		t.Fatalf("build explicit-CA verify-full: %v", err)
+	}
+	if err := dialVerify(addr, pinned); err != nil {
+		t.Errorf("explicit private CA must keep succeeding (unchanged behavior), got %v", err)
+	}
+}
