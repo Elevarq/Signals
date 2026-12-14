@@ -115,13 +115,11 @@ VALUES="deploy/helm/signals/values.yaml"
 CHANGELOG="CHANGELOG.md"
 
 # --- Gate 2: clean worktree + HEAD == the required release branch ----------
-# GA tags are cut from main; prerelease tags from the POC integration
-# branch poc/multi-engine. release.yml accepts a qualified commit on either.
-if [ "${IS_PRERELEASE}" -eq 1 ]; then
-  RELEASE_BRANCH="poc/multi-engine"
-else
-  RELEASE_BRANCH="main"
-fi
+# Post-#888 consolidation (2026-12-13) main is the ONLY remote branch — the
+# POC integration branch poc/multi-engine was retired, so GA and prerelease
+# tags alike are cut from main. (The historical v2.0.0-poc.N/beta.N tags were
+# cut from poc/multi-engine before the consolidation.)
+RELEASE_BRANCH="main"
 log_step "gate 2: clean worktree + HEAD == origin/${RELEASE_BRANCH}"
 git fetch --quiet origin || die "git fetch origin failed"
 if [ -n "$(git status --porcelain)" ]; then
