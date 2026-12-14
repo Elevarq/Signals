@@ -32,7 +32,9 @@ type InstallPlanTarget struct {
 	// CredentialRef is the provisioned-credential reference for this target, or
 	// empty when the target uses an advanced auth method (no password file).
 	CredentialRef string `json:"credential_ref,omitempty"`
-	// CAFile is the resolved CA path for this target, or empty for system trust.
+	// CAFile is the resolved CA path for this target, or empty when the target
+	// needs no CA mount — system trust (CCF-R008) or the explicit plaintext
+	// opt-out `tls: false` (CCF-R009, which never carries a CA).
 	CAFile string `json:"ca_file,omitempty"`
 }
 

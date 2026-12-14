@@ -55,13 +55,22 @@ func TestValidateEffective_ProdEnvDowngradeAtReloadRejectsWeakTLS(t *testing.T) 
 	}
 }
 
-// verify-ca/verify-full without a CA file is rejected on every install path.
-func TestValidateEffective_VerifyWithoutCARejected(t *testing.T) {
-	cfg := config.DefaultConfig()
-	cfg.Env = "prod"
-	cfg.Targets = []config.TargetConfig{prodTLSTarget("verify-full")} // no SSLRootCertFile
-	if _, err := config.ValidateEffective("prod", cfg); err == nil {
-		t.Fatal("ValidateEffective accepted verify-full without sslrootcert_file")
+// CCF-R008 (customer-config-facade.md, #1018): verify-ca/verify-full with NO
+// CA file is the system-trust-store case and is ACCEPTED on every install path
+// — the chain (and, for verify-full, the hostname) is still verified in full
+// by every engine connect path; only the root source changes. This supersedes
+// the pre-#1018 "verify-full requires sslrootcert_file" rejection; the prod
+// weak-sslmode floor is unchanged and remains pinned by the tests above.
+func TestValidateEffective_VerifyWithSystemTrustAccepted(t *testing.T) {
+	for _, mode := range []string{"verify-ca", "verify-full"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg := config.DefaultConfig()
+			cfg.Env = "prod"
+			cfg.Targets = []config.TargetConfig{prodTLSTarget(mode)} // no SSLRootCertFile = system trust
+			if _, err := config.ValidateEffective("prod", cfg); err != nil {
+				t.Fatalf("ValidateEffective must accept %s with the system trust store (CCF-R008): %v", mode, err)
+			}
+		})
 	}
 }
 

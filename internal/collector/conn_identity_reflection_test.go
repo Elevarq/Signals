@@ -32,6 +32,12 @@ func TestConnIdentity_CoversEveryConnectionField(t *testing.T) {
 		// typed MaxCacheTTL by parseDurations before reload ever runs;
 		// MaxCacheTTL (the resolved value) is what connIdentity compares.
 		"MaxCacheTTLS": "raw YAML form of MaxCacheTTL; resolved value is compared",
+		// TLSExplicitlyDisabled (CCF-R009, #1028) is a VALIDATION-policy
+		// marker consumed only by ValidateStrict/ValidateProdTLS; no connect
+		// path reads it. The dial-affecting consequence of `tls: false` is
+		// SSLMode=disable, which IS in connIdentity — flipping tls true<->false
+		// always changes SSLMode and already drops the pool.
+		"TLSExplicitlyDisabled": "facade validation marker; the connection effect is carried by SSLMode (compared)",
 	}
 
 	identityFields := map[string]struct{}{}

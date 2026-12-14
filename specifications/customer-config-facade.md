@@ -28,6 +28,8 @@ and remains available for advanced operators.
 - Global default CA (`defaults.ca_file`) fan-out, per-target `ca_file` override,
   and system-trust-store fallback when no CA is supplied — never weakening
   verify-full or hostname verification.
+- The explicit per-target `tls: false` opt-out (#1028): plaintext as a deliberate,
+  warned, per-target customer decision — never a fallback, never a default.
 - Mapping `databases[]` onto engine-aware `TargetConfig` for all supported engines.
 
 Out of scope: the host installer mechanics and credential provisioning
@@ -55,6 +57,12 @@ databases:                      # required; 1..N targets
     # credential:               # optional; defaults to `name`; names an installer-provisioned
     #                           # credential. Advanced auth (see below) may replace it.
     # ca_file:                  # optional; per-target CA, overrides defaults.ca_file
+    # tls: true                 # optional; default true (verify-full). An EXPLICIT
+    #                           # `tls: false` makes this one target's connection
+    #                           # UNENCRYPTED (permitted in every environment,
+    #                           # logged as a security warning). Contradicts
+    #                           # ca_file on the same target (hard error). There
+    #                           # is no in-between mode (CCF-R009).
 ```
 
 There is **no password field** in `config.yaml`. Credentials are provisioned
@@ -115,12 +123,44 @@ never silently downgrades to plaintext.
   target's CA (`SSLRootCertFile`) unless the target supplies its own `ca_file`,
   which overrides it for that target. The facade always sets `sslmode: verify-full`
   and never sets a weak `sslmode` or disables certificate or hostname verification.
-- **CCF-R008** | System-trust fallback (security-sensitive; delivered as a reviewed
-  follow-up, see Traceability). When neither a global nor a per-target `ca_file` is
-  supplied, the connection uses the host **system trust store** while still
-  enforcing `verify-full` and hostname verification. Until that follow-up lands, a
-  facade target with no resolvable CA fails loud via the existing
-  `verify-full`-requires-CA validation (never silently insecure).
+- **CCF-R008** | System-trust fallback. When neither a global nor a per-target
+  `ca_file` is supplied (`SSLRootCertFile` empty), the connection uses the host
+  **system trust store** as the certificate root pool while still enforcing the
+  configured verification mode in full — `verify-full`: chain AND hostname;
+  `verify-ca`: chain — on every engine connect path (PostgreSQL via pgx,
+  MySQL/MariaDB/SingleStore via the MySQL wire, ClickHouse native) and for the
+  advanced `signals.yaml` schema alike. Only the SOURCE of the trust roots
+  changes (explicit PEM file → system pool): no verification step is removed or
+  weakened, `InsecureSkipVerify` is never set for the no-CA verify modes, and an
+  explicitly configured CA keeps its existing behavior byte-identically,
+  including fail-closed on a missing/unreadable/unparseable CA file. The
+  production strong-TLS policy continues to reject every weak `sslmode` in
+  `env=prod`; it accepts `verify-ca`/`verify-full` with no CA file as
+  system-trust, in every environment.
+- **CCF-R009** | Per-target TLS opt-out (#1028, owner decision 2026-12-14). Each
+  `databases[]` entry accepts an optional boolean `tls`. Omitted or `true` is
+  exactly the default posture (CCF-R005/CCF-R008: `sslmode=verify-full`, explicit
+  CA or system trust). An explicit `tls: false` maps that one target to
+  `sslmode=disable` — a genuinely unencrypted, non-TLS-negotiating connection on
+  every engine — and is permitted in EVERY environment, including `env=prod`. The
+  opt-out is carried on an internal marker set EXCLUSIVELY by the facade parser:
+  the advanced `signals.yaml` schema cannot express it (strict decoding rejects
+  the marker as an unknown field) and no environment variable sets it, so the
+  facade `tls: false` alone is sufficient and the production rejection of weak
+  modes for all non-opted-out configurations is unchanged. Every `tls: false`
+  target produces a clear, NON-BLOCKING security warning (the ValidateStrict
+  warning channel, logged by the daemon at startup and on every reload path).
+  `tls: false` combined with a per-target `ca_file` OR with mTLS
+  client-certificate auth (`auth_method: mtls` / `sslcert` / `sslkey` — the
+  client certificate is presented inside the TLS handshake) on the SAME target
+  is a fail-loud load error naming the target and `tls: false` (contradiction);
+  a global `defaults.ca_file` is NOT a contradiction — it simply does not apply
+  to the opted-out target, so mixed TLS and non-TLS targets coexist in one
+  `config.yaml`. There is NO automatic fallback in either direction: a
+  `tls: false` target never negotiates or upgrades to TLS, and a default
+  (TLS) target pointed at a plaintext-only server FAILS loud — and no
+  encrypted-but-unverified mode is expressible in `config.yaml` (`tls` is
+  true → verify-full or false → plaintext; nothing in between exists).
 - **CCF-R006** | Strict, fail-loud parsing (extends CFG-R001): any unknown or
   misspelled field at any level of `config.yaml` is a hard error naming the
   offending key, and a missing required field (`export_directory`, or a
@@ -142,9 +182,14 @@ never silently downgrades to plaintext.
   key material).
 - **INV-CCF-03** | The facade never writes a persistent file containing resolved
   configuration or resolved credentials.
-- **INV-CCF-04** | The facade never weakens TLS below `verify-full` with hostname
-  verification for any target (holds under CCF-R005 and the CCF-R008 follow-up
-  alike).
+- **INV-CCF-04** | Secure by default: every facade target resolves
+  `sslmode=verify-full` with full certificate-chain AND hostname verification
+  (explicit CA per CCF-R005 or system trust per CCF-R008). The ONLY expressible
+  departure is the explicit per-target `tls: false` opt-out (CCF-R009), which
+  yields a plaintext connection accompanied by a logged security warning. No
+  automatic fallback exists between TLS and plaintext in either direction, and
+  no encrypted-but-unverified mode (no `require`/`verify-ca`-style setting, no
+  disabled hostname check) is expressible in `config.yaml`.
 - **INV-CCF-05** | The advanced `signals.yaml` path and its behavior are unchanged
   when no `config.yaml` is used.
 
@@ -163,13 +208,36 @@ never silently downgrades to plaintext.
 - **Given** a target with its own `ca_file` and a different `defaults.ca_file`,
   **when** the config loads, **then** that target uses its own CA and the others
   use the global default.
-- **Given** neither a global nor a per-target `ca_file`, **when** the config loads,
-  **then** the target connects using the system trust store with `verify-full`.
+- **Given** neither a global nor a per-target `ca_file`, **when** the config loads
+  and validates (including `env=prod`), **then** every target resolves
+  `sslmode=verify-full` with an empty `SSLRootCertFile`, validation accepts it,
+  and the connection verifies the full chain against the host system trust store
+  plus the hostname — `InsecureSkipVerify` is never set (CCF-R008).
 - **Given** a `clickhouse` target intended for native TLS, **when** the customer
   sets `port: 9440`, **then** the resolved port is 9440 (the facade honors it and
   does not substitute 9000).
 - **Given** a `config.yaml` with an unknown field (e.g. `databases[].passwrod`),
   **when** the config loads, **then** loading fails loud naming the key.
+- **Given** a `config.yaml` with `defaults.ca_file` and three targets — one with
+  `tls: false`, one with `tls` omitted, one with `tls: true` — **when** the config
+  loads and validates (including `env=prod`), **then** the opted-out target
+  resolves `sslmode=disable` with an empty `SSLRootCertFile` and the internal
+  opt-out marker set, the other two resolve `sslmode=verify-full` with the global
+  CA, validation ACCEPTS the config in every environment, and exactly one
+  non-blocking security warning names the opted-out target (CCF-R009).
+- **Given** a target with `tls: false` AND its own `ca_file`, **when** the config
+  loads, **then** loading fails loud naming the target and the contradiction
+  (CCF-R009).
+- **Given** a `tls: false` target, **when** the connection is opened, **then** the
+  engine path is genuinely plaintext — no TLS negotiation is attempted and no
+  opportunistic upgrade occurs; **and given** a default (TLS) target pointed at a
+  plaintext-only server, **when** the connection is opened, **then** it fails
+  loud — never a silent downgrade (CCF-R009, INV-CCF-04).
+- **Given** an advanced `signals.yaml` attempting to set the opt-out marker
+  (`tls_explicitly_disabled:` on a target), **when** the config loads, **then**
+  strict decoding rejects it as an unknown field, and an advanced-schema
+  `sslmode: disable` target without the facade marker is still rejected in
+  `env=prod` (CCF-R009 scope; the prod weak-TLS policy is unchanged).
 
 ## Failure conditions
 
@@ -182,6 +250,8 @@ never silently downgrades to plaintext.
 | Credential reference with no provisioned credential and no advanced auth | Hard error naming the target and the reference (CCF-R006). |
 | Both `config.yaml` and `signals.yaml` present in the same discovery directory | Hard error naming both files (CCF-R001). |
 | `export_directory` missing | Hard error (required). |
+| `tls: false` and `ca_file` on the same target | Hard load error naming the target — contradictory intent (CCF-R009). |
+| Default (TLS) target against a plaintext-only server | Connect-time failure recorded as a failed collection — never a plaintext downgrade (CCF-R009). |
 
 ## Constraints
 

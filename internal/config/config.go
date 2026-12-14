@@ -290,6 +290,18 @@ type TargetConfig struct {
 	PgpassFile      string `yaml:"pgpass_file"`
 	Enabled         bool   `yaml:"enabled"`
 
+	// TLSExplicitlyDisabled marks a target whose customer config.yaml set
+	// `tls: false` (CCF-R009, customer-config-facade.md, Elevarq/Signals#1028)
+	// — the explicit, owner-sanctioned opt-out to an UNENCRYPTED connection,
+	// permitted in every environment including prod. It is set EXCLUSIVELY by
+	// the facade parser: the yaml:"-" tag means the advanced signals.yaml
+	// schema cannot express it (strict decoding rejects any attempted key as
+	// unknown) and no environment variable sets it. ValidateStrict surfaces a
+	// non-blocking security warning for each marked target; ValidateProdTLS
+	// exempts ONLY the marked sslmode=disable combination from the prod
+	// weak-TLS rejection — every unmarked weak mode keeps the existing rules.
+	TLSExplicitlyDisabled bool `yaml:"-"`
+
 	// Engine is the target's database engine identity (engine-identity.md,
 	// EID-R001). Empty means PostgreSQL (see EffectiveEngine), preserving
 	// existing configs. A non-empty value must appear in SupportedEngines or
@@ -1357,6 +1369,14 @@ func ValidateStrict(cfg Config) (warnings []string, err error) {
 		if cfg.Env != "prod" && t.SSLMode == "prefer" {
 			warnings = append(warnings, fmt.Sprintf("target[%d] (%s): sslmode=prefer does not verify server identity; consider verify-ca or verify-full", i, t.Name))
 		}
+		// CCF-R009 (#1028): an explicit facade `tls: false` is permitted in
+		// every environment but is never silent — surface the security posture
+		// per opted-out target. This is the non-blocking warning channel the
+		// daemon logs at startup and on every reload (ValidateEffective runs
+		// ValidateStrict on all install paths).
+		if t.TLSExplicitlyDisabled && t.SSLMode == "disable" {
+			warnings = append(warnings, fmt.Sprintf("target[%d] (%s): TLS is explicitly disabled (tls: false in config.yaml) — the connection to %s is UNENCRYPTED; credentials and collected data travel in cleartext on this network path", i, t.Name, t.Host))
+		}
 		// R098: per-target sensitivity profile validation (FC-19,
 		// FC-20). Empty profile is allowed (= default).
 		if t.Collectors.Profile != "" {
@@ -1545,8 +1565,14 @@ var weakSSLModes = map[string]bool{
 }
 
 // ValidateProdTLS enforces strict Postgres TLS requirements in production.
-// In prod, all targets must use verify-ca or verify-full with a CA cert.
-// In non-prod, SIGNALS_ALLOW_INSECURE_PG_TLS=true suppresses the error.
+// In prod, all targets must use verify-ca or verify-full — rooted either in an
+// explicit CA (sslrootcert_file) or, when none is configured, in the host
+// system trust store (CCF-R008, customer-config-facade.md, #1018). The ONE
+// exemption is the explicit customer-facade `tls: false` opt-out (CCF-R009,
+// #1028): TLSExplicitlyDisabled + sslmode=disable is permitted in every
+// environment — the facade alone grants it (no env var involved), and
+// ValidateStrict emits the non-blocking security warning for it. In non-prod,
+// SIGNALS_ALLOW_INSECURE_PG_TLS=true suppresses the weak-mode error.
 // Returns nil if all checks pass.
 func ValidateProdTLS(cfg Config) error {
 	isProd := cfg.Env == "prod"
@@ -1561,11 +1587,22 @@ func ValidateProdTLS(cfg Config) error {
 			mode = "prefer" // libpq default
 		}
 
+		// CCF-R009 (#1028): the explicit per-target opt-out. Only the exact
+		// marked sslmode=disable combination passes — the marker is set solely
+		// by the facade parser, so no advanced-schema field and no environment
+		// variable can reproduce this path. Any other weak mode (marked or
+		// not) keeps the existing prod/dev rules below.
+		if t.TLSExplicitlyDisabled && mode == "disable" {
+			continue
+		}
+
 		if !weakSSLModes[mode] {
-			// verify-ca or verify-full — check that sslrootcert is set.
-			if t.SSLRootCertFile == "" {
-				return fmt.Errorf("target[%d] (%s): sslmode=%s requires sslrootcert_file to be set", i, t.Name, mode)
-			}
+			// verify-ca or verify-full. An explicit sslrootcert_file pins a
+			// private CA; an EMPTY sslrootcert_file means the host system trust
+			// store (CCF-R008) — the chain (and, for verify-full, the hostname)
+			// is still verified in full by every engine connect path, so both
+			// root sources are acceptable in every environment. Before #1018
+			// this was a hard "requires sslrootcert_file" error.
 			continue
 		}
 
@@ -1574,7 +1611,7 @@ func ValidateProdTLS(cfg Config) error {
 			if cfg.AllowInsecurePgTLS {
 				return fmt.Errorf("target[%d] (%s): SIGNALS_ALLOW_INSECURE_PG_TLS is not permitted in prod; use verify-ca or verify-full", i, t.Name)
 			}
-			return fmt.Errorf("target[%d] (%s): sslmode=%s is not allowed in prod; set sslmode=verify-full and provide sslrootcert_file", i, t.Name, mode)
+			return fmt.Errorf("target[%d] (%s): sslmode=%s is not allowed in prod; set sslmode=verify-full (with sslrootcert_file for a private CA, or no CA for the host system trust store)", i, t.Name, mode)
 		}
 
 		// Non-prod: allow with override, warn otherwise.

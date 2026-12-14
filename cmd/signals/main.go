@@ -484,12 +484,18 @@ func run() error {
 				// TLS) under the running immutable env — a SIGHUP reload must
 				// not relax the production TLS policy via an insecure-TLS edit
 				// or an env downgrade.
-				if _, err := config.ValidateEffective(runningEnv, newCfg); err != nil {
-					redacted := redactReloadErr(err)
+				reloadWarnings, verr := config.ValidateEffective(runningEnv, newCfg)
+				if verr != nil {
+					redacted := redactReloadErr(verr)
 					slog.Error("SIGHUP reload: validation failed", "err", redacted)
 					safety.AuditLog("config_reload_rejected",
 						"actor", "signal_handler", "reason", "validate_failed", "error", redacted)
 					continue
+				}
+				// CCF-R009: warnings (e.g. a target newly opted out of TLS via
+				// `tls: false`) surface on every reload path, not only startup.
+				for _, warning := range reloadWarnings {
+					slog.Warn("config warning", "msg", warning, "actor", "signal_handler")
 				}
 				// R109/#16: propagate reconcile failures rather than
 				// leaving DB enablement stale. Reload aborts before any

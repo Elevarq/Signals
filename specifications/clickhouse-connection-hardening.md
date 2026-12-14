@@ -56,6 +56,13 @@ Out of scope: HTTP transport, other engines, the collector catalog.
 - **CCH-R005** | The collector session passes the target's `SSLMode` +
   `SSLRootCertFile` into `clickhouse.ConnConfig` so the configuration actually
   reaches the native driver (the F1 fix).
+- **Note (CCF-R008, Elevarq/Signals#1018)** | An EMPTY (unconfigured)
+  `TLSRootCAFile` under `verify-ca`/`verify-full` is not an error: the chain is
+  verified against the host **system trust store**
+  (`customer-config-facade.md`, CCF-R008) with the same verify-ca/verify-full
+  semantics, never `InsecureSkipVerify`. A *configured* CA path that is
+  missing/unreadable/unparseable still fails closed per CCH-R003 — "no CA
+  configured" and "configured CA unusable" are distinct cases.
 
 ## Invariants
 
@@ -69,7 +76,7 @@ Out of scope: HTTP transport, other engines, the collector catalog.
 
 | Trigger | Response |
 |---------|----------|
-| `verify-ca`/`verify-full` with missing/unreadable/unparseable CA | `Open` returns an error (fail closed); no connection, never plaintext. |
+| `verify-ca`/`verify-full` with a configured CA that is missing/unreadable/unparseable | `Open` returns an error (fail closed); no connection, never plaintext. An empty (unconfigured) CA is the system-trust case (CCF-R008), not this failure. |
 | Unknown sslmode value | Hard error from `resolveTLS`. |
 | Untrusted CA / hostname mismatch under the verify mode | TLS handshake fails at dial; collection records a failure. |
 

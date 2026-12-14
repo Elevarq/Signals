@@ -137,3 +137,42 @@ func TestBoundedSingleStoreRunner_DeadlineErrorType(t *testing.T) {
 		t.Errorf("want context.DeadlineExceeded, got %v", err)
 	}
 }
+
+// CCF-R008 / TC-CCF-06b (Elevarq/Signals#1018): with NO sslrootcert_file, a
+// verify-ca/verify-full target maps to a verifying wire config rooted in the
+// host system trust store — TLSVerify marks the verify request so the empty CA
+// path never falls back to the opportunistic driver key. Explicit-CA mapping
+// and non-verify modes are unchanged (byte-identical to
+// TestSingleStoreConnConfig_TLSAndTimeoutMapping).
+func TestSingleStoreConnConfig_SystemTrustMapping(t *testing.T) {
+	cases := []struct {
+		sslmode        string
+		caFile         string
+		wantVerify     bool
+		wantVerifyHost bool
+	}{
+		{"verify-full", "", true, true},
+		{"verify-ca", "", true, false},
+		{"verify-full", "/etc/signals/ca.pem", true, true},
+		{"verify-ca", "/etc/signals/ca.pem", true, false},
+		{"require", "", false, false},
+		{"disable", "", false, false},
+		{"", "", false, false},
+	}
+	for _, c := range cases {
+		tgt := config.TargetConfig{
+			Host: "db.example", Port: 3306, User: "u",
+			SSLMode: c.sslmode, SSLRootCertFile: c.caFile,
+		}
+		cc := singleStoreConnConfig(tgt, "pw", time.Second)
+		if cc.TLSVerify != c.wantVerify {
+			t.Errorf("sslmode=%q ca=%q: TLSVerify=%v, want %v", c.sslmode, c.caFile, cc.TLSVerify, c.wantVerify)
+		}
+		if cc.TLSVerifyHostname != c.wantVerifyHost {
+			t.Errorf("sslmode=%q ca=%q: TLSVerifyHostname=%v, want %v", c.sslmode, c.caFile, cc.TLSVerifyHostname, c.wantVerifyHost)
+		}
+		if cc.TLSRootCAFile != c.caFile && (c.sslmode == "verify-full" || c.sslmode == "verify-ca") {
+			t.Errorf("sslmode=%q: TLSRootCAFile=%q, want %q (explicit CA unchanged)", c.sslmode, cc.TLSRootCAFile, c.caFile)
+		}
+	}
+}

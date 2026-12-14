@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"log/slog"
 	"net/http"
 
 	"github.com/elevarq/signals/internal/collector"
@@ -42,14 +43,24 @@ func handleConfigReload(deps *Deps, configPath string) http.HandlerFunc {
 		// A ValidateStrict-only gate let an env=prod target edited to
 		// sslmode=disable (or env downgraded prod->dev) install over /reload
 		// with HTTP 200, defeating the production TLS policy.
-		if _, err := config.ValidateEffective(deps.RunningEnv, newCfg); err != nil {
-			redacted := redactReloadErr(err)
+		warnings, verr := config.ValidateEffective(deps.RunningEnv, newCfg)
+		if verr != nil {
+			redacted := redactReloadErr(verr)
 			safety.AuditLog("config_reload_rejected",
 				"actor", actor, "reason", "validate_failed", "error", redacted)
 			writeJSON(w, http.StatusBadRequest, map[string]any{
 				"error": fmt.Sprintf("validate %s: %s", configPath, redacted),
 			})
 			return
+		}
+		// CCF-R009: validation warnings (e.g. a target newly opted out of TLS
+		// via `tls: false`) must surface on EVERY reload path, not only at
+		// startup — a reload that drops a target to plaintext with zero logged
+		// warning would be exactly the silent opt-out the spec forbids. Logged
+		// AND returned to the caller so the operator issuing POST /reload sees
+		// them without tailing the daemon log.
+		for _, warning := range warnings {
+			slog.Warn("config warning", "msg", warning, "actor", actor)
 		}
 
 		// R109/#16: Reload propagates a reconcile failure so we surface
@@ -67,11 +78,16 @@ func handleConfigReload(deps *Deps, configPath string) http.HandlerFunc {
 		}
 
 		safety.AuditLog("config_reload_applied",
-			"actor", actor, "target_count", len(newCfg.Targets))
-		writeJSON(w, http.StatusOK, map[string]any{
+			"actor", actor, "target_count", len(newCfg.Targets),
+			"warning_count", len(warnings))
+		resp := map[string]any{
 			"reloaded":     true,
 			"target_count": len(newCfg.Targets),
-		})
+		}
+		if len(warnings) > 0 {
+			resp["warnings"] = warnings
+		}
+		writeJSON(w, http.StatusOK, resp)
 	}
 }
 

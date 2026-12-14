@@ -416,3 +416,72 @@ func TestCustomerFacadeNoGeneratedFile(t *testing.T) {
 		t.Errorf("facade must not write a generated %s", AdvancedConfigBasename)
 	}
 }
+
+// TC-CCF-06b (CCF-R008, INV-CCF-04; Elevarq/Signals#1018): a config.yaml with
+// NO ca_file anywhere loads with every target at sslmode=verify-full and an
+// empty SSLRootCertFile (= host system trust store), and validation — strict,
+// prod TLS, and the effective-config gate under env=prod — ACCEPTS it. The
+// prod weak-sslmode rejection is regression-guarded alongside (also covered by
+// TestValidateProdTLSRejectsWeakSSLMode / ...RejectsRequireAcrossEngines in
+// tests/).
+func TestCustomerFacadeSystemTrustFallback(t *testing.T) {
+	body := `
+export_directory: /srv/exports
+databases:
+  - name: pg-main
+    engine: postgresql
+    host: pg.internal
+    database: appdb
+    username: ro
+  - name: mysql-a
+    engine: mysql
+    host: my.internal
+    username: ro
+  - name: ch-a
+    engine: clickhouse
+    host: ch.internal
+    username: ro
+`
+	cfg, err := Load(writeFacade(t, body))
+	if err != nil {
+		t.Fatalf("Load facade with no ca_file must succeed (system trust), got: %v", err)
+	}
+	if len(cfg.Targets) != 3 {
+		t.Fatalf("want 3 targets, got %d", len(cfg.Targets))
+	}
+	for _, tgt := range cfg.Targets {
+		if tgt.SSLMode != "verify-full" {
+			t.Errorf("%s: sslmode = %q, want verify-full (never weakened)", tgt.Name, tgt.SSLMode)
+		}
+		if tgt.SSLRootCertFile != "" {
+			t.Errorf("%s: SSLRootCertFile = %q, want empty (= system trust store)", tgt.Name, tgt.SSLRootCertFile)
+		}
+	}
+
+	if _, err := ValidateStrict(cfg); err != nil {
+		t.Fatalf("ValidateStrict must accept the no-CA facade: %v", err)
+	}
+	cfg.Env = "prod"
+	if err := ValidateProdTLS(cfg); err != nil {
+		t.Fatalf("ValidateProdTLS must accept verify-full with system trust in prod: %v", err)
+	}
+	if _, err := ValidateEffective("prod", cfg); err != nil {
+		t.Fatalf("ValidateEffective(prod) must accept the no-CA facade: %v", err)
+	}
+
+	// Regression guard: allowing system trust must NOT have loosened the prod
+	// strong-TLS floor — a weak sslmode is still rejected in prod, even with
+	// the non-prod insecure override requested.
+	for _, weak := range []string{"disable", "allow", "prefer", "require"} {
+		weakCfg := DefaultConfig()
+		weakCfg.Env = "prod"
+		weakCfg.AllowInsecurePgTLS = true
+		weakCfg.Targets = []TargetConfig{{
+			Name: "w", Host: "db", Port: 5432, DBName: "app", User: "u",
+			SSLMode: weak, Enabled: true,
+		}}
+		if err := ValidateProdTLS(weakCfg); err == nil {
+			t.Errorf("prod accepted sslmode=%q — the weak-mode rejection must still fire", weak)
+		}
+	}
+}

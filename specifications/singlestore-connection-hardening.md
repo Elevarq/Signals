@@ -49,6 +49,9 @@ PostgreSQL TLS and timeout behavior are unchanged (both non-goals of #585/#586).
   `TLSVerifyHostname bool`. When `TLSRootCAFile` is set, `Open` builds +
   registers the verifying `*tls.Config` and uses it; otherwise the existing
   `TLS` key (`false`/`true`/`skip-verify`/`preferred`) is used unchanged.
+  `TLSVerify bool` (CCF-R008, #1018) marks a verify-ca/verify-full request so
+  that an empty `TLSRootCAFile` still builds a verifying config rooted in the
+  host system trust store (`BuildTLSConfig` with an empty `caFile`).
 - **`config.TargetConfig.Engine`** is populated from `SIGNALS_TARGET_ENGINE` on
   the environment target (empty → PostgreSQL via `EffectiveEngine`).
 
@@ -80,7 +83,11 @@ PostgreSQL TLS and timeout behavior are unchanged (both non-goals of #585/#586).
 - **SCH-R003** — TLS fails closed: when a verified mode requests a CA that is
   unreadable or has no parseable certificate, `Open` returns an error and no
   usable handle; a requested verified connection never falls back to plaintext
-  or to unverified TLS. (#585)
+  or to unverified TLS. (#585) An EMPTY (unconfigured) `sslrootcert_file` under
+  `verify-ca`/`verify-full` is the system-trust case, not this failure: the
+  chain is verified against the host **system trust store** with unchanged
+  verify-ca/verify-full semantics, never `InsecureSkipVerify`
+  (`customer-config-facade.md` CCF-R008, Elevarq/Signals#1018).
 - **SCH-R004** — Each SingleStore collector operation is bounded by
   `min(query_timeout, remaining target budget)`; a collector that exceeds it is
   canceled and persisted `failed` with reason `timeout` (via the canonical
@@ -115,8 +122,10 @@ PostgreSQL TLS and timeout behavior are unchanged (both non-goals of #585/#586).
 
 ## Failure conditions
 
-- Unreadable / empty / unparseable CA under a verified mode → `Open` error
-  (SCH-R003), collection recorded as a target failure, nothing mislabeled.
+- A configured CA file that is unreadable / has no parseable certificate under a
+  verified mode → `Open` error (SCH-R003), collection recorded as a target
+  failure, nothing mislabeled. (An unconfigured — empty-path — CA is the
+  system-trust case, CCF-R008, not this failure.)
 - A collector exceeding its bound → `failed` + reason `timeout` (SCH-R004), not a
   silent drop and not a cycle-wide abort.
 

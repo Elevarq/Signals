@@ -21,8 +21,13 @@
 # install flow under test.
 #
 # Scenario: 2 PostgreSQL + 1 MySQL TLS-enabled fixture targets with a private
-# CA (the facade pins sslmode=verify-full for every target, so the fixtures
-# MUST speak TLS with a certificate whose SAN covers the configured host).
+# CA (the facade defaults every target to sslmode=verify-full, so those
+# fixtures MUST speak TLS with a certificate whose SAN covers the configured
+# host), PLUS 1 plaintext PostgreSQL fixture configured with the explicit
+# per-target `tls: false` opt-out (CCF-R009, #1028) — the mixed TLS/non-TLS
+# customer config. The opt-out leg additionally asserts the daemon's startup
+# security warning, and a dedicated no-downgrade leg proves a DEFAULT
+# (verify-full) target pointed at the plaintext fixture FAILS collection.
 # Networking: the installer's generated Compose project defines no network, so
 # the fixtures publish their ports on the HOST's primary IP and config.yaml
 # addresses them as <host-ip>:<high-port>; the server certificate carries that
@@ -31,7 +36,9 @@
 # Leg order: the NEGATIVES run FIRST against a pristine environment (TC-CIM-04,
 # TC-CIM-05 — a failed preflight must stop BEFORE anything is started or
 # provisioned), then the happy path (TC-CIM-01/02/03), then day-2 operations
-# (TC-CIM-06) and the cross-uid consumer (TC-CIM-07).
+# (TC-CIM-06), the CCF-R009 no-downgrade negative (TC-CCF-11: a verify-full
+# target against the plaintext fixture must FAIL collection), and the
+# cross-uid consumer (TC-CIM-07).
 #
 # Usage: installer-e2e.sh [IMAGE_REF]     (or SIGNALS_IMAGE=<ref>)
 # The image is the locally built, source-traceable candidate (ci.yml builds it
@@ -103,6 +110,7 @@ fi
 # ---------------------------------------------------------------------------
 readonly PG1_PORT="35432"
 readonly PG2_PORT="35433"
+readonly PGL_PORT="35434"
 readonly MYSQL_PORT="33306"
 readonly API_BASE="http://127.0.0.1:8081"
 readonly RUNTIME_UID="10001"
@@ -110,10 +118,11 @@ readonly CRED_VOLUME="signals-credentials"
 readonly DATA_VOLUME="signals-data"
 readonly PG1_C="sie2e-db-pg1"
 readonly PG2_C="sie2e-db-pg2"
+readonly PGL_C="sie2e-db-pglegacy"
 readonly MYSQL_C="sie2e-db-mysql"
 readonly BUSYBOX="busybox:1.37"
 
-# Throwaway CI-only fixture credentials. The three MONITORING passwords are the
+# Throwaway CI-only fixture credentials. The four MONITORING passwords are the
 # TC-CIM-02 sweep subjects: unique per run so a grep hit is unambiguous, never
 # echoed by this harness, and fed to the installer ONLY via stdin.
 SUFFIX="$(date +%s)$$"
@@ -121,6 +130,7 @@ readonly PG_SUPER_PW="sie2e-super-${SUFFIX}"
 readonly MYSQL_ROOT_PW="sie2e-root-${SUFFIX}"
 readonly PW_PG1="tc-cim-secret-pg-primary-${SUFFIX}"
 readonly PW_PG2="tc-cim-secret-pg-analytics-${SUFFIX}"
+readonly PW_PGL="tc-cim-secret-pg-legacy-${SUFFIX}"
 readonly PW_MYSQL="tc-cim-secret-mysql-reporting-${SUFFIX}"
 readonly PW_PG1_ROTATED="tc-cim-rotated-pg-primary-${SUFFIX}"
 
@@ -204,7 +214,7 @@ cleanup() {
   if [ -f "${COMPOSE}" ]; then
     docker compose -f "${COMPOSE}" down >/dev/null 2>&1 || true
   fi
-  docker rm -f "${PG1_C}" "${PG2_C}" "${MYSQL_C}" >/dev/null 2>&1 || true
+  docker rm -f "${PG1_C}" "${PG2_C}" "${PGL_C}" "${MYSQL_C}" >/dev/null 2>&1 || true
   docker volume rm "${CRED_VOLUME}" "${DATA_VOLUME}" >/dev/null 2>&1 || true
   sudo rm -rf "${WORK}" >/dev/null 2>&1 || true
   if [ "${rc}" -ne 0 ]; then
@@ -272,7 +282,7 @@ make_tls_fixtures() {
 # Compose network via host routing).
 # ---------------------------------------------------------------------------
 start_databases() {
-  log "Stand up TLS fixture databases (2x PostgreSQL + 1x MySQL)"
+  log "Stand up fixture databases (2x TLS PostgreSQL + 1x TLS MySQL + 1x PLAINTEXT PostgreSQL)"
   docker run -d --name "${PG1_C}" \
     -e POSTGRES_PASSWORD="${PG_SUPER_PW}" -e POSTGRES_DB=postgres \
     -p "${HOST_IP}:${PG1_PORT}:5432" \
@@ -291,6 +301,14 @@ start_databases() {
     postgres -c shared_preload_libraries=pg_stat_statements \
       -c ssl=on -c ssl_cert_file=/fixture-tls/server.crt \
       -c ssl_key_file=/fixture-tls/server.key >/dev/null
+  # The PLAINTEXT legacy fixture (CCF-R009 opt-out target): NO ssl flags, NO
+  # TLS mounts — postgres with ssl=off cannot negotiate TLS at all, which is
+  # exactly what the no-downgrade leg needs on the other side.
+  docker run -d --name "${PGL_C}" \
+    -e POSTGRES_PASSWORD="${PG_SUPER_PW}" -e POSTGRES_DB=postgres \
+    -p "${HOST_IP}:${PGL_PORT}:5432" \
+    postgres:16-alpine \
+    postgres -c shared_preload_libraries=pg_stat_statements -c ssl=off >/dev/null
   docker run -d --name "${MYSQL_C}" \
     -e MYSQL_ROOT_PASSWORD="${MYSQL_ROOT_PW}" \
     -p "${HOST_IP}:${MYSQL_PORT}:3306" \
@@ -306,6 +324,8 @@ start_databases() {
     || die "fixture ${PG1_C} never became ready"
   pg_server_ready "${PG2_C}" postgres "${PG_SUPER_PW}" 60 \
     || die "fixture ${PG2_C} never became ready"
+  pg_server_ready "${PGL_C}" postgres "${PG_SUPER_PW}" 60 \
+    || die "fixture ${PGL_C} never became ready"
   mysql_server_ready "${MYSQL_C}" root "${MYSQL_ROOT_PW}" 90 \
     || die "fixture ${MYSQL_C} never became ready"
 
@@ -314,12 +334,16 @@ start_databases() {
     || die "could not provision pg monitoring role on ${PG1_C}"
   pg_provision_ro "${PG2_C}" postgres "${PG_SUPER_PW}" signals "${PW_PG2}" \
     || die "could not provision pg monitoring role on ${PG2_C}"
+  pg_provision_ro "${PGL_C}" postgres "${PG_SUPER_PW}" signals "${PW_PGL}" \
+    || die "could not provision pg monitoring role on ${PGL_C}"
   mysql_provision_ro "${MYSQL_C}" root "${MYSQL_ROOT_PW}" signals_ro "${PW_MYSQL}" \
     || die "could not provision mysql monitoring account on ${MYSQL_C}"
   pg_verify_ro "${PG1_C}" signals "${PW_PG1}" postgres \
     || die "pg monitoring role cannot authenticate on ${PG1_C}"
   pg_verify_ro "${PG2_C}" signals "${PW_PG2}" postgres \
     || die "pg monitoring role cannot authenticate on ${PG2_C}"
+  pg_verify_ro "${PGL_C}" signals "${PW_PGL}" postgres \
+    || die "pg monitoring role cannot authenticate on ${PGL_C}"
 
   # Fixture content: pg_stat_statements + a small schema (lifted from the #947
   # clean-room), MySQL fixture db + table. Fail loud, never swallowed.
@@ -333,6 +357,8 @@ INSERT INTO customers (email) VALUES ('"'"'a@example.com'"'"') ON CONFLICT DO NO
   printf '%s\n' "${pg_sql}" | docker exec -i -e PGPASSWORD="${PG_SUPER_PW}" "${PG1_C}" \
     psql -h127.0.0.1 -p5432 -Upostgres -v ON_ERROR_STOP=1 >/dev/null
   printf '%s\n' "${pg_sql}" | docker exec -i -e PGPASSWORD="${PG_SUPER_PW}" "${PG2_C}" \
+    psql -h127.0.0.1 -p5432 -Upostgres -v ON_ERROR_STOP=1 >/dev/null
+  printf '%s\n' "${pg_sql}" | docker exec -i -e PGPASSWORD="${PG_SUPER_PW}" "${PGL_C}" \
     psql -h127.0.0.1 -p5432 -Upostgres -v ON_ERROR_STOP=1 >/dev/null
   printf '%s\n' \
     'CREATE DATABASE IF NOT EXISTS signals_fixture;' \
@@ -363,7 +389,19 @@ INSERT INTO customers (email) VALUES ('"'"'a@example.com'"'"') ON CONFLICT DO NO
     --ssl-mode=VERIFY_IDENTITY --ssl-ca=/ca/ca.crt \
     -D signals_fixture -N -e 'SELECT 1' >/dev/null \
     || die "fixture sanity: mysql not reachable with VERIFY_IDENTITY at ${HOST_IP}:${MYSQL_PORT}"
-  info "all three TLS fixtures verified from a container via ${HOST_IP}"
+  # The legacy fixture must be reachable PLAINTEXT-ONLY: sslmode=disable
+  # succeeds, sslmode=require fails (the server genuinely cannot speak TLS —
+  # the precondition the CCF-R009 no-downgrade leg relies on).
+  docker run --rm -e PGPASSWORD="${PW_PGL}" postgres:16-alpine \
+    psql "host=${HOST_IP} port=${PGL_PORT} dbname=postgres user=signals sslmode=disable" \
+    -tAc 'SELECT 1' >/dev/null \
+    || die "fixture sanity: pg-legacy not reachable plaintext at ${HOST_IP}:${PGL_PORT}"
+  if docker run --rm -e PGPASSWORD="${PW_PGL}" postgres:16-alpine \
+    psql "host=${HOST_IP} port=${PGL_PORT} dbname=postgres user=signals sslmode=require" \
+    -tAc 'SELECT 1' >/dev/null 2>&1; then
+    die "fixture sanity: pg-legacy accepted a TLS connection — it must be plaintext-only"
+  fi
+  info "all three TLS fixtures + the plaintext-only legacy fixture verified from a container via ${HOST_IP}"
 }
 
 # ---------------------------------------------------------------------------
@@ -382,9 +420,13 @@ setup_install_dir() {
 
 # write_config <export_directory> <ca_file> <collection_interval>
 # The customer-config-facade.md schema, verbatim: defaults.ca_file,
-# export_directory, databases[] (credential refs default to the names).
+# export_directory, databases[] (credential refs default to the names) —
+# including the explicit per-target `tls: false` opt-out on pg-legacy
+# (CCF-R009, #1028): mixed TLS and non-TLS targets in ONE config.yaml. The
+# global defaults.ca_file deliberately coexists with the opted-out target
+# (it must simply not apply to it — never a contradiction).
 write_config() {
-  local export_dir="$1" ca="$2" interval="$3"
+  local export_dir="$1" ca="$2" interval="$3" probe="${4:-}"
   cat >"${CONFIG}" <<EOF
 defaults:
   ca_file: ${ca}
@@ -411,8 +453,34 @@ databases:
     port: ${MYSQL_PORT}
     database: signals_fixture
     username: signals_ro
+  - name: pg-legacy
+    engine: postgresql
+    host: ${HOST_IP}
+    port: ${PGL_PORT}
+    database: postgres
+    username: signals
+    tls: false
 EOF
+  # The TEMPORARY no-downgrade probe (CCF-R009 negative): a DEFAULT target —
+  # tls omitted, so the facade pins sslmode=verify-full — pointed at the
+  # PLAINTEXT-ONLY fixture. Its collection MUST fail; a success would mean a
+  # silent TLS->plaintext downgrade.
+  if [ "${probe}" = "probe" ]; then
+    cat >>"${CONFIG}" <<EOF
+  - name: pg-downgrade-probe
+    engine: postgresql
+    host: ${HOST_IP}
+    port: ${PGL_PORT}
+    database: postgres
+    username: signals
+EOF
+  fi
 }
+
+# The CCF-R009 security warning the daemon must log for the opted-out target —
+# non-blocking: the daemon keeps starting and collecting. Keep this literal in
+# sync with ValidateStrict (internal/config/config.go).
+readonly TLS_OPTOUT_WARNING="TLS is explicitly disabled (tls: false in config.yaml)"
 
 # run_installer <transcript> <verb...>  — run the installer AS THE CUSTOMER
 # (no sudo, no chown, no chmod), capturing combined stdout+stderr. Stdin is the
@@ -550,7 +618,8 @@ wait_distinct_ids() {
 assert_collections_clean() {
   # assert_collections_clean <tc> — from the daemon's JSON logs: the LATEST
   # collection_completed audit event per target is a genuine clean success for
-  # all three configured targets.
+  # all four configured targets (incl. the plaintext tls:false pg-legacy —
+  # CCF-R009: the opt-out target must COLLECT, not merely be tolerated).
   #
   # POLLING, not one-shot: after a container recreate/restart the fresh log
   # legitimately holds no collection_completed yet — the daemon's R091
@@ -593,7 +662,7 @@ for line in sys.stdin:
     if d.get("audit_event") != "collection_completed":
         continue
     last[d.get("target", "")] = d
-want = ["pg-primary", "pg-analytics", "mysql-reporting"]
+want = ["pg-primary", "pg-analytics", "mysql-reporting", "pg-legacy"]
 missing = [t for t in want if t not in last]
 if missing:
     print("missing collection_completed for: %s" % ", ".join(missing))
@@ -609,15 +678,56 @@ if bad:
             t, last[t].get("status"), last[t].get("collectors_total"),
             last[t].get("collectors_failed")))
     sys.exit(1)
-print("all 3 targets: latest cycle clean (status ok, collectors ran, 0 failed)")
+print("all 4 targets: latest cycle clean (status ok, collectors ran, 0 failed)")
 ')"; then
-      info "OK: ${tc}: all 3 targets collected cleanly (daemon audit log, after ~$((i * 5))s)"
+      info "OK: ${tc}: all 4 targets collected cleanly (daemon audit log, after ~$((i * 5))s)"
       return 0
     fi
     sleep 5
   done
   printf '%s\n' "${out}"
   die "${tc}: per-target collection evidence in the daemon logs is not clean (after 180s)"
+}
+
+# assert_target_failed <tc> <target> <since> — anchored audit evidence that
+# the LATEST collection_completed event for <target> (at/after <since>) is
+# status=failed. The CCF-R009 no-downgrade proof: a verify-full target against
+# the plaintext-only fixture must FAIL collection, never silently downgrade.
+assert_target_failed() {
+  local tc="$1" target="$2" since="$3" cid i out
+  for i in $(seq 1 36); do
+    cid="$(signals_cid)"
+    [ -n "${cid}" ] || die "${tc}: no running signals container to read logs from"
+    if out="$(docker logs --since "${since}" "${cid}" 2>&1 | python3 -c '
+import json, sys
+target = sys.argv[1]
+last = None
+for line in sys.stdin:
+    line = line.strip()
+    if not line.startswith("{"):
+        continue
+    try:
+        d = json.loads(line)
+    except Exception:
+        continue
+    if d.get("audit_event") != "collection_completed" or d.get("target") != target:
+        continue
+    last = d
+if last is None:
+    print("no collection_completed for %s yet" % target)
+    sys.exit(1)
+if last.get("status") != "failed":
+    print("target %s: status=%s (want failed)" % (target, last.get("status")))
+    sys.exit(1)
+print("target %s: latest cycle FAILED as required" % target)
+' "${target}")"; then
+      info "OK: ${tc}: ${target} collection failed loud (anchored audit log, after ~$((i * 5))s)"
+      return 0
+    fi
+    sleep 5
+  done
+  printf '%s\n' "${out}"
+  die "${tc}: ${target} never recorded an anchored FAILED collection — a verify-full target against a plaintext server must fail (no silent downgrade)"
 }
 
 # ---------------------------------------------------------------------------
@@ -637,7 +747,7 @@ tc_cim_01() {
   EXP_STAT_BEFORE="$(owner_mode "${EXPORT_DIR}")"
   info "customer paths before up: config=${CFG_STAT_BEFORE} ca=${CA_STAT_BEFORE} export=${EXP_STAT_BEFORE}"
 
-  # The customer runs `up` and answers the three secure prompts — passwords
+  # The customer runs `up` and answers the four secure prompts — passwords
   # are fed one per line on stdin (non-tty: the installer's stty calls are
   # best-effort no-ops; `IFS= read -r` consumes one line per prompt). The
   # customer issues NO chown and NO chmod.
@@ -645,12 +755,12 @@ tc_cim_01() {
   # PROMPT ORDER: the installer prompts in the plan's CredentialRefs order,
   # which is LEXICOGRAPHICALLY SORTED (internal/config/customer_plan.go
   # sortedKeys), NOT config order — here: mysql-reporting < pg-analytics
-  # < pg-primary. A human answers correctly in any order (each prompt names
-  # its credential); a piped feed must match the sorted order. The first CI
-  # run fed config order and mis-paired two of three credentials (pg fixture
-  # logged the auth failures).
+  # < pg-legacy < pg-primary. A human answers correctly in any order (each
+  # prompt names its credential); a piped feed must match the sorted order.
+  # The first CI run fed config order and mis-paired two of three
+  # credentials (pg fixture logged the auth failures).
   local t="${TSCRIPT_DIR}/tc-cim-01-up.log"
-  printf '%s\n%s\n%s\n' "${PW_MYSQL}" "${PW_PG2}" "${PW_PG1}" \
+  printf '%s\n%s\n%s\n%s\n' "${PW_MYSQL}" "${PW_PG2}" "${PW_PGL}" "${PW_PG1}" \
     | run_installer "${t}" up \
     || { sed 's/^/  | /' "${t}"; die "TC-CIM-01: signals-install.sh up failed"; }
   sed 's/^/  | /' "${t}"
@@ -658,14 +768,14 @@ tc_cim_01() {
   assert_grep "preflight OK" "${t}" "TC-CIM-01: CA + export_directory validated as uid ${RUNTIME_UID} (preflight)"
   local prompts
   prompts="$(grep -c 'Password for database credential' "${t}" || true)"
-  assert_eq "${prompts}" "3" "TC-CIM-01: exactly one secure prompt per missing credential"
+  assert_eq "${prompts}" "4" "TC-CIM-01: exactly one secure prompt per missing credential"
   # Guard the prompt SEQUENCE the feed above depends on: if the plan's
   # credential ordering ever changes, fail here with a clear message instead
   # of silently mis-pairing passwords downstream.
   local prompt_seq
   prompt_seq="$(grep -o 'Password for database credential "[^"]*"' "${t}" \
     | sed 's/.*"\(.*\)"/\1/' | paste -sd, -)"
-  assert_eq "${prompt_seq}" "mysql-reporting,pg-analytics,pg-primary" \
+  assert_eq "${prompt_seq}" "mysql-reporting,pg-analytics,pg-legacy,pg-primary" \
     "TC-CIM-01: prompt order matches the sorted CredentialRefs the feed assumes"
 
   # Container identity: runs as uid 10001, no added capabilities, image
@@ -691,7 +801,7 @@ tc_cim_01() {
   # (CIM-R003). Reading the volume requires root — a TEST-INFRA one-shot, not
   # a customer step.
   local ref om
-  for ref in pg-primary pg-analytics mysql-reporting; do
+  for ref in pg-primary pg-analytics mysql-reporting pg-legacy; do
     om="$(docker run --rm -u 0 --entrypoint sh -v "${CRED_VOLUME}:/creds:ro" "${IMAGE}" \
       -c 'stat -c "%a %u" "/creds/$1"' _ "${ref}" | tr -d '\r')"
     assert_eq "${om}" "600 ${RUNTIME_UID}" "TC-CIM-01: credential '${ref}' is mode 0600 owned by uid ${RUNTIME_UID}"
@@ -699,10 +809,27 @@ tc_cim_01() {
 
   wait_ready
 
-  # First collection covers ALL THREE targets: per-target scheduled export
-  # ZIPs land in the CUSTOMER's export_directory (no snapshot => no ZIP), and
-  # the daemon's audit log shows collectors_failed=0 for each target.
-  wait_distinct_ids 3 "TC-CIM-01"
+  # CCF-R009: the tls:false target produces a clear, NON-BLOCKING security
+  # warning at startup — present for pg-legacy, absent for every TLS target —
+  # and the daemon is demonstrably past it (it reached Ready above).
+  local cid_w warn_lines
+  cid_w="$(signals_cid)"
+  docker logs "${cid_w}" 2>&1 | grep -F "${TLS_OPTOUT_WARNING}" >"${WORK}/tls-warnings.txt" || true
+  assert_grep "pg-legacy" "${WORK}/tls-warnings.txt" \
+    "TC-CIM-01: startup security warning names the tls:false target (CCF-R009)"
+  warn_lines="$(grep -c . "${WORK}/tls-warnings.txt" || true)"
+  assert_eq "${warn_lines}" "1" "TC-CIM-01: exactly ONE TLS opt-out warning (only pg-legacy opted out)"
+  for ref in pg-primary pg-analytics mysql-reporting; do
+    assert_not_grep "(${ref})" "${WORK}/tls-warnings.txt" \
+      "TC-CIM-01: no TLS opt-out warning for the verify-full target ${ref}"
+  done
+
+  # First collection covers ALL FOUR targets — the three verify-full ones AND
+  # the plaintext opted-out one (mixed config works end-to-end): per-target
+  # scheduled export ZIPs land in the CUSTOMER's export_directory (no
+  # snapshot => no ZIP), and the daemon's audit log shows a clean cycle for
+  # each target.
+  wait_distinct_ids 4 "TC-CIM-01"
   assert_collections_clean "TC-CIM-01"
 }
 
@@ -717,15 +844,15 @@ tc_cim_02() {
     cat "${TSCRIPT_DIR}"/*.log
     cat "${CONFIG}"
     cat "${COMPOSE}"
-    docker inspect "${cid}" "${PG1_C}" "${PG2_C}" "${MYSQL_C}"
+    docker inspect "${cid}" "${PG1_C}" "${PG2_C}" "${PGL_C}" "${MYSQL_C}"
     docker logs "${cid}" 2>&1
   } >"${sweep}"
   local pw
-  for pw in "${PW_PG1}" "${PW_PG2}" "${PW_MYSQL}"; do
+  for pw in "${PW_PG1}" "${PW_PG2}" "${PW_PGL}" "${PW_MYSQL}"; do
     assert_not_grep "${pw}" "${sweep}" \
       "TC-CIM-02: a provisioned password leaked into transcript/config/compose/inspect/logs"
   done
-  info "OK: TC-CIM-02: zero hits for all 3 passwords across transcript, config.yaml, compose, docker inspect, daemon logs"
+  info "OK: TC-CIM-02: zero hits for all 4 passwords across transcript, config.yaml, compose, docker inspect, daemon logs"
 }
 
 tc_cim_03() {
@@ -751,7 +878,7 @@ tc_cim_06() {
   assert_eq "${rc}" "0" "TC-CIM-06a: no-change re-run of up succeeds with EMPTY stdin (no re-prompt)"
   local already
   already="$(grep -c 'already provisioned' "${t}" || true)"
-  assert_eq "${already}" "3" "TC-CIM-06a: all 3 credentials recognized as already provisioned"
+  assert_eq "${already}" "4" "TC-CIM-06a: all 4 credentials recognized as already provisioned"
   cid_after="$(signals_cid)"
   assert_eq "${cid_after}" "${cid_before}" "TC-CIM-06a: unchanged config converges without recreating the container"
 
@@ -832,10 +959,11 @@ tc_cim_06() {
   # restart policy, so the engine restart leaves them stopped; bring them back
   # (this is the datacenter's own database layer recovering, not a customer
   # action on Signals).
-  docker start "${PG1_C}" "${PG2_C}" "${MYSQL_C}" >/dev/null \
+  docker start "${PG1_C}" "${PG2_C}" "${PGL_C}" "${MYSQL_C}" >/dev/null \
     || die "TC-CIM-06d: test infra could not restart the fixture databases"
   pg_server_ready "${PG1_C}" postgres "${PG_SUPER_PW}" 60 || die "TC-CIM-06d: pg1 fixture not ready after engine restart"
   pg_server_ready "${PG2_C}" postgres "${PG_SUPER_PW}" 60 || die "TC-CIM-06d: pg2 fixture not ready after engine restart"
+  pg_server_ready "${PGL_C}" postgres "${PG_SUPER_PW}" 60 || die "TC-CIM-06d: pg-legacy fixture not ready after engine restart"
   mysql_server_ready "${MYSQL_C}" root "${MYSQL_ROOT_PW}" 90 || die "TC-CIM-06d: mysql fixture not ready after engine restart"
   # The signals container must ALREADY be returning on its own — assert the
   # unattended comeback (restart policy), then readiness.
@@ -846,7 +974,7 @@ tc_cim_06() {
   done
   [ -n "${found}" ] || die "TC-CIM-06d: signals did not return unattended after the engine restart (restart: unless-stopped)"
   wait_ready
-  # Post-engine-restart proof: anchored clean collections for all 3 targets
+  # Post-engine-restart proof: anchored clean collections for all 4 targets
   # (same credentials, same config — nothing re-run by the customer), the same
   # instance identity (same internal store), and prior exports persisted.
   assert_collections_clean "TC-CIM-06d" "${eng_anchor}"
@@ -866,7 +994,7 @@ wait_all_ids_grow() {
   local tc="$1" id i grown
   local -a ids=()
   mapfile -t ids < <(distinct_target_ids)
-  assert_eq "${#ids[@]}" "3" "${tc}: 3 distinct target ids present before waiting for growth"
+  assert_eq "${#ids[@]}" "4" "${tc}: 4 distinct target ids present before waiting for growth"
   local -A base=()
   for id in "${ids[@]}"; do
     base["${id}"]="$(zips_for_id "${id}")"
@@ -885,6 +1013,48 @@ wait_all_ids_grow() {
     sleep 3
   done
   die "${tc}: not every target produced a new scheduled export (collection broken for at least one target)"
+}
+
+# ---------------------------------------------------------------------------
+# TC-CCF-11 (no-downgrade negative, CCF-R009/#1028): a DEFAULT (verify-full)
+# target pointed at the PLAINTEXT-ONLY fixture must FAIL collection — anchored
+# audit evidence status=failed — while the four real targets keep collecting.
+# Test-infrastructure config exercise: the probe target is added, proven to
+# fail, then removed.
+# ---------------------------------------------------------------------------
+tc_ccf_no_downgrade() {
+  log "TC-CCF-11: verify-full vs plaintext server fails loud (no silent downgrade)"
+  local t rc=0 anchor prompt_seq
+  anchor="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  write_config "${EXPORT_DIR}" "${CA_FILE}" "45s" probe
+  t="${TSCRIPT_DIR}/tc-ccf-no-downgrade-up.log"
+  # One NEW credential prompt (pg-downgrade-probe); the other four are
+  # provisioned. The fed password is the REAL one for the plaintext fixture,
+  # so the only possible failure cause is the TLS posture — not auth.
+  printf '%s\n' "${PW_PGL}" | run_installer "${t}" up || rc=$?
+  sed 's/^/  | /' "${t}"
+  assert_eq "${rc}" "0" "TC-CCF-11: up with the probe target succeeds (config is valid; failure is a RUNTIME refusal)"
+  prompt_seq="$(grep -o 'Password for database credential "[^"]*"' "${t}" \
+    | sed 's/.*"\(.*\)"/\1/' | paste -sd, -)"
+  assert_eq "${prompt_seq}" "pg-downgrade-probe" "TC-CCF-11: only the new probe credential is prompted"
+  wait_ready
+
+  # The anchored proof: the probe's latest cycle FAILED, the four real targets
+  # (incl. the plaintext tls:false pg-legacy) stay clean, and the failed
+  # first-ever snapshot produced NO export ZIP (ids stay 4).
+  assert_target_failed "TC-CCF-11" "pg-downgrade-probe" "${anchor}"
+  assert_collections_clean "TC-CCF-11" "${anchor}"
+  assert_eq "$(distinct_target_ids | grep -c .)" "4" \
+    "TC-CCF-11: the failed probe produced NO export (no first snapshot => no ZIP)"
+
+  # Remove the probe: restore the real 4-target customer config.
+  write_config "${EXPORT_DIR}" "${CA_FILE}" "45s"
+  t="${TSCRIPT_DIR}/tc-ccf-no-downgrade-restore.log"
+  rc=0
+  run_installer "${t}" up </dev/null || rc=$?
+  sed 's/^/  | /' "${t}"
+  assert_eq "${rc}" "0" "TC-CCF-11: restoring the 4-target config succeeds with EMPTY stdin"
+  wait_ready
 }
 
 # ---------------------------------------------------------------------------
@@ -936,18 +1106,20 @@ main() {
   tc_cim_02
   tc_cim_03
 
-  # Day-2 operations, then the cross-uid consumer.
+  # Day-2 operations, the CCF-R009 no-downgrade negative, then the cross-uid
+  # consumer.
   tc_cim_06
+  tc_ccf_no_downgrade
   tc_cim_07
 
   # Final leak sweep (INV-CIM-03 across day-2 surfaces too): after rotation
   # and the engine restart, re-sweep EVERY transcript, config, compose, the
-  # current container's inspect + logs for ALL FOUR passwords — including the
+  # current container's inspect + logs for ALL FIVE passwords — including the
   # rotated one, whose set-credential path was not yet provisioned when
   # TC-CIM-02 first swept.
   final_secret_sweep
 
-  log "installer-e2e PASS — TC-CIM-01..07 executed against ${IMAGE}"
+  log "installer-e2e PASS — TC-CIM-01..07 + TC-CCF-11 (tls: false opt-out + no-downgrade) executed against ${IMAGE}"
 }
 
 final_secret_sweep() {
@@ -958,14 +1130,14 @@ final_secret_sweep() {
     cat "${TSCRIPT_DIR}"/*.log
     cat "${CONFIG}"
     cat "${COMPOSE}"
-    docker inspect "${cid}" "${PG1_C}" "${PG2_C}" "${MYSQL_C}"
+    docker inspect "${cid}" "${PG1_C}" "${PG2_C}" "${PGL_C}" "${MYSQL_C}"
     docker logs "${cid}" 2>&1
   } >"${sweep}"
-  for pw in "${PW_PG1}" "${PW_PG2}" "${PW_MYSQL}" "${PW_PG1_ROTATED}"; do
+  for pw in "${PW_PG1}" "${PW_PG2}" "${PW_PGL}" "${PW_MYSQL}" "${PW_PG1_ROTATED}"; do
     assert_not_grep "${pw}" "${sweep}" \
       "TC-CIM-02 (final): a password leaked into a day-2 surface (transcripts/config/compose/inspect/logs)"
   done
-  info "OK: TC-CIM-02 (final): zero hits for all 4 passwords across every surface post-rotation/post-restart"
+  info "OK: TC-CIM-02 (final): zero hits for all 5 passwords across every surface post-rotation/post-restart"
 }
 
 main "$@"
