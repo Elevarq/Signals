@@ -1192,8 +1192,38 @@ jobs:
       - name: Chart copy-by-digest promotion behavioural selftest
         run: bash scripts/release-gates/ci-infra/chart-promotion-copy-test.sh
 
+  # #1021: native-Linux end-to-end acceptance for the customer install
+  # mechanism (customer-install-mechanism.md, #1016). Executes TC-CIM-01..07
+  # against a LOCALLY BUILT image by driving the REAL customer artifacts
+  # (deploy/standalone/signals-install.sh + a facade config.yaml) on a real
+  # Linux Docker Engine — the environment where the uid-10001 bind-mount
+  # permission semantics actually hold (macOS Docker Desktop masks them, which
+  # is how the prior install acceptance falsely passed). 2 PostgreSQL + 1 MySQL
+  # TLS fixtures with a private CA (the facade pins verify-full). Negatives
+  # (TC-CIM-04/05) run first against a pristine engine. CI-ONLY — never local.
+  installer-e2e:
+    name: Installer e2e — native Linux (TC-CIM-01..07)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Build image (single-arch, load into local Docker)
+        run: |
+          COMMIT="$(git rev-parse --short HEAD)"
+          DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          docker build \
+            --build-arg VERSION="ci-installer-e2e" \
+            --build-arg COMMIT="${COMMIT}" \
+            --build-arg DATE="${DATE}" \
+            --label org.opencontainers.image.version="ci-installer-e2e" \
+            -t signals:installer-e2e .
+
+      - name: Installer e2e against the built image
+        run: bash scripts/release-gates/ci-infra/installer-e2e.sh signals:installer-e2e
+
   ci-gate:
-    needs: [test, integration-pg, integration-timescaledb, integration-mysql, integration-mariadb, integration-clickhouse, integration-clickhouse-replicated, integration-singlestore, built-image-smoke, security-scan, g3-verifier-negatives, g3-producer-verifier-compat, integration-mysql-replica-lag, gate-diagnostics-selftest, deploy-resolver-selftest, jkl-export-match-selftest, jkl-clear-exports-selftest, jkl-db-readiness-selftest, qualification-selftest, qualification-orchestration-selftest, promote-authz-negatives-selftest, g5-storage-harness-selftest, g1-inbound-listener-selftest, provision-evidence-selftest, g3-producer-readiness-selftest, g6-upgrade-helpers-selftest, g3-fixture-client-selftest, g3-collect-verb-selftest, g3-matrix-completeness-selftest, g3-replay-regression-selftest, g3-fixture-id-binding-selftest, g6-k8s-pvc-upgrade-selftest, helm-target-engine-render-selftest, helm-heterogeneous-runtime, docker-cleanroom, helm-cleanroom, native-cleanroom, cleanroom-readiness-selftest, premerge-artifact-guard-selftest, staged-chart-retrieval-selftest, chart-promotion-copy-selftest]
+    needs: [test, integration-pg, integration-timescaledb, integration-mysql, integration-mariadb, integration-clickhouse, integration-clickhouse-replicated, integration-singlestore, built-image-smoke, security-scan, g3-verifier-negatives, g3-producer-verifier-compat, integration-mysql-replica-lag, gate-diagnostics-selftest, deploy-resolver-selftest, jkl-export-match-selftest, jkl-clear-exports-selftest, jkl-db-readiness-selftest, qualification-selftest, qualification-orchestration-selftest, promote-authz-negatives-selftest, g5-storage-harness-selftest, g1-inbound-listener-selftest, provision-evidence-selftest, g3-producer-readiness-selftest, g6-upgrade-helpers-selftest, g3-fixture-client-selftest, g3-collect-verb-selftest, g3-matrix-completeness-selftest, g3-replay-regression-selftest, g3-fixture-id-binding-selftest, g6-k8s-pvc-upgrade-selftest, helm-target-engine-render-selftest, helm-heterogeneous-runtime, docker-cleanroom, helm-cleanroom, native-cleanroom, cleanroom-readiness-selftest, premerge-artifact-guard-selftest, staged-chart-retrieval-selftest, chart-promotion-copy-selftest, installer-e2e]
     if: always()
     runs-on: ubuntu-24.04
     steps:
@@ -1240,6 +1270,7 @@ jobs:
           RESULT_PREMERGEART: ${{ needs.premerge-artifact-guard-selftest.result }}
           RESULT_STAGEDCHART: ${{ needs.staged-chart-retrieval-selftest.result }}
           RESULT_CHARTPROMOCOPY: ${{ needs.chart-promotion-copy-selftest.result }}
+          RESULT_INSTALLER_E2E: ${{ needs.installer-e2e.result }}
         run: |
           set -euo pipefail
           echo "test=$RESULT_TEST integration-pg=$RESULT_PG integration-timescaledb=$RESULT_TSDB integration-mysql=$RESULT_MYSQL integration-mariadb=$RESULT_MARIADB integration-clickhouse=$RESULT_CLICKHOUSE integration-clickhouse-replicated=$RESULT_CLICKHOUSE_REPL integration-singlestore=$RESULT_SINGLESTORE built-image-smoke=$RESULT_SMOKE security-scan=$RESULT_SECURITY"
@@ -1285,7 +1316,8 @@ jobs:
             "cleanroom-readiness-selftest:$RESULT_CRREADY" \
             "premerge-artifact-guard-selftest:$RESULT_PREMERGEART" \
             "staged-chart-retrieval-selftest:$RESULT_STAGEDCHART" \
-            "chart-promotion-copy-selftest:$RESULT_CHARTPROMOCOPY"; do
+            "chart-promotion-copy-selftest:$RESULT_CHARTPROMOCOPY" \
+            "installer-e2e:$RESULT_INSTALLER_E2E"; do
             name="${pair%%:*}"
             res="${pair#*:}"
             if [ "$res" != "success" ]; then

@@ -122,11 +122,28 @@ ensure_volumes() {
 	docker volume inspect "${DATA_VOLUME}" >/dev/null 2>&1 || docker volume create "${DATA_VOLUME}" >/dev/null
 }
 
+# config_fingerprint prints the sha256 of config.yaml, computed inside the
+# pinned image (Alpine userland sha256sum) so the installer needs no host
+# hashing tool beyond Docker itself. Used by write_compose for CIM-R006.
+config_fingerprint() {
+	docker run --rm --entrypoint sh -v "${CONFIG}:/config.yaml:ro" "${IMAGE}" \
+		-c 'sha256sum /config.yaml' | cut -d' ' -f1
+}
+
 # write_compose generates the internal Compose project. Customer-owned inputs
 # (config.yaml, each CA file, the export directory) are bind-mounted at the SAME
 # path the daemon expects, read-only where they are inputs. We never set a
 # 'user:' override (the image already runs uid 10001) and never modify the
 # ownership/permissions of any customer-owned path (INV-CIM-01/02).
+#
+# CIM-R006 (apply-on-edit): the service carries a label with the sha256 of
+# config.yaml. Compose recreates a container only when the SERVICE definition
+# changes — never when a bind-mounted file's content changes — so without this
+# label an edited config.yaml would leave the old configuration running after
+# `up`. With it, an edit changes the label, `docker compose up -d` converges by
+# recreating the container (which re-reads config.yaml), and an UNCHANGED
+# config.yaml yields the same label, so a no-change `up` leaves the running
+# container untouched (idempotent, INV-CIM-04).
 #
 # Injection safety (CIM-R009): every path written below was validated by the
 # plan (print-install-plan fails loud on anything outside [A-Za-z0-9._/-],
@@ -134,12 +151,22 @@ ensure_volumes() {
 # string can corrupt this YAML, inject a service directive, or mis-mount.
 write_compose() {
 	mkdir -p "${STATE_DIR}"
+	cfg_sha=$(config_fingerprint)
+	# Structural guard: the label value must be exactly a sha256 hex digest —
+	# anything else (tool error text, empty) fails loud before it could ever
+	# reach the generated YAML.
+	case "${cfg_sha}" in
+		*[!0-9a-f]* | "") die "could not fingerprint config.yaml (unexpected digest); nothing was started." ;;
+	esac
+	[ "${#cfg_sha}" -eq 64 ] || die "could not fingerprint config.yaml (unexpected digest length); nothing was started."
 	{
 		printf 'services:\n'
 		printf '  signals:\n'
 		printf '    image: %s\n' "${IMAGE}"
 		printf '    pull_policy: missing\n'
 		printf '    restart: unless-stopped\n'
+		printf '    labels:\n'
+		printf '      com.elevarq.signals.config-sha256: "%s"\n' "${cfg_sha}"
 		printf '    environment:\n'
 		printf '      SIGNALS_ENV: prod\n'
 		printf '      SIGNALS_LISTEN_ADDR: "0.0.0.0:8081"\n'
