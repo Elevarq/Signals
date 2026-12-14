@@ -87,7 +87,7 @@ jobs:
       - name: Validate the candidate image digest (#899)
         run: bash scripts/release-gates/validate-digest.sh "${{ steps.verify.outputs.image_ref }}" image
       - name: Publish the VERIFIED candidate bundle (candidate.json + verified inventory)
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: qualification-candidate-${{ inputs.release_version }}
           path: |
@@ -139,7 +139,7 @@ jobs:
           done
       - name: Upload G1/G2 evidence (always)
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: gate-evidence-g1-g2-${{ inputs.release_version }}
           path: evidence/
@@ -203,13 +203,13 @@ jobs:
             --out "evidence/gate-evidence-G4.json"
       - name: Upload G4 evidence (always)
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: gate-evidence-G4-${{ inputs.release_version }}
           path: evidence/
       - name: Upload G4 diagnostics (always)
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: gate-diagnostics-G4-${{ inputs.release_version }}
           path: ${{ github.workspace }}/gate-diagnostics
@@ -262,13 +262,13 @@ jobs:
             --out "evidence/gate-evidence-G5.json"
       - name: Upload G5 evidence (always)
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: gate-evidence-G5-${{ inputs.release_version }}
           path: evidence/
       - name: Upload G5 diagnostics (always)
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: gate-diagnostics-G5-${{ inputs.release_version }}
           path: ${{ github.workspace }}/gate-diagnostics
@@ -326,13 +326,13 @@ jobs:
             --out "evidence/gate-evidence-G6.json"
       - name: Upload G6 evidence (always)
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: gate-evidence-G6-${{ inputs.release_version }}
           path: evidence/
       - name: Upload G6 diagnostics (always)
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: gate-diagnostics-G6-${{ inputs.release_version }}
           path: ${{ github.workspace }}/gate-diagnostics
@@ -395,13 +395,13 @@ jobs:
             --out "evidence/gate-evidence-G6_PVC.json"
       - name: Upload G6_PVC evidence (always)
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: gate-evidence-G6_PVC-${{ inputs.release_version }}
           path: evidence/
       - name: Upload G6_PVC diagnostics (always)
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: gate-diagnostics-G6_PVC-${{ inputs.release_version }}
           path: ${{ github.workspace }}/gate-diagnostics
@@ -500,7 +500,7 @@ jobs:
             --out "evidence/gate-evidence-G_HELM_HET.json"
       - name: Upload G_HELM_HET evidence (always)
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: gate-evidence-G_HELM_HET-${{ inputs.release_version }}
           path: evidence/
@@ -599,7 +599,7 @@ jobs:
             --out "evidence/gate-evidence-G_CLEANROOM.json"
       - name: Upload G_CLEANROOM evidence (always)
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: gate-evidence-G_CLEANROOM-${{ inputs.release_version }}
           path: evidence/
@@ -672,7 +672,7 @@ jobs:
             --out "evidence/gate-evidence-G3.json"
       - name: Upload G3 evidence (always)
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: gate-evidence-G3-${{ inputs.release_version }}
           path: evidence/
@@ -683,7 +683,7 @@ jobs:
       # tail. Throwaway fixture creds only; the signing seed/key are never logged.
       - name: Upload G3 diagnostics (always)
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: gate-diagnostics-G3-${{ inputs.release_version }}
           path: ${{ runner.temp }}/g3-evidence
@@ -730,7 +730,7 @@ jobs:
             --out qualification-decision.json
       - name: Upload the qualification decision (consumed by promotion, #936)
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: qualification-decision-${{ inputs.release_version }}
           path: qualification-decision.json
