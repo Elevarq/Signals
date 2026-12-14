@@ -6,18 +6,14 @@ type: application
 # kept in lockstep with the released container image and bumped together at an
 # image release.
 #
-# #976 is a CHART-ONLY fix (the daemon/config schema already accepts per-target
-# `engine` and every other field the chart now renders; only the chart
-# templates changed). It is folded into the 2.0.0-beta.4 release rather than
-# floated to a new chart version: beta.4 has NOT been published as a public
-# artifact (no `v2.0.0-beta.4` git tag exists — tags stop at beta.3; beta.4 is
-# the consolidated recovery release still in preparation), so there is no
-# immutable beta.4 chart to collide with and the fix ships AS part of beta.4.
-# Candidate #9 is an INTERNAL qualification identity, not a new public beta, so
-# the public chart/appVersion stay 2.0.0-beta.4. The candidate image is NOT
-# rebuilt by this change.
-version: 2.0.0-beta.4
-appVersion: "2.0.0-beta.4"
+# 2.0.0-beta.5 (#1022, epic #1014): the Beta5 customer release — customer
+# config.yaml facade (#1015), non-root host installer (#1016), native-Linux
+# installer e2e gate (#1021), the Beta5 TLS model (system-trust #1018 +
+# per-target explicit tls:false opt-out #1028), and the diagnostic TLS-parity
+# fix (#1005). Bumped here in lockstep BEFORE the candidate build/tag, per the
+# release protocol.
+version: 2.0.0-beta.5
+appVersion: "2.0.0-beta.5"
 keywords:
   - postgresql
   - mysql

@@ -6,7 +6,56 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.0.0-beta.5] - 2026-12-14
+
 ### Added
+
+- **Customer configuration facade (`config.yaml`)** — a standalone deployment is
+  now configured with ONE customer-facing file: `defaults` (ca_file,
+  collection_interval), `export_directory`, and `databases[]` (name, engine,
+  host, database where applicable, username, optional per-target overrides).
+  Parsed directly into the in-memory configuration (no generated internal file);
+  the advanced `signals.yaml` schema is unchanged; facade-vs-advanced is decided
+  by document content, not file name. Fail-loud strict parsing; no customer
+  field names a container internal. All five engines (#1015).
+- **Non-root host installer (`signals-install.sh`)** — `up` derives its plan
+  from the same loader the daemon uses (`signalsctl print-install-plan`),
+  prompts securely for each missing database credential, provisions them as
+  mode-0600 uid-10001 files inside a Docker volume (no host chown, no secret in
+  YAML/argv/history/logs), validates CA readability and export-directory
+  writability AS the runtime uid before starting anything, and never modifies
+  customer-owned paths. `set-credential` rotates one credential; a config.yaml
+  edit is applied on the next `up` (config-sha256 service label, #1025).
+  Plan-time charset validation blocks compose injection and mis-mounts
+  (#1016).
+- **Per-target TLS opt-out (`tls: false`)** — TLS remains the secure default
+  (full certificate + hostname verification); an explicit per-target
+  `tls: false` permits an unencrypted connection to a database that does not
+  serve TLS, in every environment including production, with a clear
+  non-blocking security warning at startup and on every reload. No automatic
+  fallback in either direction; no encrypted-but-unverified mode is
+  expressible; mixed TLS and non-TLS targets coexist in one config.yaml
+  (#1028).
+- **System-trust-store TLS** — verify-full/verify-ca with no configured CA now
+  verify against the host system trust store (explicit CA files still pin
+  exactly as before); on the PostgreSQL path this is deterministic via pgx's
+  `sslrootcert=system` (#1018).
+- **Native-Linux installer end-to-end gate** — TC-CIM-01..07 execute against a
+  built image on a real Linux Docker Engine as a mandatory CI gate: mixed
+  4-target TLS/plaintext customer config, secret-leak sweep, negatives that
+  prove nothing-starts, idempotency/rotation, a real Docker-engine restart
+  recovery, a cross-uid export consumer, and a no-downgrade proof (#1021).
+
+### Fixed
+
+- **Diagnostics use the collector's effective connection security** — doctor
+  and conntest now carry the SAME root source as the collector for every
+  auth method: the pinned CA when configured (previously mTLS-only, causing
+  false doctor C4/C5 failures against private-CA targets), the system trust
+  store for no-CA verify-full, and explicitly authorized plaintext. Genuine
+  certificate failures remain visible (#1005).
+
+### Added (qualification infrastructure)
 
 - **G6 Kubernetes-PVC upgrade qualification gate** — a real kind cluster installs
   each prior version (1.9.0, beta.1, beta.2, beta.3) on a real PersistentVolumeClaim
