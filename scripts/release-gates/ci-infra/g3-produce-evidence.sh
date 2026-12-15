@@ -50,7 +50,7 @@ repo_root="$(cd "${here}/../../.." && pwd)"
 # pg_server_ready (authenticated TCP SELECT 1 as the role — no pg_isready-only
 # race). The MySQL family (mysql/mariadb/singlestore) and ClickHouse authenticate
 # over TCP via admin_sql (defined below), the single engine->client resolver, with
-# the password in MYSQL_PWD/PGPASSWORD/--password — never on the argv (the #942
+# client authentication via MYSQL_PWD/PGPASSWORD/CLICKHOUSE_PASSWORD (the #942
 # credential class). admin_sql is why SingleStore now resolves to the `singlestore`
 # client in EVERY step (the singlestoredb-dev image ships no mysql/mariadb client).
 # shellcheck source=scripts/release-gates/ci-infra/jkl-db-readiness.sh
@@ -130,10 +130,10 @@ fixture_digest() {
 #     mariadb                   -> mariadb client (mysql fallback)
 #     singlestore               -> singlestore client (image has NO mysql/mariadb)
 #     clickhouse(-replicated)   -> clickhouse-client (as signals_ro)
-#   Password travels via each client's SAFE mechanism, NEVER on argv (#942):
+#   Client authentication uses the environment (#942):
 #   PGPASSWORD / MYSQL_PWD — the singlestore client honours MYSQL_PWD too
 #   (verified against the pinned fixture), so it needs no `-p` on argv either —
-#   and clickhouse-client via --password.
+#   and ClickHouse 24.8 reads CLICKHOUSE_PASSWORD (#972).
 #
 #   Query stdout is returned on stdout; the client's stderr is PRESERVED on our
 #   stderr with credentials redacted (#970 req 2 — mandatory operations fail
@@ -144,7 +144,7 @@ fixture_digest() {
 #   Returns the client's exit status.
 admin_sql() {
   local engine="$1" db="$2" pw="$3" sql="$4" rc=0 errf
-  errf="$(mktemp)"
+  errf="$(mktemp "${g3_active_work:-${TMPDIR:-/tmp}}/client.XXXXXXXXXX")" || return 1
   case "${engine}" in
     postgresql|timescaledb)
       docker exec -e PGPASSWORD="${pw}" "${db}" \
@@ -159,16 +159,17 @@ admin_sql() {
       docker exec -e MYSQL_PWD="${pw}" "${db}" \
         singlestore -u root -N -e "${sql}" 2>"${errf}" || rc=$? ;;
     clickhouse|clickhouse-replicated)
-      docker exec "${db}" \
-        clickhouse-client --user signals_ro --password "${pw}" --query "${sql}" 2>"${errf}" || rc=$? ;;
+      CLICKHOUSE_PASSWORD="${pw}" docker exec -e CLICKHOUSE_PASSWORD "${db}" \
+        clickhouse-client --user signals_ro --query "${sql}" 2>"${errf}" || rc=$? ;;
     *) rm -f "${errf}"; echo "admin_sql: unknown engine ${engine}" >&2; return 2 ;;
   esac
   # Preserve client diagnostics (fail-loud) with credentials redacted: the plain
   # fixture password AND SingleStore's `IDENTIFIED BY PASSWORD '*<hash>'` echo.
   if [ -s "${errf}" ]; then
-    sed -e "s/${pw}/***REDACTED***/g" \
-        -e "s/IDENTIFIED BY PASSWORD '[^']*'/IDENTIFIED BY PASSWORD '***REDACTED***'/g" \
-        "${errf}" >&2
+    local line
+    while IFS= read -r line || [ -n "${line}" ]; do
+      printf '%s\n' "${line//"${pw}"/***REDACTED***}"
+    done < "${errf}" | sed -e "s/IDENTIFIED BY PASSWORD '[^']*'/IDENTIFIED BY PASSWORD '***REDACTED***'/g" >&2
   fi
   rm -f "${errf}"
   return "${rc}"
@@ -228,23 +229,30 @@ verify_least_priv() {
   esac
 }
 
+# The runner owns its exchange. The candidate joins the runner group and
+# its 0640 ZIP inherits that group through the setgid directory.
+prepare_g3_exchange() {
+  local gid
+  gid="$(id -g)" || return 1
+  [ "$gid" -gt 0 ] || { echo "G3 producer requires a non-root runner group" >&2; return 1; }
+  chgrp "$gid" "$1" && chmod 2770 "$1"
+}
+
 # run_candidate_collect runs the candidate daemon on $net against the one-target
 # config in $work/signals.yaml (as the image's own uid — no chmod 0777, no root),
 # triggers one collect, waits for the export ZIP, extracts the FULL export, and
 # preserves raw artifacts. Every mandatory step is fatal.
 run_candidate_collect() {
   local work="$1" net="$2" pw="$3" leg="$4"
-  local sig="g3sig-$$" exportdir="${work}/export-zips"
+  local sig="g3sig-${g3_run_key:?}" exportdir="${work}/export-zips"
   local rawdir="${G3_EVIDENCE_DIR}/raw/${leg}"
-  mkdir -p "${exportdir}" "${work}/data" "${work}/export" "${rawdir}"
+  mkdir -p "${exportdir}" "${work}/data" "${work}/export" "${rawdir}" || return 1
+  prepare_g3_exchange "${exportdir}" || return 1
   # #943: the per-leg config was written by the caller; ensure it is readable by
   # the candidate's runtime uid (10001) regardless of the ambient umask — there is
   # NO secret in it (the DB password is supplied via SIGNALS_TARGET_PW env). This
   # makes consecutive legs robust to any restrictive umask. Mirrors #950 (G5).
-  chmod 0644 "${work}/signals.yaml"
-  # Use the documented runtime identity: the mounted dirs are owned by the
-  # candidate's uid (10001), NOT world-writable. This honours the storage
-  # contract instead of bypassing it with chmod 0777.
+  chmod 0644 "${work}/signals.yaml" || return 1
   # Pin the candidate's snapshot-signing identity to a KNOWN key so the
   # independent verifier can pin --pubkey (SIGNALS_EXPECTED_SIGNING_PUBKEY). The
   # 32-byte Ed25519 seed (hex) comes from the SIGNALS_SNAPSHOT_SIGNING_SEED secret;
@@ -260,13 +268,13 @@ run_candidate_collect() {
   # read the mounted config -> "permission denied" -> "daemon not reachable"
   # (PG14 passed because its config was written before the leaked umask). The seed
   # file itself stays 0600 (it is the only secret).
-  ( umask 077; printf '%s' "${SIGNALS_SNAPSHOT_SIGNING_SEED}" > "${work}/export-signing.key" )
-  sudo chown -R "${SIGNALS_UID}:${SIGNALS_UID}" "${exportdir}" "${work}/data" "${work}/export-signing.key" || return 1
-  docker rm -f "${sig}" >/dev/null 2>&1 || true
-  docker run -d --name "${sig}" --network "${net}" --user "${SIGNALS_UID}:${SIGNALS_UID}" \
+  ( umask 077; printf '%s' "${SIGNALS_SNAPSHOT_SIGNING_SEED}" > "${work}/export-signing.key" ) || return 1
+  sudo chown "${SIGNALS_UID}:${SIGNALS_UID}" "${work}/data" "${work}/export-signing.key" || return 1
+  SIGNALS_TARGET_PW="${pw}" docker run -d --name "${sig}" --network "${net}" \
+    --user "${SIGNALS_UID}:${SIGNALS_UID}" --group-add "$(id -g)" \
     -e SIGNALS_API_TOKEN="${TOKEN}" -e SIGNALS_ENV=dev \
     -e SIGNALS_ALLOW_INSECURE_PG_TLS=true -e SIGNALS_LISTEN_ADDR=0.0.0.0:8081 \
-    -e SIGNALS_TARGET_PW="${pw}" \
+    -e SIGNALS_TARGET_PW \
     -e SIGNALS_EXPORT_SIGNING_KEY=/etc/signals/export-signing.key \
     -v "${work}/signals.yaml:/etc/signals/signals.yaml:ro" \
     -v "${work}/export-signing.key:/etc/signals/export-signing.key:ro" \
@@ -452,20 +460,63 @@ PY
   echo "placed leg evidence: ${legdir} server=${server_version}"
 }
 
+# The matrix is sequential within the G3 process. Keep the active fixture
+# outside the call stack so even an early shell exit can release it.
+g3_active_work=""
+g3_cleanup() {
+  local work="$g3_active_work"
+  [ -n "$work" ] || return 0
+  local key="${g3_run_key:?}"
+  docker rm -fv "g3sig-$key" >/dev/null 2>&1 || true
+  if [ "$g3_kind" = replicated ]; then
+    CH_CLUSTER_PREFIX="g3-cluster-$key" COMPOSE_PROJECT_NAME="g3-cluster-$key" \
+      bash "${repo_root}/scripts/clickhouse-cluster-fixture.sh" down || echo "G3 fixture teardown failed" >&2
+  else
+    docker rm -fv "g3db-$key" >/dev/null 2>&1 || true
+    docker network rm "g3-net-$key" >/dev/null 2>&1 || true
+  fi
+  sudo rm -rf -- "${work:?}" || return 1
+  g3_active_work=""
+}
+
+# Only install process-wide traps at the two entry points. Sourcing this
+# library from the fixture self-tests must not replace their own cleanup.
+g3_install_cleanup() {
+  trap g3_cleanup EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+}
+
+g3_fixture() {
+  local work rc=0
+  [ -z "$g3_active_work" ] || { echo "G3 fixture cleanup incomplete" >&2; return 1; }
+  g3_kind="$1"
+  shift
+  work="$(mktemp -d "${TMPDIR:-/tmp}/signals-g3.XXXXXXXXXX")" || return 1
+  [ -d "$work" ] && [[ ${work##*/} =~ ^signals-g3\.[a-zA-Z0-9]{10}$ ]] ||
+    { echo "G3 producer: invalid fixture workspace" >&2; return 1; }
+  g3_run_key="$(printf '%s' "${work##*.}" | tr '[:upper:]' '[:lower:]')" || return 1
+  g3_active_work="$work"
+  "$@" "$work" || rc=$?
+  g3_cleanup || return 1
+  return "$rc"
+}
+
 produce_leg() {
+  g3_fixture single produce_single_fixture "$@"
+}
+
+produce_single_fixture() {
   local engine="$1" label="$2" image="$3" port="$4"
   local leg="${engine}-${label}"
   local rec="${G3_EVIDENCE_DIR}/${engine}-${label}.json"
-  local work net db fam cfg_engine pw="pw" server_version="" fixture="" tsdb_version=""
-  work="$(mktemp -d)"
-  net="g3-${engine}-${label//[.\/]/_}"
-  db="g3db-$$"
+  local work="$5" net db fam cfg_engine pw="pw" server_version="" fixture="" tsdb_version=""
+  net="g3-net-$g3_run_key"
+  db="g3db-$g3_run_key"
   fam="$(wire_family "${engine}")" || return 1
-  cfg_engine="$(config_engine "${engine}")"
-  # shellcheck disable=SC2064
-  trap "docker rm -f '${db}' 'g3sig-$$' >/dev/null 2>&1 || true; docker network rm '${net}' >/dev/null 2>&1 || true; sudo rm -rf '${work}' || true" RETURN
-
-  docker network create "${net}" >/dev/null 2>&1 || true
+  cfg_engine="$(config_engine "${engine}")" || return 1
+  docker network create "${net}" >/dev/null || return 1
 
   case "${fam}" in
     pg)
@@ -543,8 +594,8 @@ produce_leg() {
       fi
       ;;
     ch)
-      docker run -d --name "${db}" --network "${net}" \
-        -e CLICKHOUSE_USER=signals_ro -e CLICKHOUSE_PASSWORD="${pw}" \
+      CLICKHOUSE_PASSWORD="${pw}" docker run -d --name "${db}" --network "${net}" \
+        -e CLICKHOUSE_USER=signals_ro -e CLICKHOUSE_PASSWORD \
         -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=0 "${image}" >/dev/null || return 1
       local ready=""
       for _ in $(seq 1 45); do [ -n "$(admin_sql "${engine}" "${db}" "${pw}" "SELECT 1" 2>/dev/null)" ] && { ready=1; break; }; sleep 2; done
@@ -563,8 +614,8 @@ produce_leg() {
       # both tables exist + carry rows before the candidate collects. Mirrors the
       # replicated leg, which seeds+queries. Fallback to the built-in default user if
       # signals_ro lacks SYSTEM FLUSH. Fail loud if the logs cannot be warmed.
-      docker exec "${db}" clickhouse-client --user signals_ro --password "${pw}" --query "SELECT count() FROM system.tables" >/dev/null 2>&1 || true
-      docker exec "${db}" clickhouse-client --user signals_ro --password "${pw}" --query "SYSTEM FLUSH LOGS" 2>/dev/null \
+      admin_sql "${engine}" "${db}" "${pw}" "SELECT count() FROM system.tables" >/dev/null || return 1
+      admin_sql "${engine}" "${db}" "${pw}" "SYSTEM FLUSH LOGS" \
         || docker exec "${db}" clickhouse-client --query "SYSTEM FLUSH LOGS" \
         || { echo "G3 producer: ${leg} could not SYSTEM FLUSH LOGS to warm system.query_log" >&2; return 1; }
       ;;
@@ -616,13 +667,14 @@ YAML
 # ch1 + ch2 with a ReplicatedMergeTree) and runs the candidate against ch1.
 # FATAL: a single-node substitute is never accepted.
 produce_replicated_clickhouse() {
+  g3_fixture replicated produce_replicated_fixture
+}
+
+produce_replicated_fixture() {
   local label="24.8"
   local rec="${G3_EVIDENCE_DIR}/clickhouse-replicated-${label}.json"
-  local work; work="$(mktemp -d)"
-  local prefix="g3-ch-cluster"
-  export CH_CLUSTER_PREFIX="${prefix}"
-  # shellcheck disable=SC2064
-  trap "bash '${repo_root}/scripts/clickhouse-cluster-fixture.sh' down >/dev/null 2>&1 || true; docker rm -f 'g3sig-$$' >/dev/null 2>&1 || true; sudo rm -rf '${work}' || true" RETURN
+  local work="$1" prefix="g3-cluster-$g3_run_key"
+  local -x CH_CLUSTER_PREFIX="$prefix" COMPOSE_PROJECT_NAME="$prefix"
 
   bash "${repo_root}/scripts/clickhouse-cluster-fixture.sh" up || { echo "G3 producer: replicated ClickHouse cluster failed to start" >&2; return 1; }
   bash "${repo_root}/scripts/clickhouse-cluster-fixture.sh" verify || { echo "G3 producer: replicated ClickHouse did not reach 2 replicas + ReplicatedMergeTree" >&2; return 1; }
@@ -672,6 +724,7 @@ main() {
   : "${G3_EVIDENCE_DIR:?G3 producer requires G3_EVIDENCE_DIR}"
   mkdir -p "${G3_EVIDENCE_DIR}" "${G3_EVIDENCE_DIR}/raw"
 
+  g3_install_cleanup
   local fail=0 row engine label image port
   for row in "${MATRIX[@]}"; do
     IFS='|' read -r engine label image port <<<"${row}"

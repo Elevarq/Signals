@@ -166,7 +166,8 @@ fi
 
 # 9) cleanup of the container-owned fixture temp dir must be a scoped sudo rm of the
 #    mktemp dir (the candidate writes signals.db as uid 10001), never a broad chmod.
-if printf '%s' "$code" | grep -qE "sudo rm -rf '..work.'" \
+# shellcheck disable=SC2016  # require the literal nonempty-path guard
+if printf '%s' "$code" | grep -Fq 'sudo rm -rf -- "${work:?}"' \
    && ! printf '%s' "$code" | grep -qE 'chmod -R 0?777|chmod -R a\+rwx'; then
   ok "G3 producer cleans the fixture temp dir with scoped 'sudo rm -rf \${work}' (no broad chmod)"
 else
@@ -205,6 +206,8 @@ if [ -n "${residual_bare}" ]; then
 else
   ok "G3 producer does not invoke the bare 'signalsctl ... collect' as the trigger (#975)"
 fi
+
+bash "${here}/g3-fixture-safety-test.sh" || bad "G3 fixture lifecycle or ClickHouse credentials"
 
 echo "G3-PRODUCER-READINESS TEST: ${pass} passed, ${fail} failed"
 [ "${fail}" = 0 ] || exit 1
