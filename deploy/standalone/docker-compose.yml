@@ -51,10 +51,8 @@ services:
       - ./credentials:/run/signals/credentials:ro
       # Internal store — named volume under the share-group model (RID-R005).
       - signals-data:/data:nocopy
-      # The exchange: a host directory (absolute path in .env) OR the named
-      # volume `signals-exchange`, mounted at the config.yaml
-      # fixed container path. Only the source is configurable.
-      - ${SIGNALS_EXCHANGE_SOURCE:-signals-exchange}:/srv/signals/exchange
+      # To share a dedicated host directory use compose.bind.yaml.
+      - signals-exchange:/srv/signals/exchange
     ports:
       # Host loopback only — the API is never published on a routable
       # interface by default.
@@ -76,7 +74,7 @@ services:
       uid: "${SIGNALS_UID:-10001}"
       gid: "${SIGNALS_GID:-10001}"
       share: "${ELEVARQ_SHARE_GID:-2000}"
-      source: "${SIGNALS_EXCHANGE_SOURCE:-signals-exchange}"
+      source: "volume"
     entrypoint: ["/bin/sh", "-euc"]
     command:
       # Idempotent + non-destructive: every change is test-before-set, so a
@@ -89,13 +87,13 @@ services:
           [ "$${#v}" -le 10 ] && [ "$$v" -le 2147483647 ] || { echo "exchange-init: ID out of range" >&2; exit 1; }
         done
         case "$$source" in
-          signals-exchange|/?*) ;;
-          *) echo "exchange-init: invalid exchange source. Use signals-exchange or a dedicated absolute host directory" >&2; exit 1 ;;
+          volume|bind) ;;
+          *) echo "exchange-init: invalid exchange source" >&2; exit 1 ;;
         esac
         # Only provision the project-owned volume. The administrator grants
         # access on existing bind mounts. Never change their ownership or mode.
         set -- /provision/data
-        if [ "$$source" = signals-exchange ]; then
+        if [ "$$source" = volume ]; then
           set -- "$$@" /provision/exchange
         fi
         for d in "$$@"; do
@@ -114,13 +112,13 @@ services:
           [ "$$(stat -c %u:%g "$$f")" = "$$uid:$$gid" ] || chown "$$uid:$$gid" "$$f"
           [ "$$(stat -c %a "$$f")" = "600" ] || chmod 0600 "$$f"
         done
-        if [ "$$source" = signals-exchange ]; then
+        if [ "$$source" = volume ]; then
           echo EXCHANGE-READY
         else
           echo "BIND-UNCHANGED. Check access as the selected user before startup."
         fi
     volumes:
-      - ${SIGNALS_EXCHANGE_SOURCE:-signals-exchange}:/provision/exchange
+      - signals-exchange:/provision/exchange
       - signals-data:/provision/data
       - ./credentials:/provision/credentials
 
@@ -133,7 +131,7 @@ services:
     network_mode: none
     cap_drop: [ALL]
     volumes:
-      - ${SIGNALS_EXCHANGE_SOURCE:-signals-exchange}:/in:ro
+      - signals-exchange:/in:ro
     entrypoint: ["/bin/sh", "-euc"]
     command:
       - |
@@ -146,13 +144,16 @@ services:
           unzip -p "$$file" query_results.ndjson > /tmp/results
           test -s /tmp/results || { echo "No successful payloads in $$file" >&2; exit 1; }
           echo "$$file"
-          grep -Eo '"(target_name|engine|collection_status)":"[^"]+"' /tmp/meta
+          unzip -p "$$file" snapshots.ndjson > /tmp/snapshot
+          for key in target_name engine collection_status; do
+            grep -Eo "\"$$key\":\"[^\"]+\"" /tmp/meta
+          done
+          grep -Eo '"id":"[^"]+"' /tmp/snapshot
+          grep -Eo '"collected_at":"[^"]+"' /tmp/snapshot
         done
     environment:
       writer: "${SIGNALS_UID:-10001}"
 
 volumes:
   signals-data:
-  # Used only when SIGNALS_EXCHANGE_SOURCE is left at its default (named
-  # volume). With a host-directory exchange this volume is simply unused.
   signals-exchange:

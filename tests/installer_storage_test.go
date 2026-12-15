@@ -16,6 +16,13 @@ func TestInstallerStorageSafeguards(t *testing.T) {
 set -eu
 case "$*" in
   "compose version") exit 0 ;;
+  "volume ls"*) printf 'signals-data\nsignals-credentials\n'; exit 0 ;;
+  "volume inspect"*)
+    case "$CASE" in
+      "other install") echo '/different:4242:4250:7700' ;;
+      "resume") echo "$PWD:4242:4250:7700" ;;
+    esac
+    exit 0 ;;
   *"signalsctl print-install-plan"*)
     printf 'SIGNALS_PLAN_EXPORT_DIRECTORY=%s\nSIGNALS_PLAN_CA_FILES=\nSIGNALS_PLAN_CREDENTIAL_REFS=\n' "$PWD"
     exit 0 ;;
@@ -42,6 +49,9 @@ esac
 		name, image, user, group, share, want string
 		up                                    bool
 	}{
+		{"other install", "signals:test", "4242", "4250", "7700", "existing volume", false},
+		{"lost state", "signals:test", "4242", "4250", "7700", "existing volume", true},
+		{"resume", "signals:test", "4242", "4250", "7700", "", true},
 		{"no image", "", "", "", "", "SIGNALS_IMAGE", true},
 		{"omit custom identity", "signals:test", "", "", "", "installed identity", false},
 		{"changed uid", "signals:test", "1111", "4250", "7700", "installed identity", true},
@@ -71,7 +81,7 @@ esac
 			write("creds/db", []byte("previous"))
 			if tc.name == "legacy upgrade" {
 				write(".signals/docker-compose.yml", []byte("services:\n  signals:\n    volumes:\n      - signals-data:/data\n"))
-			} else if tc.image != "" {
+			} else if tc.image != "" && tc.name != "lost state" && tc.name != "resume" {
 				write(".signals/docker-compose.yml", []byte("services:\n  signals:\n    user: \"4242:4250\"\n    group_add:\n      - \"7700\"\n"))
 			}
 			args := []string{"./signals-install.sh", "set-credential", "db"}

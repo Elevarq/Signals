@@ -83,7 +83,10 @@ the Amazon EBS CSI add-on and an encrypted `gp3` class; the complete Marketplace
 procedure is in
 [`docs/marketplace/install-from-aws-marketplace.md`](../../../docs/marketplace/install-from-aws-marketplace.md).
 
-The pod runs as UID/GID 10001 and applies `fsGroup: 10001` with
+Choose positive numeric `securityContext.runAsUser`, `runAsGroup` and
+`fsGroup` before provisioning. Use the shared storage group for `fsGroup`.
+Keep the same identity for a retained store with private files. By default
+the pod runs as UID/GID 10001 and applies `fsGroup: 10001` with
 `fsGroupChangePolicy: OnRootMismatch`, so a freshly provisioned volume is
 writable without running the application container as root. Disabling
 `persistence.enabled` uses `emptyDir` and loses the database and snapshots when
