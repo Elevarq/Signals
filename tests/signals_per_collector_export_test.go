@@ -153,8 +153,11 @@ func TestPerCollectorExportSkippedRunHasStub(t *testing.T) {
 		Status:      "skipped",
 		Reason:      "config_disabled",
 	}
-	if err := store.InsertQueryRunBatch([]db.QueryRun{skipRun}, nil); err != nil {
-		t.Fatalf("InsertQueryRunBatch: %v", err)
+	// R094.1: as in production, every run belongs to a captured source.
+	snap := db.Snapshot{ID: skipRun.SnapshotID, TargetID: targetID, CollectedAt: now, Payload: json.RawMessage(`{}`),
+		SourceHost: "h", SourcePort: 5432, SourceDB: "d", SourceUser: "u"}
+	if err := store.InsertCollectionAtomic(snap, []db.QueryRun{skipRun}, nil); err != nil {
+		t.Fatalf("InsertCollectionAtomic: %v", err)
 	}
 
 	builder := export.NewBuilder(store, "test-instance-id")
@@ -210,8 +213,12 @@ func TestPerCollectorExportLatestRunWins(t *testing.T) {
 		{RunID: older.ID, Payload: oldPayload, Compressed: oldComp, SizeBytes: oldSize},
 		{RunID: newer.ID, Payload: newPayload, Compressed: newComp, SizeBytes: newSize},
 	}
-	if err := store.InsertQueryRunBatch([]db.QueryRun{older, newer}, results); err != nil {
-		t.Fatalf("InsertQueryRunBatch: %v", err)
+	for i, run := range []db.QueryRun{older, newer} {
+		snap := db.Snapshot{ID: run.SnapshotID, TargetID: targetID, CollectedAt: run.CollectedAt, Payload: json.RawMessage(`{}`),
+			SourceHost: "h", SourcePort: 5432, SourceDB: "d", SourceUser: "u"}
+		if err := store.InsertCollectionAtomic(snap, []db.QueryRun{run}, []db.QueryResult{results[i]}); err != nil {
+			t.Fatalf("InsertCollectionAtomic: %v", err)
+		}
 	}
 
 	builder := export.NewBuilder(store, "test-instance-id")

@@ -122,6 +122,18 @@ set; otherwise it is a no-op (existing behaviour unchanged).
   (operator/forensic) is unchanged: it keeps the multi-snapshot default and
   `--all` scopes.
 
+  Before collapsing, validate that every selected run belongs to the
+  requested target and one captured source and engine (R084, R094.1,
+  MERC-R009). A missing or ambiguous identity, an empty scope, or a target
+  with a changed connection and no matching latest snapshot must produce
+  a delivery error for that target without publishing a file (#1041).
+  The daemon compares the captured host, port, database, user and engine to
+  the enabled configuration at delivery time, including before the first
+  successful collection at startup or after a reload. The persisted targets
+  table may still describe the previous configuration. Other targets continue
+  under SE-R015. Collection policy metadata aggregates every contributing
+  snapshot before collapse (CTP-R002), even if only one snapshot ID is emitted.
+
 ## Invariants
 
 - **SE-INV-01** — Scheduled export never changes what is collected or stored,
@@ -160,6 +172,18 @@ set; otherwise it is a no-op (existing behaviour unchanged).
   carrying the latest run of every collector (no coverage dropped). Contrast:
   the bare default scope over the same store yields `> 1` distinct
   `snapshot_id`.
+
+- **SE-AC-10 (retargeting, #1041)** — Collect A, reuse its name for B and
+  collect overlapping and disjoint queries on two cadences. Repeat with a
+  changed database and a changed engine, then reopen the store. Verify the
+  scheduled ZIP signature, identity, single snapshot, run IDs and payloads.
+  Only B's latest observations from both cadences may appear. A's explicit
+  snapshot still identifies A. Before B has any evidence, a changed
+  connection must fail delivery and leave no artifact. A scope without a
+  captured identity must also fail closed. Repeat at startup and after reload
+  before an upsert and after a failed first collection, including an engine-only
+  change. With mixed sensitivity and unsafe policy across two contributing
+  cycles, the signed archive must report both policies as mixed.
 
 ## S3 destination (#472)
 

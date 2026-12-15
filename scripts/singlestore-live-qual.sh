@@ -57,28 +57,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# run_daemon <db> <poll> <min> <seconds> — start the real daemon against the live
-# SingleStore for <seconds>, then stop it cleanly.
-run_daemon() {
-  local dbpath="$1" poll="$2" min="$3" seconds="$4"
-  SS_RO_PASSWORD='signals_ro_pw' \
-  SIGNALS_DB_PATH="${dbpath}" \
-  SIGNALS_POLL_INTERVAL="${poll}" \
-  SIGNALS_MIN_SNAPSHOT_INTERVAL="${min}" \
-  SIGNALS_API_TOKEN="${TOKEN}" \
-  SIGNALS_LISTEN_ADDR="${ADDR}" \
-  SIGNALS_ALLOW_INSECURE_PG_TLS='true' \
-    "${BIN}" --config "${CONFIG}" > "${WORK}/daemon.log" 2>&1 &
-  DAEMON_PID=$!
-  local waited=0
-  while [ "${waited}" -lt "${seconds}" ]; do
-    kill -0 "${DAEMON_PID}" 2>/dev/null || { cat "${WORK}/daemon.log"; die "daemon exited early"; }
-    sleep 2; waited=$((waited + 2))
-  done
-  kill -TERM "${DAEMON_PID}" 2>/dev/null || true
-  wait "${DAEMON_PID}" 2>/dev/null || true
-  DAEMON_PID=""
-}
+# shellcheck source=scripts/live-qual-cadence.sh
+source "${REPO_ROOT}/scripts/live-qual-cadence.sh"
 
 wait_health() {
   local waited=0

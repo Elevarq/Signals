@@ -14,7 +14,10 @@ package collector
 
 import (
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/elevarq/signals/internal/db"
@@ -73,6 +76,9 @@ func TestClickHouseLiveCadenceQualification(t *testing.T) {
 		if err == nil && len(snaps) <= before {
 			t.Errorf("restart did not append: before=%d after=%d", before, len(snaps))
 		}
+	}
+	if t.Failed() {
+		return
 	}
 	t.Logf("cadence qualification OK: %d independent snapshots, all collectors status=success", len(snaps))
 }
@@ -133,5 +139,34 @@ func TestClickHouseLiveExportReconciliation(t *testing.T) {
 			}
 			t.Logf("semantic contract validated for %s (%s): emitted values are faithful", c.CollectorID, c.Level)
 		}
+	}
+}
+
+// TC-CHLQ-06: run the actual live verifier against a private copy of the
+// producer store. Inject the same final-cycle failure observed during shutdown.
+func TestClickHouseLiveCadenceRejectsFailedFinalCollector(t *testing.T) {
+	path := os.Getenv("CH_QUAL_CADENCE_DB")
+	if path == "" {
+		t.Skip("run via scripts/clickhouse-live-qual.sh")
+	}
+	store := openClickHouseStore(t, path)
+	scratch := filepath.Join(t.TempDir(), "negative.db")
+	if _, err := store.SQL().Exec("VACUUM INTO ?", scratch); err != nil {
+		t.Fatal(err)
+	}
+	negative := openClickHouseStore(t, scratch)
+	if _, err := negative.SQL().Exec(`UPDATE query_runs SET status='failed', reason='execution_error'
+        WHERE query_id='clickhouse_query_log_v1' AND snapshot_id=(
+          SELECT id FROM snapshots ORDER BY collected_at DESC, id DESC LIMIT 1)`); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command(os.Args[0], "-test.v", "-test.run=^TestClickHouseLiveCadenceQualification$")
+	cmd.Env = append(os.Environ(), "CH_QUAL_CADENCE_DB="+scratch)
+	output, err := cmd.CombinedOutput()
+	log := string(output)
+	if err == nil || !strings.Contains(log, `clickhouse_query_log_v1 status="failed"`) ||
+		strings.Contains(log, "cadence qualification OK") {
+		t.Fatalf("failed final collector must fail without a success message, got %v: %s", err, log)
 	}
 }
