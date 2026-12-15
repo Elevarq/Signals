@@ -318,6 +318,7 @@ func run() error {
 			}
 		} else {
 			se = export.NewScheduledExporter(exporter, cfg.Signals.ExportDest, instanceID, nil, slog.Warn)
+			se.SetStagingDir(filepath.Dir(cfg.Database.Path))
 			// #385 — bound the export directory (0/0 = unbounded, pre-#385 default).
 			se.SetRetention(cfg.Signals.ExportRetentionDays, cfg.Signals.ExportMaxFiles)
 			slog.Info("scheduled auto-export enabled (one file per database)", "dest", cfg.Signals.ExportDest, "cadence", "per collection cycle")

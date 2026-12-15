@@ -77,7 +77,7 @@ type blockingWriter struct {
 }
 
 func (b *blockingWriter) LatestTargetIDs() ([]int64, error) { return b.ids, nil }
-func (b *blockingWriter) WriteTo(w io.Writer, _ Options) error {
+func (b *blockingWriter) WriteToCtx(_ context.Context, w io.Writer, _ Options) error {
 	b.entered <- struct{}{}
 	<-b.release
 	_, _ = w.Write([]byte("PK\x03\x04"))

@@ -702,9 +702,10 @@ exports take a shared read lock; the destructive retention deletes
 exclusive write lock. Consequences:
 
 - Multiple exports run concurrently (shared lock).
-- A retention cycle that fires during an export waits for the export
-  to complete; an export that starts while retention is running waits
-  for retention to finish. Both operations are short-lived in practice.
+- A retention cycle waits for the consistent export read sequence to
+  complete. An export that starts while retention runs waits for it to
+  finish. Scheduled directory delivery must release the lock before
+  writing any archive bytes to customer storage (SE-R016, #1045).
 - Concurrent collection commits are **not** serialised against
   exports: they only **add** rows, so an export reading "old state"
   before a commit remains internally consistent (no tear).

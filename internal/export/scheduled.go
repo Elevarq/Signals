@@ -30,7 +30,7 @@ import (
 // that have a stored snapshot. *Builder satisfies it; tests substitute a
 // fake so ExportLatest is exercised without a database.
 type snapshotSource interface {
-	WriteTo(w io.Writer, opts Options) error
+	WriteToCtx(ctx context.Context, w io.Writer, opts Options) error
 	LatestTargetIDs() ([]int64, error)
 }
 
@@ -42,7 +42,11 @@ type ScheduledExporter struct {
 	builder snapshotSource
 	// dest is the local destination directory in filesystem mode. In S3 mode
 	// (s3 != nil) it is empty and exports are uploaded via the sink instead.
-	dest string
+	dest     string
+	stageDir string
+	// wrapHandoff is nil outside tests. It lets a test stall the real
+	// destination file independently of the local store and ZIP builder.
+	wrapHandoff func(io.Writer) io.Writer
 	// s3, when non-nil, routes each per-database export ZIP to an S3 prefix
 	// with PutObject only (#472). It is the native Cloud delivery path; the
 	// filesystem behaviour is unchanged when s3 is nil.
@@ -86,6 +90,13 @@ func (e *ScheduledExporter) SetDeliveryTimeout(d time.Duration) {
 	e.deliveryTimeout = d
 }
 
+// SetStagingDir selects local scratch space for one private signed archive.
+// The daemon uses the SQLite directory, which stays writable with a read-only
+// root filesystem. An empty path selects the OS temporary directory.
+func (e *ScheduledExporter) SetStagingDir(dir string) {
+	e.stageDir = dir
+}
+
 // SetAfterDelivery registers a callback invoked with each background delivery's
 // result (#721). cmd/signals uses it to log success/failure; tests use it to
 // await and assert the bounded background delivery.
@@ -121,6 +132,14 @@ func (e *ScheduledExporter) Deliver(parent context.Context) bool {
 		defer e.deliverMu.Unlock()
 		ctx, cancel := context.WithTimeout(parent, timeout)
 		defer cancel()
+		// A filesystem syscall can outlive the deadline. Surface expiry now
+		// and keep the single-flight slot until the worker actually exits.
+		stop := context.AfterFunc(ctx, func() {
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				e.logf("scheduled export: delivery deadline exceeded", "dest", e.destLabel())
+			}
+		})
+		defer stop()
 		paths, err := e.ExportLatest(ctx)
 		if e.afterDelivery != nil {
 			e.afterDelivery(paths, err)
@@ -338,7 +357,7 @@ func (e *ScheduledExporter) exportOne(ctx context.Context, targetID int64) (stri
 	// partial object — so no temp-file + rename is needed.
 	if e.s3 != nil {
 		var buf bytes.Buffer
-		if err := e.builder.WriteTo(&buf, opts); err != nil {
+		if err := e.builder.WriteToCtx(ctx, &buf, opts); err != nil {
 			return "", fmt.Errorf("write: %w", err)
 		}
 		// #494: opt-in date-partitioned key `<prefix>/YYYY/MM/DD/<file>`.
@@ -367,7 +386,11 @@ func (e *ScheduledExporter) exportOne(ctx context.Context, targetID int64) (stri
 	if err != nil {
 		return "", fmt.Errorf("create temp: %w", err)
 	}
-	werr := e.builder.WriteTo(f, opts)
+	var dest io.Writer = f
+	if e.wrapHandoff != nil {
+		dest = e.wrapHandoff(dest)
+	}
+	werr := e.writeDirectory(ctx, dest, opts)
 	cerr := f.Close()
 	if werr != nil {
 		_ = os.Remove(tmp)
@@ -376,6 +399,11 @@ func (e *ScheduledExporter) exportOne(ctx context.Context, targetID int64) (stri
 	if cerr != nil {
 		_ = os.Remove(tmp)
 		return "", fmt.Errorf("close: %w", cerr)
+	}
+	// Cancellation can arrive while closing the temporary file.
+	if err := ctx.Err(); err != nil {
+		_ = os.Remove(tmp)
+		return "", err
 	}
 	if err := os.Rename(tmp, final); err != nil {
 		_ = os.Remove(tmp)
@@ -389,4 +417,46 @@ func (e *ScheduledExporter) exportOne(ctx context.Context, targetID int64) (stri
 		return "", fmt.Errorf("chmod handoff 0644: %w", err)
 	}
 	return final, nil
+}
+
+// writeDirectory isolates R110's consistent store reads from the handoff
+// filesystem (#1045). Stage one target at a time, streaming both legs. No
+// destination write can hold up retention, even if it blocks in the kernel.
+func (e *ScheduledExporter) writeDirectory(ctx context.Context, dest io.Writer, opts Options) (err error) {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	stage, err := os.CreateTemp(e.stageDir, ".signals-stage-*")
+	if err != nil {
+		return fmt.Errorf("create local export stage: %w", err)
+	}
+	defer func() { err = errors.Join(err, stage.Close()) }()
+	// CreateTemp uses 0600. Unlink before writing any data so even an
+	// abrupt process exit reclaims the private archive on descriptor close.
+	if err := os.Remove(stage.Name()); err != nil {
+		return fmt.Errorf("unlink local export stage: %w", err)
+	}
+	if err := e.builder.WriteToCtx(ctx, deliveryWriter{ctx, stage}, opts); err != nil {
+		return fmt.Errorf("build local export: %w", err)
+	}
+	// WriteToCtx finalized the ZIP and released the export lock.
+	if _, err := stage.Seek(0, io.SeekStart); err != nil {
+		return fmt.Errorf("rewind local export: %w", err)
+	}
+	if _, err := io.Copy(deliveryWriter{ctx, dest}, stage); err != nil {
+		return fmt.Errorf("copy staged export: %w", err)
+	}
+	return ctx.Err()
+}
+
+type deliveryWriter struct {
+	ctx context.Context
+	w   io.Writer
+}
+
+func (w deliveryWriter) Write(p []byte) (int, error) {
+	if err := w.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return w.w.Write(p)
 }
