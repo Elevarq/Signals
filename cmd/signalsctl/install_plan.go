@@ -40,9 +40,8 @@ func printInstallPlanCmd() *cobra.Command {
 			"readable, and the shared-storage export_directory. No secret value is\n" +
 			"read or printed. --format json (default) or sh (eval-able, safely\n" +
 			"single-quoted). Spec: customer-install-mechanism.md (#1016).",
-		Args:          cobra.NoArgs,
-		SilenceUsage:  true,
-		SilenceErrors: true,
+		Args:         cobra.NoArgs,
+		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			data, err := os.ReadFile(configPath)
 			if err != nil {

@@ -112,13 +112,17 @@ never silently downgrades to plaintext.
   `name→Name`, `engine→Engine`, `host→Host`, `port→Port` (engine default via
   ECONN-R001 when omitted), `database→DBName` (engine-aware per ECONN-R003),
   `username→User`. Engine must be a member of `SupportedEngines` or loading fails
-  loud (EID-R002); engine is never inferred (ECONN-R004).
+  loud (EID-R002). Engine is never inferred (ECONN-R004).
+  Accept a TCP port in 1–65535 or zero for the engine default.
 - **CCF-R004** | When a target sets no advanced auth field, its credential
   reference defaults to its `name`; an explicit `credential:` overrides the
   default. The facade maps the reference to the installer-provisioned
   `password_file` for that reference (path owned by #1016); it never embeds a
   secret value. When any advanced auth field is present, that auth method is used
-  and the `credential:` default does not apply.
+  even if an explicit reference is also present. Validate each raw target name
+  and credential reference before joining paths, including unused references.
+  Both are single filename tokens matching `[A-Za-z0-9._-]+`. Reject `.` and
+  any occurrence of `..`. Report the field and target name or index on error.
 - **CCF-R005** | TLS resolution: `defaults.ca_file`, when set, is applied as every
   target's CA (`SSLRootCertFile`) unless the target supplies its own `ca_file`,
   which overrides it for that target. The facade always sets `sslmode: verify-full`
@@ -163,7 +167,10 @@ never silently downgrades to plaintext.
   true → verify-full or false → plaintext; nothing in between exists).
 - **CCF-R006** | Strict, fail-loud parsing (extends CFG-R001): any unknown or
   misspelled field at any level of `config.yaml` is a hard error naming the
-  offending key, and a missing required field (`export_directory`, or a
+  offending key. Accept exactly one YAML document and reject a second document,
+  malformed trailing input or advanced schema keys in the facade.
+  Do not echo invalid scalar values from the YAML decoder.
+  A missing required field (`export_directory`, or a
   database's `name`/`engine`/`host`/`username`) is a hard load error naming the
   target. Whether a `credential:` reference actually has a provisioned credential
   is verified by the installer (#1016) at provision time and fails loud at connect

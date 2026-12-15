@@ -88,7 +88,13 @@ the published image contents; marketplace/registry distribution.
   — from the SAME facade loader the daemon uses, via
   `signalsctl print-install-plan` run inside the published image. The plan output
   is machine-consumable and carries no secret value, so installer and daemon can
-  never disagree about what a `config.yaml` means.
+  never disagree about what a `config.yaml` means. Before emitting either
+  output format, apply the daemon's engine port defaults, duration parsing,
+  strict validation and production TLS policy to the file. Do not load ambient
+  overrides, credentials or CA files. An invalid setting produces a nonzero
+  exit, empty stdout and an actionable diagnostic on stderr without scalar
+  values. Neither installation nor credential rotation may provision volumes,
+  prompt for passwords or change a deployment after a failed plan.
 - **CIM-R009** | Plan-time input validation. Because plan strings are consumed by
   generated Compose mount lines and become file names in the credentials volume,
   the plan fails loud — naming the offending target — on any input outside a
@@ -101,6 +107,9 @@ the published image contents; marketplace/registry distribution.
   filename, so a crafted value cannot inject a service directive (e.g.
   `user: "0:0"`), corrupt the generated YAML, silently mis-mount, or escape the
   credentials volume.
+  Apply this path alphabet to the installer directory too. Reject aliases of
+  the root directory as bind sources. Validate raw names and references before
+  path normalization per CCF-R004. A CA must be a readable regular file.
 
 ## Invariants
 

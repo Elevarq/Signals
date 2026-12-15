@@ -2,8 +2,10 @@ package config
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -151,6 +153,21 @@ func isFacadeContent(data []byte) bool {
 	return hasDatabases
 }
 
+// The YAML decoder can quote a supplied scalar in an error. Report only the
+// location and unknown field, since the same errors reach stderr and logs.
+var yamlLocation = regexp.MustCompile(`(?m)^(?:yaml: |  )?line ([0-9]+): (?:field ([A-Za-z0-9_.-]+) not found in type )?`)
+
+func customerYAMLError(err error) error {
+	m := yamlLocation.FindStringSubmatch(err.Error())
+	if m == nil {
+		return fmt.Errorf("config.yaml: invalid YAML, expected one customer configuration document")
+	}
+	if m[2] != "" {
+		return fmt.Errorf("config.yaml line %s: unknown field %q", m[1], m[2])
+	}
+	return fmt.Errorf("config.yaml line %s: check YAML syntax, field types and duplicate keys", m[1])
+}
+
 // loadCustomerConfig parses a customer config.yaml into the in-memory Config
 // (CCF-R002). It strict-decodes (fail-loud on unknown/misspelled fields,
 // CCF-R006), validates required fields naming the offending target (CCF-R006),
@@ -164,8 +181,10 @@ func loadCustomerConfig(data []byte) (Config, error) {
 	dec := yaml.NewDecoder(strings.NewReader(string(data)))
 	dec.KnownFields(true)
 	if err := dec.Decode(&cc); err != nil {
-		return cfg, fmt.Errorf("parse config.yaml: %w — reject unknown/misspelled fields; "+
-			"the customer schema is specifications/customer-config-facade.md", err)
+		return cfg, customerYAMLError(err)
+	}
+	if err := dec.Decode(&yaml.Node{}); err != io.EOF {
+		return cfg, fmt.Errorf("config.yaml: expected exactly one YAML document, remove trailing documents or invalid YAML")
 	}
 
 	if err := validateCustomer(cc); err != nil {
@@ -249,7 +268,7 @@ func loadCustomerConfig(data []byte) (Config, error) {
 		// target name and resolves to the installer-provisioned password file. The
 		// facade stores only the reference path, never a secret value (INV-CCF-02).
 		if !d.hasAdvancedAuth() {
-			ref := strings.TrimSpace(d.Credential)
+			ref := d.Credential
 			if ref == "" {
 				ref = d.Name
 			}
@@ -260,6 +279,13 @@ func loadCustomerConfig(data []byte) (Config, error) {
 	}
 
 	return cfg, nil
+}
+
+// Validate the original filename before filepath.Join can collapse it.
+var credRefPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+
+func validCredentialRef(ref string) bool {
+	return ref != "." && !strings.Contains(ref, "..") && credRefPattern.MatchString(ref)
 }
 
 // validateCustomer enforces the facade's required-field rules, naming the
@@ -282,12 +308,21 @@ func validateCustomer(cc customerConfig) error {
 		if strings.TrimSpace(d.Name) == "" {
 			return fmt.Errorf("config.yaml: %s is missing the required field 'name'", where)
 		}
+		if !validCredentialRef(d.Name) {
+			return fmt.Errorf("config.yaml: databases[%d].name must match [A-Za-z0-9._-]+ and must not be . or contain ..", i)
+		}
+		if d.Credential != "" && !validCredentialRef(d.Credential) {
+			return fmt.Errorf("config.yaml: database %q credential must match [A-Za-z0-9._-]+ and must not be . or contain ..", d.Name)
+		}
 		if _, dup := seen[d.Name]; dup {
 			return fmt.Errorf("config.yaml: duplicate database name %q", d.Name)
 		}
 		seen[d.Name] = struct{}{}
 		if strings.TrimSpace(d.Engine) == "" {
 			return fmt.Errorf("config.yaml: database %q is missing the required field 'engine'", where)
+		}
+		if d.Port < 0 || d.Port > 65535 {
+			return fmt.Errorf("config.yaml: database %q port must be 1–65535 or 0 for the engine default", where)
 		}
 		if strings.TrimSpace(d.Host) == "" {
 			return fmt.Errorf("config.yaml: database %q is missing the required field 'host'", where)

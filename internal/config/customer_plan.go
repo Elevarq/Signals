@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -51,20 +52,20 @@ var (
 	// No colon (Docker short mount syntax splits on it regardless of YAML
 	// quoting), no whitespace, no control characters, no quotes.
 	installPathPattern = regexp.MustCompile(`^/[A-Za-z0-9._/-]*$`)
-	// credRefPattern: one path-safe filename token; no separators, no
-	// whitespace, so it cannot traverse out of the volume or split in shell.
-	credRefPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	// ValidateEffective quotes invalid values (%q), including a malformed
+	// secret_ref. Keep the target, field and remediation in the diagnostic.
+	quotedPlanValue = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
 )
 
 func validateInstallPath(kind, path, target string) error {
-	if path != "/" && installPathPattern.MatchString(path) && !strings.Contains(path, "..") {
+	if filepath.Clean(path) != "/" && installPathPattern.MatchString(path) && !strings.Contains(path, "..") {
 		return nil
 	}
 	where := ""
 	if target != "" {
 		where = fmt.Sprintf(" (database %q)", target)
 	}
-	return fmt.Errorf("config.yaml: %s %q%s must be an absolute path using only letters, digits, and . _ / - (no spaces, colons, or control characters)", kind, path, where)
+	return fmt.Errorf("config.yaml: %s%s must be an absolute path below / using only letters, digits, and . _ / - (no .. or whitespace)", kind, where)
 }
 
 // CustomerInstallPlan parses a customer config.yaml with the facade loader and
@@ -84,6 +85,18 @@ func CustomerInstallPlan(data []byte) (InstallPlan, error) {
 		return InstallPlan{}, err
 	}
 
+	// CIM-R008. Check the same file semantics as startup before provisioning.
+	// A missing password file is expected at this stage. Do not resolve it.
+	if err := resolveDefaultsAndDurations(&cfg); err != nil {
+		return InstallPlan{}, fmt.Errorf("config.yaml: check defaults.collection_interval (positive duration) and max_cache_ttl (nonnegative duration), e.g. 1h")
+	}
+	if _, err := ValidateEffective("prod", cfg); err != nil {
+		msg := quotedPlanValue.ReplaceAllString(err.Error(), "[redacted]")
+		msg = strings.ReplaceAll(msg, "signals.poll_interval", "defaults.collection_interval")
+		msg = strings.ReplaceAll(msg, "dbname is required", "database is required")
+		return InstallPlan{}, fmt.Errorf("config.yaml: %s", msg)
+	}
+
 	credSet := make(map[string]struct{})
 	caSet := make(map[string]struct{})
 
@@ -98,7 +111,7 @@ func CustomerInstallPlan(data []byte) (InstallPlan, error) {
 				// filepath.Join) must fail loud, never be silently skipped.
 				return InstallPlan{}, fmt.Errorf("config.yaml: database %q resolves to credential file %q outside %s — use a credential name matching [A-Za-z0-9._-]+", t.Name, t.PasswordFile, CredentialMountDir)
 			}
-			if !credRefPattern.MatchString(ref) {
+			if !validCredentialRef(ref) {
 				return InstallPlan{}, fmt.Errorf("config.yaml: database %q: credential reference %q must match [A-Za-z0-9._-]+ (no spaces or path separators)", t.Name, ref)
 			}
 			pt.CredentialRef = ref
