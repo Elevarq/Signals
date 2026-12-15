@@ -38,15 +38,13 @@ type Discovery struct {
 	ExtensionVersions map[string]string
 }
 
-// SupportedMajors enumerates the PG majors with first-class catalog
-// support in this build. Targets running a major outside this list
-// still receive the version-agnostic catalog with a warning logged at
-// startup; targets older than the minimum are not collected from.
+// SupportedMajors enumerates PostgreSQL majors with dedicated catalog
+// support. Outside this list we still gate collectors by actual major.
 var SupportedMajors = []int{14, 15, 16, 17, 18}
 
-// MinSupportedMajor / MaxSupportedMajor define the explicit support
-// window. Outside this window the collector either refuses (below) or
-// falls back with a warning (above) — see IsSupportedMajor.
+// MinSupportedMajor / MaxSupportedMajor define the explicit
+// SQL override window. Older majors use default SQL and later majors
+// use the newest catalog. Capability gates always use the actual major.
 const (
 	MinSupportedMajor       = 14
 	MaxSupportedMajor       = 18
@@ -55,8 +53,7 @@ const (
 
 // IsSupportedMajor returns true if the major has explicit catalog
 // support, false if it's experimental (above MaxSupportedMajor) or
-// unsupported (below MinSupportedMajor). Falls within the spec's
-// "PG 14-18 supported, 19 experimental, others unsupported" model.
+// best-effort (below MinSupportedMajor). This is not an admission check.
 func IsSupportedMajor(major int) bool {
 	return major >= MinSupportedMajor && major <= MaxSupportedMajor
 }

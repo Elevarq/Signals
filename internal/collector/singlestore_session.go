@@ -147,6 +147,8 @@ func mapWireCollection(engine, snapID string, targetID int64, version, collected
 		status := "success"
 		reason := ""
 		switch {
+		case r.ObjectMissing && bestEffortLine(engine, version):
+			status, reason = "skipped", "object_missing"
 		case r.Err != "":
 			// MKR-R007: a permission-denied error on a collector that declares
 			// an elevated privilege (e.g. MV_CLUSTER_STATUS needs CLUSTER) is an
