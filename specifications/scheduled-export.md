@@ -159,6 +159,8 @@ set; otherwise it is a no-op (existing behaviour unchanged).
   target and generated UTC timestamp (for example `20261215T070603.123456789Z`).
   Ignore directories, symlinks and unrelated names. Keep the newest exports
   by filename for count limits and use modification time for age limits.
+  Use the same cleaned path for publication, inspection and removal.
+  Log an age beyond the duration range and apply only the count limit.
 
 ## Invariants
 
@@ -190,7 +192,9 @@ set; otherwise it is a no-op (existing behaviour unchanged).
   `exchange1` with identically named exports. Prune the older exports in
   `exchange[1]` by count and by age. Preserve every sibling file. In the
   exchange, leave other instances, targets, malformed names, directories
-  and symlinks intact and exclude them from the count.
+  and symlinks intact and exclude them from the count. Test different
+  modification times under a symlink followed by a parent component.
+  A 106752-day limit must preserve the new ZIP and still honor the count.
 - **SE-AC-3 (failure)** — When the export build fails or the destination is
   unwritable, no partial/temp file remains and the collection cycle
   completes normally (SE-R012/SE-R013).

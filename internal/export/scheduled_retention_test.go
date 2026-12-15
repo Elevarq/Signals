@@ -224,3 +224,59 @@ func TestScheduledExporter_Retention_OtherEntries(t *testing.T) {
 		}
 	}
 }
+
+func TestScheduledExporter_Retention_ExtremeAge(t *testing.T) {
+	dest := t.TempDir()
+	now := time.Now().UTC()
+	se := NewScheduledExporter(&fakeWriter{targetIDs: []int64{7}, payload: []byte("new")}, dest, "site", func() time.Time { return now }, nil)
+	se.SetRetention(106752, 1) // One day beyond the largest whole-day time.Duration.
+	old := filepath.Join(dest, se.exportFilenameAt(7, now.Add(-time.Hour)))
+	if err := os.WriteFile(old, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if files, err := se.ExportLatest(t.Context()); err != nil || len(files) != 1 {
+		t.Fatalf("published=%v err=%v", files, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(dest, se.exportFilenameAt(7, now))); err != nil || string(data) != "new" {
+		t.Errorf("large retention age removed the new archive: %v", err)
+	}
+	if _, err := os.Lstat(old); !os.IsNotExist(err) {
+		t.Errorf("count limit not applied: %v", err)
+	}
+}
+
+func TestScheduledExporter_Retention_PathConsistency(t *testing.T) {
+	root := t.TempDir()
+	link := filepath.Join(root, "link")
+	sub := filepath.Join(root, "other", "sub")
+	if err := os.MkdirAll(sub, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(sub, link); err != nil {
+		t.Fatal(err)
+	}
+	dest := link + "/../exchange"
+	now := time.Now().UTC()
+	se := NewScheduledExporter(&fakeWriter{}, dest, "site", func() time.Time { return now }, nil)
+	se.SetRetention(1, 0)
+	name := se.exportFilenameAt(7, now.Add(-time.Hour))
+	for _, dir := range []string{filepath.Join(root, "exchange"), filepath.Join(root, "other", "exchange")} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("original"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := now.Add(-48 * time.Hour)
+	other := filepath.Join(root, "other", "exchange", name)
+	if err := os.Chtimes(other, old, old); err != nil {
+		t.Fatal(err)
+	}
+	se.pruneTarget(7)
+	for _, path := range []string{filepath.Join(root, "exchange", name), other} {
+		if data, err := os.ReadFile(path); err != nil || string(data) != "original" {
+			t.Errorf("selection and removal used different paths: %s: %v", path, err)
+		}
+	}
+}
