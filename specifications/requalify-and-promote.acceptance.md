@@ -197,3 +197,14 @@ source or mismatched version before publication. The GitHub release uses
 the qualified build SHA even if the default branch has advanced.
 
 test: TestPromoteReleaseSource
+
+### TC-RQ-12 — Verify downloaded bytes and approved notes before publication
+
+Run the staging inventory generator on small local binary and chart fixtures.
+Apply the promotion check to that inventory and the matching SBOM. Reject
+altered binaries, chart, SBOM or SHA256SUMS, missing or additional files and
+an incomplete build even when its inventory hash matches. Reject an absent,
+empty or duplicate release heading in the candidate changelog. Verify that
+ORAS receives its token through standard input and never in its arguments.
+
+test: TestPromoteReleaseSource, TestPromoteRegistryLogin
