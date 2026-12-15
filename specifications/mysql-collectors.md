@@ -65,7 +65,7 @@ wire session, identity resolution, and persistence/export.
 | `mysql_replica_applier_status_v1` | topology | `performance_schema.replication_applier_status` | #543; replica applier state (per channel). Legitimate zero-row on a standalone (non-replica) server — a distinct state, not a failure. Native state fields preserved. |
 | `mysql_group_replication_members_v1` | topology | `performance_schema.replication_group_members` | #543; Group Replication membership + role/state. Legitimate zero-row when Group Replication is not enabled — a distinct state, not a failure. Native topology fields (host/port/role/state) preserved. |
 | `mysql_replica_lag_v1` | topology | `performance_schema.replication_connection_status` ⋈ `replication_applier_status_by_worker` | #676 (MYC-R019, corrected). Derives per-channel `replica_lag_seconds` from **unapplied** work — NOW minus the oldest in-flight applying transaction's source-commit timestamp (parallel-worker-safe), else the queued-but-unapplied backlog, else `0` when idle+caught-up (never `NOW - last_applied`, which reported transaction age). `>1971` zero-timestamp guard + `GREATEST(0,…)`. Carries `io_thread_state` (stopped detectable). perf_schema analogue of `Seconds_Behind_Source` without `SHOW REPLICA STATUS` (not a `SELECT`, needs `REPLICATION CLIENT`). Empty on source/standalone → zero-row success, no lag value, never an error. Read-only `SELECT`; baseline `SELECT, PROCESS`; not `HighSensitivity`. |
-| `mysql_user_accounts_v1` | security | `mysql.user` (`User`, `Host`, `plugin`, computed `has_empty_password`) | #693 / Analyzer #4004; the user-account inventory for the security/grants rule tranche (remote-root / anonymous / passwordless accounts, weak/legacy auth plugin). **Secret-free by construction**: the `SELECT` list carries `User`, `Host`, `plugin`, and a *computed BOOLEAN* `(authentication_string = '' OR authentication_string IS NULL) AS has_empty_password` — the `authentication_string` hash column is NEVER in the select list, the evidence, logs, or any error (INV-MYC-04). `plugin` is always non-empty for a usable MySQL 8 account (the server ignores empty-plugin rows), so it reliably carries the real plugin; pairing it with `has_empty_password` lets a consumer distinguish a true blank password from an external-auth account (e.g. `auth_socket`). Reads the `mysql` schema, covered by the baseline global `SELECT` grant (MYG-R005); a privilege denial is a legitimate skip, never a cycle failure (MYC-R017). Metadata only (no row data); not `HighSensitivity`. |
+| `mysql_user_accounts_v1` | security | `mysql.user` (`User`, `Host`, `plugin`, computed `has_empty_password`) | #693 / Analyzer #4004; the user-account inventory for the security/grants rule tranche (remote-root / anonymous / passwordless accounts, weak/legacy auth plugin). **Secret-free by construction**: the `SELECT` list carries `User`, `Host`, `plugin`, and a *computed BOOLEAN* `(authentication_string = '' OR authentication_string IS NULL) AS has_empty_password` — the `authentication_string` hash column is NEVER in the select list, the evidence, logs, or any error (INV-MYC-04). `plugin` is always non-empty for a usable MySQL 8 account (the server ignores empty-plugin rows), so it reliably carries the real plugin; pairing it with `has_empty_password` lets a consumer distinguish a true blank password from an external-auth account (e.g. `auth_socket`). Reads the `mysql` schema, covered by the baseline global `SELECT` grant (MYG-R001); a privilege denial is a legitimate skip, never a cycle failure (MYC-R017). Metadata only (no row data); not `HighSensitivity`. |
 | `mysql_user_privileges_v1` | security | `information_schema.USER_PRIVILEGES` (`GRANTEE`, `PRIVILEGE_TYPE`, `IS_GRANTABLE`) | #693 / Analyzer #4004; the global-privilege inventory so the rules see `*.*` sprawl and `WITH GRANT OPTION`. `USER_PRIVILEGES` has no password/hash column at all (INV-MYC-04). Under the baseline global `SELECT` grant the account sees every grantee's global privileges; a narrower grant shows only its own rows (a legitimate reduced result, not a failure). Metadata only; not `HighSensitivity`. |
 
 ## Behaviors
@@ -82,8 +82,8 @@ wire session, identity resolution, and persistence/export.
   holder and the `LOCK WAIT` waiter (session/active evidence, distinct from the
   aggregate `workload`/`resources` counters), `mysql_data_locks_v1` shows the
   granted and waiting record locks, and `mysql_data_lock_waits_v1` shows the
-  blocked→blocking edge — with `trx_query` and `LOCK_DATA` redacted under default
-  (non-high-sensitivity) collection.
+  blocked→blocking edge — with `trx_query` and `LOCK_DATA` redacted when
+  high-sensitivity collection is disabled.
 - **Given** a standalone server or one without Group Replication, **when**
   `mysql_replica_applier_status_v1` / `mysql_group_replication_members_v1` run,
   **then** each returns zero rows recorded as a successful empty result — the
@@ -117,8 +117,9 @@ wire session, identity resolution, and persistence/export.
   (Signals safety, mirrors SSC-R001).
 - **MYC-R002** | A collector whose statement errors records `Err` and does not
   abort the others (partial collection captured, not fatal).
-- **MYC-R003** | With `redactSensitive=true`, each `SensitiveColumns` value is
-  nil in every row of that collector's result.
+- **MYC-R003** | With `redactSensitive=true`, sensitive values are nil in every
+  row. The structural column `DIGEST_TEXT` is controlled independently by
+  `collect_normalized_query_text` (SQT-R001/R002, MYG-R003).
 - **MYC-R004** | Any collector selecting a query-text column (`INFO`,
   `DIGEST_TEXT`, `trx_query`) MUST be `HighSensitivity` with that column —
   spelled with the exact case the result row uses (`INFO`/`DIGEST_TEXT`
@@ -142,7 +143,7 @@ wire session, identity resolution, and persistence/export.
   mechanism: `mysql_data_locks_v1` is `HighSensitivity` with `LOCK_DATA` (the
   locked index-key value — row data) in `SensitiveColumns`. Native lock
   descriptors (engine, object, index, mode, status) are preserved; only the key
-  value is nilled under default collection.
+  value is nilled when high-sensitivity collection is disabled.
 - **MYC-R009** | `mysql_columns_v1` + `mysql_index_inventory_v1` provide the
   Analyzer-Replay Tier-1 evidence (`replay-evidence-contract.md`): per-column
   name/type/nullability/ordinal and per-index name/ordered-columns/uniqueness,
@@ -256,7 +257,7 @@ wire session, identity resolution, and persistence/export.
   `USER_PRIVILEGES` carries no password/hash column, so it is secret-free by
   construction (INV-MYC-04). Both security collectors read the `mysql`
   schema / its view, covered by the baseline global `SELECT` grant
-  (`mysql-grants.md` MYG-R005); where the monitoring role lacks that read, the
+  (`mysql-grants.md` MYG-R001); where the monitoring role lacks that read, the
   collector records a permission-denied `Err` and the rest of the catalog still
   runs (MYC-R002) — a legitimate degraded skip, never a cycle failure, and no
   grant beyond the baseline `SELECT, PROCESS` is ever required. Metadata only;
