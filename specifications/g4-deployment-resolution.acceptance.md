@@ -306,3 +306,24 @@ SKIP elsewhere).
 
 **Expected Result:** Pass — each negative is an actual non-zero rejection; the fix
 is demonstrated end to end.
+
+### TC-G4DR-15 — Read before first resolution, through restart and outage
+
+**Rule** G4DR-R012, G4DR-R009 and G4DR-R010
+
+On Linux, demonstrate that a 0640 archive in the old producer-only group
+is inaccessible to the runner. Require resolver exit 8 for denied access
+and exit 2 for absence. Use the gate's real provisioning function
+on a new directory. Publish as UID 10001 under umask 077, verify the
+unprivileged reader can read the contents and cannot modify them, clear
+through the fenced helper and repeat. Reject missing and malformed request
+receipts including exit-zero CLI help. Reject mismatched completion IDs,
+zero successes and an unexpected success on the offline target.
+
+Run the actual JKL fixture with the immutable candidate. Require three
+readable first-cycle exports, three new snapshots after restart and two
+new snapshots with one stale history after a target is removed. Verify
+the request IDs, engines and snapshot IDs without permission repairs.
+
+Covered by `jkl-clear-exports-test.sh`, `jkl-export-match-test.sh` and
+the hosted G4 job running `provision-jkl.sh`.

@@ -25,6 +25,19 @@
 #   - scope strictly to `*.zip` in THAT dir — no recursion, no traversal.
 set -uo pipefail
 
+# G4DR-R012. The unprivileged runner is the actual metadata reader. Its
+# group must be inherited by every archive before the first publication.
+prepare_qualification_exports() {
+  local dir="$1" writer="$2" gid
+  gid="$(id -g)" || return 1
+  if [[ "$(id -u)" = 0 || "$(id -u)" = "$writer" || "$gid" = 0 ||
+        "$gid" = "$writer" || ! -d "$dir" || -L "$dir" || "${dir##*/}" != exports ]]; then
+    echo "G4 JKL: expected a distinct non-root runner and exchange group" >&2
+    return 1
+  fi
+  sudo chown "$writer:$gid" -- "$dir" && sudo chmod 2750 -- "$dir"
+}
+
 # clear_qualification_exports <exportdir> — remove *.zip from the fenced fixture.
 # Returns 2 and deletes nothing if the path fails validation.
 clear_qualification_exports() {

@@ -30,10 +30,9 @@ mkdir -p "${exportdir}"
 # Canonicalize so the provisioned fixture is symlink-free (some runners put tmp
 # under a symlinked parent); the cleanup fence (#933) requires abspath==realpath.
 exportdir="$(cd "${exportdir}" && pwd -P)"
-chmod 0755 "${exportdir}"
 TOKEN="g4-jkl-local-only-token-abcdefghijklmnop"
 SIGNALS_UID=10001
-CONSUMER_UID=1001
+SHARE_GID="$(id -g)"
 names=(g4-pg1 g4-pg2 g4-mysql g4-signals)
 cleanup() {
   for n in "${names[@]}"; do docker rm -f "$n" >/dev/null 2>&1 || true; done
@@ -46,6 +45,7 @@ cleanup() {
 # — the SAME function the behavioural regression (jkl-clear-exports-test.sh) exercises.
 # shellcheck source=scripts/release-gates/ci-infra/jkl-clear-exports.sh
 . "$(dirname "$0")/jkl-clear-exports.sh"
+. "$(dirname "$0")/jkl-collection.sh"
 # #934: DB-fixture readiness / least-priv collection-account provisioning /
 # pre-start authenticated verification — the SAME functions the behavioural
 # regression (jkl-db-readiness-test.sh) exercises.
@@ -97,11 +97,7 @@ echo "G4 JKL: render the CUSTOMER-FACING config (examples/signals.jkl.yaml shape
 cat > "${work}/signals.yaml" <<YAML
 signals:
   poll_interval: 30s
-  # Test-fixture cadence (valid, positive; product default is 60s). The gate must
-  # OBSERVE a new snapshot_id per successful collect within its time budget; the
-  # product throttles snapshots by min_snapshot_interval (#R091: must be > 0), so
-  # a 1s interval lets a post-restart collect produce a genuinely NEW snapshot_id
-  # without weakening anything (freshness is still proven only by snapshot_id).
+  # Manual phases use the documented R092 override and verify new snapshot IDs.
   min_snapshot_interval: 1s
   export_on_collect: true
   export_dest: /exports
@@ -140,6 +136,7 @@ YAML
 run_signals() {
   docker rm -f g4-signals >/dev/null 2>&1 || true
   docker run -d --name g4-signals --network "${net}" --user "${SIGNALS_UID}:${SIGNALS_UID}" \
+    --group-add "$SHARE_GID" -e SIGNALS_LOG_JSON=true \
     -p 38091:8081 \
     -e SIGNALS_API_TOKEN="${TOKEN}" -e SIGNALS_ENV=dev -e SIGNALS_ALLOW_INSECURE_PG_TLS=true \
     -e PGPW=pw \
@@ -148,7 +145,9 @@ run_signals() {
     -v "${work}/data:/data" \
     "${CANDIDATE_IMAGE_DIGEST}" >/dev/null
 }
-mkdir -p "${work}/data" && sudo chown "${SIGNALS_UID}:${SIGNALS_UID}" "${work}/data" "${exportdir}"
+mkdir -p "${work}/data"
+sudo chown "${SIGNALS_UID}:${SIGNALS_UID}" "${work}/data"
+prepare_qualification_exports "$exportdir" "$SIGNALS_UID"
 
 echo "G4 JKL: start ONE Signals instance against the 3-target config"
 run_signals
@@ -158,14 +157,25 @@ echo "G4 JKL: authenticated external administration (signalsctl from another con
 sc() { docker run --rm --network "${net}" "${CANDIDATE_IMAGE_DIGEST}" signalsctl --api-addr http://g4-signals:8081 --api-token "${TOKEN}" "$@"; }
 sc status >/dev/null || { echo "G4 JKL: FAIL — external signalsctl admin not reachable" >&2; exit 1; }
 
-echo "G4 JKL: collect from all three targets + verify per-target engine identity"
-sc collect >/dev/null 2>&1 || { echo "G4 JKL: FAIL — signalsctl collect failed" >&2; exit 1; }
+# Startup delivers automatically. For manual phases, an older startup ZIP
+# must not win the race against the collection just accepted by the API.
+cycle_ready() {
+  local phase="$1" request="$2" t sid events
+  have_zip pg-primary && have_zip pg-reporting && have_zip mysql-orders || return 1
+  if [ "$phase" = first-cycle ]; then return 0; fi
+  [ -n "$request" ] || return 1
+  events=$(docker logs g4-signals 2>&1) || return 1
+  for t in pg-primary pg-reporting mysql-orders; do
+    sid=$(sid_of "$t") || return 1
+    if [ "$phase" = partial-failure ] && [ "$t" = pg-reporting ]; then sid=""; fi
+    jkl_completed "$request" "$t" "$sid" <<<"$events" || return 1
+  done
+}
+
 assert_exports() {
-  local phase="$1"
+  local phase="$1" request="${2:-}"
   for _ in $(seq 1 30); do
-    have_zip pg-primary && \
-    have_zip pg-reporting && \
-    have_zip mysql-orders && break
+    if cycle_ready "$phase" "$request"; then break; fi
     sleep 2
   done
   local t eng z
@@ -177,15 +187,23 @@ assert_exports() {
       echo "G4 JKL[$phase]: FAIL — ${t} export did not resolve with engine=${eng} (see reason above)" >&2
       return 1
     fi
+    if [ ! -r "$z" ] || [ "$(stat -c %u:%g:%a "$z")" != "$SIGNALS_UID:$SHARE_GID:640" ]; then
+      echo "G4 JKL[$phase]: $t cross-UID read or publication mode failed" >&2
+      return 1
+    fi
     echo "G4 JKL[$phase]: ${t} -> $(basename "$z") (engine=${eng})"
   done
+  if ! cycle_ready "$phase" "$request"; then
+    echo "G4 JKL[$phase]: missing matching completion and export for request $request" >&2
+    return 1
+  fi
   echo "G4 JKL[$phase]: 3 target exports present with correct engine identity"
 }
 
 # Freshness is proven ONLY by a change in snapshot_id (never timestamps). These
 # call the SAME shared resolver (jkl_resolve_export.py) the behavioural regression
-# exercises. sid_of prints a target's current export snapshot_id (empty if none).
-sid_of() { python3 "${JKL_RESOLVE}" "${exportdir}" "$1" --print-snapshot-id 2>/dev/null || true; }
+# exercises. sid_of prints a target's current export snapshot_id or fails closed.
+sid_of() { python3 "${JKL_RESOLVE}" "${exportdir}" "$1" --print-snapshot-id; }
 # A healthy target MUST advance to a new snapshot_id vs its recorded baseline.
 assert_advanced() { # phase target baseline
   python3 "${JKL_RESOLVE}" "${exportdir}" "$2" --assert-new-since "$3" >/dev/null 2>&1
@@ -210,10 +228,7 @@ assert_exports first-cycle
 # Record per-target baseline snapshot_ids from the first cycle's exports.
 base_pp="$(sid_of pg-primary)"; base_pr="$(sid_of pg-reporting)"; base_mo="$(sid_of mysql-orders)"
 
-echo "G4 JKL: a DIFFERENT consumer uid can read the exports"
-sudo setfacl -R -m "u:${CONSUMER_UID}:r-x" "${exportdir}"
-z1="$(find "${exportdir}" -name '*.zip' | head -1)"
-sudo -u "#${CONSUMER_UID}" test -r "$z1" || { echo "G4 JKL: FAIL — consumer uid cannot read exports" >&2; exit 1; }
+echo "G4 JKL: runner UID $(id -u) read all three 0640 archives via GID $SHARE_GID"
 
 echo "G4 JKL: restart Signals; targets persist AND a new cycle produces NEW snapshot_ids"
 # Clear the fenced export fixture so this phase's freshness evaluates a clean
@@ -223,8 +238,8 @@ clear_qualification_exports "${exportdir}"
 docker restart g4-signals >/dev/null
 for _ in $(seq 1 30); do curl -fsS "http://127.0.0.1:38091/livez" >/dev/null 2>&1 && break; sleep 2; done
 sc status | grep -q pg-primary || { echo "G4 JKL: FAIL — targets did not persist across restart" >&2; exit 1; }
-sc collect >/dev/null 2>&1 || { echo "G4 JKL: FAIL — signalsctl collect failed" >&2; exit 1; }
-assert_exports after-restart
+request=$(jkl_trigger)
+assert_exports after-restart "$request"
 # A SUCCESSFUL post-restart collection advances every (healthy) target to a new
 # snapshot_id — persistence AND freshness, not persistence alone.
 assert_advanced after-restart pg-primary   "${base_pp}" || exit 1
@@ -235,12 +250,8 @@ base_pp="$(sid_of pg-primary)"; base_pr="$(sid_of pg-reporting)"; base_mo="$(sid
 echo "G4 JKL: partial failure — one target down; healthy advance, down stays stale (SIGNALS-R033)"
 docker rm -f g4-pg2 >/dev/null   # pg-reporting unavailable
 clear_qualification_exports "${exportdir}"   # #932: fenced privileged cleanup
-sc collect >/dev/null 2>&1 || { echo "G4 JKL: FAIL — signalsctl collect failed" >&2; exit 1; }
-for _ in $(seq 1 30); do
-  have_zip pg-primary && have_zip mysql-orders && break
-  sleep 2
-done
-assert_exports partial-failure
+request=$(jkl_trigger)
+assert_exports partial-failure "$request"
 # Healthy targets produce genuinely new snapshots; the down target only re-exports
 # its last-known historical snapshot (same snapshot_id) — classified stale, never
 # counted as a successful collection.

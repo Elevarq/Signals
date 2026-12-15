@@ -54,6 +54,38 @@ if [ "$(uname -s)" = "Linux" ] && sudo -n true 2>/dev/null; then
   if [ -n "$(ls "$d"/*.zip 2>/dev/null)" ]; then ok "bare 'rm' by the non-owner runner FAILS (zips remain) — the #932 defect"; else bad "bare rm unexpectedly deleted uid-owned zips"; fi
   # The corrected shared function (fenced sudo) succeeds:
   if clear_qualification_exports "$d" && [ -z "$(ls "$d"/*.zip 2>/dev/null)" ]; then ok "clear_qualification_exports (fenced sudo) removes the signals-uid-owned zips"; else bad "corrected cleanup did not clear the zips"; fi
+  # TC-G4DR-15. Publish with the same final mode as the real writer.
+  publish() {
+    sudo setpriv --reuid="$SIGUID" --regid="$SIGUID" --clear-groups bash -ec \
+      'umask 077; printf readable > "$1"; chmod 0640 "$1"' _ "$d/fixture.zip"
+  }
+  # The private parent stays private. Give only the test writer traversal.
+  sudo chgrp "$SIGUID" "$work" && chmod 0710 "$work" || exit 1
+  if publish && [ ! -r "$d/fixture.zip" ]; then
+    ok "the old producer group prevents the runner from reading 0640"
+    python3 "$here/jkl_resolve_export.py" "$d" pg-primary >/dev/null 2>"$work/denied"
+    if [ "$?" = 8 ] && grep -qi "permission denied" "$work/denied"; then
+      ok "access denied is distinct from no matching export"
+    else
+      bad "unreadable archive classified as missing"
+    fi
+  else
+    bad "the old unshared fixture must deny the reader"
+  fi
+  clear_qualification_exports "$d" || exit 1
+  if prepare_qualification_exports "$d" "$SIGUID"; then
+    for phase in initial replacement; do
+      if publish && [ "$(cat "$d/fixture.zip")" = readable ] && [ ! -w "$d/fixture.zip" ] &&
+         [ "$(stat -c %u:%g:%a "$d/fixture.zip")" = "${SIGUID}:$(id -g):640" ]; then
+        ok "$phase 0640 file inherits the reader group without repair"
+      else
+        bad "$phase cross-UID publication"
+      fi
+      clear_qualification_exports "$d" || exit 1
+    done
+  else
+    bad "prepare the JKL reader before publication"
+  fi
 else
   echo "  SKIP permission defect/fix scenario — requires hosted Linux + passwordless sudo (a dir owned by a different unprivileged uid). Covered by CI job jkl-clear-exports-selftest and the canonical AMD64 G4-JKL run."
 fi
