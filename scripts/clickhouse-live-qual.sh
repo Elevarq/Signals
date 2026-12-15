@@ -15,11 +15,11 @@
 # Two modes:
 #   LOCAL (default): brings ClickHouse up via scripts/clickhouse-dev-fixture.sh (docker) and
 #                    tears it down on exit.
-#   EXTERNAL (CI):   CH_QUAL_EXTERNAL=1 — ClickHouse is already up + seeded (a CI
-#                    service container); this script only builds + drives + verifies.
+#   EXTERNAL: CH_QUAL_EXTERNAL=1 — ClickHouse is already up and seeded,
+#             as in the replicated CI job.
 #
 #   bash scripts/clickhouse-live-qual.sh all                       # local, docker
-#   CH_QUAL_EXTERNAL=1 bash scripts/clickhouse-live-qual.sh all  # CI, service container
+#   CH_QUAL_EXTERNAL=1 bash scripts/clickhouse-live-qual.sh all  # existing fixture
 #
 # Requires a Go toolchain (+ docker for LOCAL mode). No cloud, no AWS.
 

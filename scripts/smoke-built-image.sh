@@ -75,7 +75,7 @@ docker run -d --name "${PG}" --network "${NET}" \
   -e POSTGRES_PASSWORD=postgres_pass \
   -e POSTGRES_DB=postgres \
   -v "${INIT_SQL}:/docker-entrypoint-initdb.d/init.sql:ro" \
-  postgres:16-alpine \
+  "${SIGNALS_SMOKE_PG_IMAGE:-postgres:16-alpine}" \
   -c shared_preload_libraries=pg_stat_statements >/dev/null
 
 echo "smoke: waiting for PostgreSQL to accept connections"

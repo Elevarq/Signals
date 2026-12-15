@@ -31,10 +31,12 @@ In scope:
   `.github/workflows/ci.yml`, rewired to call that script with pinned digests.
 - A test proving the verifier accepts a matching tarball and rejects an altered
   one before extraction/execution.
+- Digest-pinned CI image pulls for the MySQL, MariaDB, ClickHouse and
+  built-image smoke jobs (#958).
 
 Out of scope (separate, pre-existing policy work):
 
-- Pinning GitHub Action / Docker references (#28) and hashing the Semgrep
+- General GitHub Action / Docker pinning (#28) and hashing the Semgrep
   installer (#45) — these cover different installers.
 - Dynamic Semgrep rules, Alpine package reproducibility, gitleaks exemptions.
 - Cosign/sigstore attestation verification of these tools (the pinned-digest
@@ -109,6 +111,11 @@ into `tar`.
 - **SCT-R004**: The expected digests MUST be recorded alongside their
   version/URL in `ci.yml`, and the version+digest update procedure MUST be
   documented so a bump is a reviewable, auditable change.
+- **SCT-R005** (#958) Pull the pinned images before starting the affected
+  fixtures. Retry only transient Docker Hub transport errors and HTTP
+  500/502/503/504 responses, at most three attempts with backoff. A missing
+  or mismatched digest, authorization failure, other error or exhausted
+  retry budget must fail the step. Never retry seeds, builds or tests.
 
 ## Invariants
 
