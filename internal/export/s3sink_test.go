@@ -26,7 +26,7 @@ type fakeS3Builder struct {
 }
 
 func (f fakeS3Builder) LatestTargetIDs() ([]int64, error) { return f.ids, nil }
-func (f fakeS3Builder) WriteTo(w io.Writer, _ Options) error {
+func (f fakeS3Builder) WriteToCtx(_ context.Context, w io.Writer, _ Options) error {
 	if f.writeErr != nil {
 		return f.writeErr
 	}
