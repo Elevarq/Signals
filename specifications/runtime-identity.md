@@ -126,7 +126,10 @@ identity model defined here.
 Both Compose paths disable image copy-up for the initialized data volume.
 An empty provisioned volume must keep its group and mode on first mount.
 The installer uses the selected identity for config and credential probes.
-Init validates IDs as data before mutations. Existing customer bind mounts
+Init validates IDs as data before mutations. The standalone Compose service
+uses the fixed internal exchange path /srv/signals/exchange. A bind source
+must be a dedicated absolute host directory. A private named volume cannot
+be the exchange source. The operator verifies binds as the selected user. Existing customer bind mounts
 retain their UID, GID and mode. Only a dedicated exchange volume is
 automatically provisioned. For nested destinations every component created
 by Signals must be 2770 even under umask 077. Pre-existing parents retain

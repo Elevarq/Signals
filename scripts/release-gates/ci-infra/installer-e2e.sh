@@ -1021,7 +1021,8 @@ tc_cim_06() {
   t="${TSCRIPT_DIR}/tc-cim-06c.log"
   rc=0
   # Use the new process start time. A pre-restart event in the same second must never count.
-  local rot_anchor
+  local rot_anchor prior_start
+  prior_start="$(docker inspect --format '{{.State.StartedAt}}' "$(signals_cid)")"
   printf '%s\n' "${PW_PG1_ROTATED}" | run_installer "${t}" set-credential pg-primary || rc=$?
   sed 's/^/  | /' "${t}"
   assert_eq "${rc}" "0" "TC-CIM-06c: set-credential pg-primary succeeds"
@@ -1043,6 +1044,7 @@ tc_cim_06() {
   # pre-restart history; the anchored clean assert below is the real gate.
   wait_all_ids_grow "TC-CIM-06c"
   rot_anchor="$(docker inspect --format '{{.State.StartedAt}}' "$(signals_cid)")"
+  [ "${rot_anchor}" != "${prior_start}" ] || die "credential rotation did not restart the daemon"
   [ -n "${rot_anchor}" ] || die "missing post-restart process start time"
   assert_collections_clean "TC-CIM-06c" "${rot_anchor}"
 
@@ -1054,6 +1056,8 @@ tc_cim_06() {
   # Restart the Docker ENGINE itself (the acceptance's host/engine-restart
   # semantics): the signals service must come back UNATTENDED via its
   # restart: unless-stopped policy — the customer runs nothing.
+  local before_engine
+  before_engine="$(docker inspect --format '{{.State.StartedAt}}' "$(signals_cid)")"
   sudo systemctl restart docker \
     || die "TC-CIM-06d: test infra could not restart the Docker engine"
   # TEST INFRA: the fixture databases are plain docker-run containers with no
@@ -1079,6 +1083,7 @@ tc_cim_06() {
   # (same credentials, same config — nothing re-run by the customer), the same
   # instance identity (same internal store), and prior exports persisted.
   eng_anchor="$(docker inspect --format '{{.State.StartedAt}}' "$(signals_cid)")"
+  [ "${eng_anchor}" != "${before_engine}" ] || die "engine restart retained old process"
   [ -n "${eng_anchor}" ] || die "missing post-restart process start time"
   assert_collections_clean "TC-CIM-06d" "${eng_anchor}"
   inst_after="$(instance_token_of_zips)"
@@ -1214,11 +1219,7 @@ plain_compose() {
 # 0600 owned by the selected identity; NEVER share-group readable).
 plain_provision_credential() {
   local ref="$1" pw="$2"
-  printf '%s' "${pw}" | docker run --rm -i -u 0 --entrypoint sh \
-    -v "${PLAIN_DIR}/credentials:/creds" "${IMAGE}" \
-    -c 'umask 077; r=$1; cat >"/creds/${r}.tmp" && chmod 600 "/creds/${r}.tmp" && chown "$2:$3" "/creds/${r}.tmp" && mv "/creds/${r}.tmp" "/creds/${r}"' \
-    _ "${ref}" "${RUNTIME_UID}" "${RUNTIME_UID}" \
-    || die "TC-RID-PLAIN: documented credential one-shot failed for ${ref}"
+  (umask 077; printf '%s' "${pw}" > "${PLAIN_DIR}/credentials/${ref}")
 }
 
 # ---------------------------------------------------------------------------
@@ -1235,7 +1236,6 @@ tc_rid_plain_compose() {
   # (image under test; the exchange as a host directory the consumer reads).
   sed -e "s|^SIGNALS_IMAGE=.*|SIGNALS_IMAGE=${IMAGE}|" \
       -e "s|^SIGNALS_EXCHANGE_SOURCE=.*|SIGNALS_EXCHANGE_SOURCE=${PLAIN_EXCHANGE}|" \
-      -e "s|^SIGNALS_EXPORT_DIR=.*|SIGNALS_EXPORT_DIR=/srv/signals/exchange|" \
       "${REPO_ROOT}/deploy/standalone/.env.example" > "${PLAIN_DIR}/.env"
   # The customer config.yaml: same 4 fixture databases; the CA at its
   # container mount path; export_directory == SIGNALS_EXPORT_DIR (documented).
@@ -1287,7 +1287,7 @@ EOF
   plain_compose config -q || die "TC-RID-PLAIN: shipped docker-compose.yml does not render (docker compose config)"
   info "OK: TC-RID-PLAIN: shipped compose file renders"
 
-  # Credentials via the DOCUMENTED no-host-root one-shots (pg-primary uses
+  # Credentials created under umask 077 (pg-primary uses
   # the rotated fixture password from TC-CIM-06c).
   plain_provision_credential pg-primary "${PW_PG1_ROTATED}"
   plain_provision_credential pg-analytics "${PW_PG2}"
@@ -1298,7 +1298,7 @@ EOF
   local t="${TSCRIPT_DIR}/tc-rid-plain-init.log"
   plain_compose --profile init run --rm exchange-init >"${t}" 2>&1 \
     || { sed 's/^/  | /' "${t}"; die "TC-RID-PLAIN: exchange-init one-shot failed"; }
-  assert_grep "EXCHANGE-READY" "${t}" "TC-RID-PLAIN: exchange-init reports EXCHANGE-READY"
+  assert_grep "BIND-UNCHANGED" "${t}" "TC-RID-PLAIN: exchange-init reports BIND-UNCHANGED"
   assert_eq "$(stat -c '%u:%g:%a' "${PLAIN_EXCHANGE}")" "${bind_before}" "TC-RID-PLAIN: init preserved bind ownership and mode"
   assert_eq "$(stat -c '%g:%a' "${PLAIN_EXCHANGE}")" "${SHARE_GID}:2770" \
     "TC-RID-PLAIN: admin provisioned the exchange setgid 2770, group ${SHARE_GID}"
@@ -1310,12 +1310,15 @@ EOF
   marker_before="$(stat -c '%u:%g:%a:%Y:%s' "${PLAIN_EXCHANGE}/marker.txt")"
   plain_compose --profile init run --rm exchange-init >"${t}.rerun" 2>&1 \
     || { sed 's/^/  | /' "${t}.rerun"; die "TC-RID-PLAIN: exchange-init re-run failed (must be idempotent)"; }
-  assert_grep "EXCHANGE-READY" "${t}.rerun" "TC-RID-PLAIN: exchange-init re-run reports EXCHANGE-READY"
+  assert_grep "BIND-UNCHANGED" "${t}.rerun" "TC-RID-PLAIN: exchange-init re-run reports BIND-UNCHANGED"
   marker_after="$(stat -c '%u:%g:%a:%Y:%s' "${PLAIN_EXCHANGE}/marker.txt")"
   assert_eq "${marker_after}" "${marker_before}" \
     "TC-RID-PLAIN: re-run touched NO existing data (test-before-set is idempotent)"
   rm -f "${PLAIN_EXCHANGE}/marker.txt"
 
+  # Expand in the selected runtime container.
+  # shellcheck disable=SC2016
+  plain_compose run --rm --no-deps signals sh -ec 'f=$(mktemp /srv/signals/exchange/.probe.XXXXXX); rm "$f"'
   # Start the daemon from the shipped file; observe via the plain project.
   plain_compose up -d signals >"${TSCRIPT_DIR}/tc-rid-plain-up.log" 2>&1 \
     || die "TC-RID-PLAIN: docker compose up -d signals failed"
@@ -1323,7 +1326,13 @@ EOF
   ACTIVE_EXPORT_DIR="${PLAIN_EXCHANGE}"
   wait_ready
 
-  assert_eq "$(plain_compose exec -T signals grep '^Umask:' "/proc/$(plain_compose exec -T signals pidof signals | tr -d '\r' )/status" | cut -f2 | tr -d '\r')" "0077" "TC-RID: actual daemon umask"
+  assert_eq "$(plain_compose exec -T signals grep '^Umask:' "/proc/$(plain_compose exec -T signals pidof signals | tr -d '\r')/status" | cut -f2 | tr -d '\r')" "0077" "TC-RID: actual daemon umask"
+  # Expand in the selected runtime container.
+  # shellcheck disable=SC2016
+  plain_compose exec -T signals sh -ec '
+    for f in /run/signals/credentials/*; do
+      test "$(stat -c %u:%a "$f")" = "$(id -u):600"
+    done'
   # Identity posture: default non-root uid, share group carried, image
   # entrypoint not overridden (no root path).
   local cid uid groups centry ientry
@@ -1564,6 +1573,8 @@ tc_rid_persistence_custom() {
   assert_eq "$(printf '%s\n' "${inst_before}" | grep -c .)" "1" \
     "TC-RID-E2E-PersistenceCustom: a single instance identity before the engine restart"
   zips_before="$(count_zips)"
+  local before_engine
+  before_engine="$(docker inspect --format '{{.State.StartedAt}}' "$(signals_cid)")"
   sudo systemctl restart docker \
     || die "TC-RID-E2E-PersistenceCustom: test infra could not restart the Docker engine"
   # TEST INFRA: the fixture databases have no restart policy — bring them back
@@ -1584,6 +1595,7 @@ tc_rid_persistence_custom() {
   assert_eq "$(docker compose -f "${COMPOSE}" exec -T signals id -u | tr -d '[:space:]')" "${CUSTOM_UID}" \
     "TC-RID-E2E-PersistenceCustom: returned container still runs as uid ${CUSTOM_UID}"
   eng_anchor="$(docker inspect --format '{{.State.StartedAt}}' "$(signals_cid)")"
+  [ "${eng_anchor}" != "${before_engine}" ] || die "engine restart retained old process"
   [ -n "${eng_anchor}" ] || die "missing post-restart process start time"
   assert_collections_clean "TC-RID-E2E-PersistenceCustom(engine)" "${eng_anchor}"
   inst_after="$(instance_token_of_zips)"

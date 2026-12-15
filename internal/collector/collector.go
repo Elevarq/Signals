@@ -100,6 +100,9 @@ type Collector struct {
 	collectNowCh        chan CollectRequest
 	entropy             io.Reader
 	running             sync.Mutex
+	// pendingBaseline tracks interval startup work by logical target name.
+	// Target workers consume their entries concurrently after both gates.
+	pendingBaseline sync.Map
 	// sched, when non-nil, anchors collection to a cron schedule (#491):
 	// Run waits for each cron match instead of ticking from process start,
 	// and performs no start-time baseline. Nil = interval mode (the ticker).
@@ -447,6 +450,24 @@ func WithMaxQueryResultBytes(n int) CollectorOption {
 // exceeds the configured per-run cap. capBytes <= 0 disables the cap (#808).
 func overResultPayloadCap(capBytes, sizeBytes int) bool {
 	return capBytes > 0 && sizeBytes > capBytes
+}
+
+// appendBoundedPayload applies R808 to both MySQL-wire and ClickHouse
+// before the run and its payload are committed. Like PostgreSQL, measure
+// uncompressed NDJSON. Preserve an existing failure or skip reason.
+func appendBoundedPayload(payloads []db.QueryResult, run *db.QueryRun, rows []map[string]any, maxBytes int) ([]db.QueryResult, error) {
+	payload, compressed, size, err := db.EncodeNDJSON(rows)
+	if err != nil {
+		return nil, err
+	}
+	if overResultPayloadCap(maxBytes, size) {
+		if run.Status == "success" {
+			run.Status = "skipped"
+			run.Reason = "result_too_large"
+		}
+		return payloads, nil
+	}
+	return append(payloads, db.QueryResult{RunID: run.ID, Payload: payload, Compressed: compressed, SizeBytes: size}), nil
 }
 
 // WithMetrics attaches a Prometheus registry so collection cycle, per-
@@ -908,9 +929,14 @@ func (c *Collector) Run(ctx context.Context) {
 	ticker := time.NewTicker(c.interval)
 	defer ticker.Stop()
 
-	// Initial collection — force all queries as a baseline. nil filter
-	// means "collect every enabled target".
-	c.cycle(ctx, true, CollectRequest{})
+	// R091 may defer some targets across several ticks after a restart.
+	// Keep each baseline pending independently. Cron mode never gets here.
+	for _, tgt := range c.currentTargets() {
+		if tgt.Enabled {
+			c.pendingBaseline.Store(tgt.Name, struct{}{})
+		}
+	}
+	c.cycle(ctx, false, CollectRequest{})
 
 	for {
 		select {
@@ -1153,13 +1179,13 @@ func (c *Collector) warnOnce(target, query, kind string) bool {
 // recorded ZERO successes is "failed" (MKR-R005: it produced no data). Any
 // other cycle with a failed collector or a budget-exhausted skip is "partial".
 // A cycle with no attempts (nothing due) or an all-success cycle is "success".
-func cycleStatus(err error, success, failed, budgetExhausted int) string {
+func cycleStatus(err error, success, failed, interrupted, attempted int) string {
 	switch {
 	case err != nil:
 		return "failed"
-	case success == 0 && (failed > 0 || budgetExhausted > 0):
+	case success == 0 && (attempted > 0 || interrupted > 0):
 		return "failed"
-	case failed > 0 || budgetExhausted > 0:
+	case failed > 0 || interrupted > 0:
 		return "partial"
 	default:
 		return "success"
@@ -1232,6 +1258,12 @@ func (c *Collector) collectTarget(ctx context.Context, tgt config.TargetConfig, 
 		}
 	}
 
+	// Consume the baseline on the first permitted attempt only, including
+	// one that fails. This overrides cadence, never R097 or R091.
+	if _, pending := c.pendingBaseline.LoadAndDelete(tgt.Name); pending {
+		forceAll = true
+	}
+
 	var (
 		snapID string
 		runs   []db.QueryRun
@@ -1274,16 +1306,15 @@ func (c *Collector) collectTarget(ctx context.Context, tgt config.TargetConfig, 
 				success++
 			}
 		}
-		// R108: a budget-exhausted skip makes the cycle partial, same as
-		// a failed collector — the cycle did not complete its full due set.
-		// MKR-R005: a cycle that attempted collectors but recorded zero
-		// successes is failed (it produced no data), so pass the success
-		// count too.
-		// #705: connection_lost skips make the cycle partial exactly like
-		// budget_exhausted — remaining collectors did not run, so the cycle is
-		// not a clean success even if the query that lost the conn itself
-		// counted elsewhere.
-		status := cycleStatus(err, success, failed, skippedByReason[reasonBudgetExhausted]+skippedByReason[reasonConnectionLost])
+		// MKR-R005: distinguish a runtime skip (query attempted) from
+		// pre-execution gating. Interrupted due work remains a failure or
+		// partial even if no query got a turn (R108, #705).
+		interrupted := skippedByReason[reasonBudgetExhausted] + skippedByReason[reasonConnectionLost]
+		gated := skippedByReason[pgqueries.GateReasonVersionUnsupported] +
+			skippedByReason[pgqueries.GateReasonExtensionMissing] +
+			skippedByReason[pgqueries.GateReasonConfigDisabled]
+		attempted := len(runs) - gated - interrupted
+		status := cycleStatus(err, success, failed, interrupted, attempted)
 		duration := time.Since(cycleStart)
 		completedAttrs := []any{
 			"target", tgt.Name,
@@ -1291,6 +1322,7 @@ func (c *Collector) collectTarget(ctx context.Context, tgt config.TargetConfig, 
 			"status", status,
 			"duration_ms", duration.Milliseconds(),
 			"collectors_total", len(runs),
+			"collectors_attempted", attempted,
 			"collectors_success", success,
 			"collectors_failed", failed,
 			"collectors_skipped", skipped,
@@ -1330,11 +1362,19 @@ func (c *Collector) collectTarget(ctx context.Context, tgt config.TargetConfig, 
 			// (collectors are individually captured, so no cycle-level error).
 			// classifyCollectionFailure(nil) is empty — give it a bounded
 			// category so the persisted outcome and metric are not blank.
-			if outcomeCategory == "" {
-				outcomeCategory = "no_successful_collectors"
-			}
 			outcomeReason = string(classifyFailureReason(err))
 			outcomeMessage = redactFailureMessage(err)
+			if err == nil {
+				outcomeCategory = "no_successful_collectors"
+				outcomeReason = string(metrics.ReasonUnknown)
+				outcomeMessage = "No collector succeeded. Check the collector status and skip reasons."
+				denied := skippedByReason["permission_denied"] + skippedByReason[reasonPrivilegeOwnerOnly] +
+					skippedByReason[reasonPrivilegeRestricted] + skippedByReason[reasonPrivilegeColumnFiltered]
+				if denied > 0 && denied == attempted && interrupted == 0 {
+					outcomeReason = string(metrics.ReasonRoleInsufficient)
+					outcomeMessage = "All attempted collectors were skipped due to permissions. Check the collection profile and grants."
+				}
+			}
 		}
 		if recErr := c.db.RecordCycleOutcome(tgt.Name, status, outcomeCategory, outcomeReason, outcomeMessage); recErr != nil {
 			slog.Warn("failed to persist cycle outcome (R126)",
@@ -1345,7 +1385,7 @@ func (c *Collector) collectTarget(ctx context.Context, tgt config.TargetConfig, 
 		c.metrics.AddCollectorOutcomes(tgt.Name, success, failedByReason, skippedByReason)
 		if status == "failed" {
 			c.metrics.ObserveCollectionFailure(tgt.Name, outcomeCategory)
-		} else {
+		} else if success > 0 {
 			c.metrics.SetLastSuccessfulCollection(tgt.Name, float64(time.Now().Unix()))
 		}
 
@@ -1991,7 +2031,7 @@ func (c *Collector) collectTarget(ctx context.Context, tgt config.TargetConfig, 
 	}
 
 	slog.Info("snapshot collected", "target", tgt.Name, "id", snap.ID, "size", snap.SizeBytes,
-		"pg_version", data.Version, "queries_due", len(runs), "queries_eligible", len(eligible))
+		"pg_version", data.Version, "queries_due", len(queries), "queries_eligible", len(eligible))
 	_ = c.db.InsertTargetEvent(targetID, "snapshot_collected", fmt.Sprintf("target=%s id=%s queries=%d", tgt.Name, snap.ID, len(runs)))
 
 	return nil

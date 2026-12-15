@@ -53,9 +53,8 @@ services:
       - signals-data:/data:nocopy
       # The exchange: a host directory (absolute path in .env) OR the named
       # volume `signals-exchange`, mounted at the config.yaml
-      # export_directory path. Both are supported; keep SIGNALS_EXPORT_DIR
-      # equal to export_directory in config.yaml.
-      - ${SIGNALS_EXCHANGE_SOURCE:-signals-exchange}:${SIGNALS_EXPORT_DIR:-/srv/signals/exchange}
+      # fixed container path. Only the source is configurable.
+      - ${SIGNALS_EXCHANGE_SOURCE:-signals-exchange}:/srv/signals/exchange
     ports:
       # Host loopback only — the API is never published on a routable
       # interface by default.
@@ -89,6 +88,10 @@ services:
           case "$$v" in *[!0-9]*|0*|'') echo "exchange-init: positive decimal IDs required" >&2; exit 1;; esac
           [ "$${#v}" -le 10 ] && [ "$$v" -le 2147483647 ] || { echo "exchange-init: ID out of range" >&2; exit 1; }
         done
+        case "$$source" in
+          signals-exchange|/?*) ;;
+          *) echo "exchange-init: invalid exchange source. Use signals-exchange or a dedicated absolute host directory" >&2; exit 1 ;;
+        esac
         # Only provision the project-owned volume. The administrator grants
         # access on existing bind mounts. Never change their ownership or mode.
         set -- /provision/data
@@ -111,7 +114,11 @@ services:
           [ "$$(stat -c %u:%g "$$f")" = "$$uid:$$gid" ] || chown "$$uid:$$gid" "$$f"
           [ "$$(stat -c %a "$$f")" = "600" ] || chmod 0600 "$$f"
         done
-        echo EXCHANGE-READY
+        if [ "$$source" = signals-exchange ]; then
+          echo EXCHANGE-READY
+        else
+          echo "BIND-UNCHANGED. Check access as the selected user before startup."
+        fi
     volumes:
       - ${SIGNALS_EXCHANGE_SOURCE:-signals-exchange}:/provision/exchange
       - signals-data:/provision/data
