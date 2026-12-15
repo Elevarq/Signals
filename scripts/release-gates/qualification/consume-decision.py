@@ -60,10 +60,24 @@ def _gate_problems(decision):
         yield "invalid artifact_inventory_sha256"
     if decision.get("rejected_reasons") != []:
         yield "missing or nonempty rejected_reasons"
+    candidate = decision.get("candidate")
+    if not isinstance(candidate, dict):
+        yield "invalid candidate"
+    else:
+        if candidate.get("artifact_inventory_sha256", digest) != digest:
+            yield "conflicting candidate artifact_inventory_sha256"
+        source = candidate.get("build_source_sha")
+        build = candidate.get("build_run_id")
+        if not isinstance(source, str) or not re.fullmatch("[0-9a-f]{40}", source):
+            yield "invalid candidate build_source_sha"
+        if not isinstance(build, str) or not build.strip():
+            yield "missing candidate build_run_id"
     qualification = decision.get("qualification")
     if (not isinstance(qualification, dict)
-            or not re.fullmatch("[0-9a-f]{40}", str(qualification.get("harness_sha")))
-            or not re.fullmatch("[1-9][0-9]*-[1-9][0-9]*", str(qualification.get("run_id")))):
+            or not isinstance(qualification.get("harness_sha"), str)
+            or not re.fullmatch("[0-9a-f]{40}", qualification["harness_sha"])
+            or not isinstance(qualification.get("run_id"), str)
+            or not re.fullmatch("[1-9][0-9]*-[1-9][0-9]*", qualification["run_id"])):
         yield "missing or invalid qualification provenance"
     gates = decision.get("gates")
     if not isinstance(gates, dict) or set(gates) != set(MANDATORY):
@@ -110,7 +124,7 @@ def evaluate(decision, promote_image, promote_chart, authorization,
     want_image = _norm(str(cand.get("image_digest", "")))
 
     # (8) qualification complete
-    if str(decision.get("schema_version")) != "1":
+    if decision.get("schema_version") != "1":
         reasons.append("unsupported decision schema_version %r" % decision.get("schema_version"))
     if decision.get("decision") != "qualified":
         reasons.append("decision is %r (not 'qualified')" % decision.get("decision"))

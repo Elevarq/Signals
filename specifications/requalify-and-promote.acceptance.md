@@ -57,7 +57,8 @@ accepts the decision and allows a separately requalified gate. Keep the
 positive summary unchanged and independently drop each gate, change a
 result to skipped, neutral or failure, drop a declaration or duplicate one.
 Remove the evidence reference, provenance or inventory proof. Reject
-malformed and duplicate contract overrides. Attempt
+conflicting inventory hashes, missing build runs, wrong JSON types,
+malformed and duplicate contract overrides. Allow a matching nested hash. Attempt
 to replace the current contract version with an older one. Each invalid
 case must exit 2 with a reason specific to that check, including with no
 optional contract supplied. The trusted minimum must match the live

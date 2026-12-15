@@ -33,7 +33,7 @@ on:
         description: Candidate OCI chart digest to promote (sha256:...)
         required: true
       require_contract:
-        description: 'Required gate contract versions, comma list GATE=version (e.g. G3=1,G4=1)'
+        description: 'Required gate contract versions, comma list GATE=version (e.g. G3=2,G4=2)'
         required: false
         default: ""
 

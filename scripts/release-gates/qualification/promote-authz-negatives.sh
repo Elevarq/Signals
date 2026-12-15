@@ -82,6 +82,12 @@ write("stale", d)
 write("omitted", dict(doc, mandatory_gates=required[:-1]))
 write("duplicate", dict(doc, mandatory_gates=required+["G5"]))
 write("malformed", dict(doc, gates={"G5":"success"}))
+write("consistent", dict(doc, candidate=dict(doc["candidate"], artifact_inventory_sha256=doc["artifact_inventory_sha256"])))
+write("conflict", dict(doc, candidate=dict(doc["candidate"], artifact_inventory_sha256="0"*64)))
+write("run", dict(doc, candidate=dict(doc["candidate"], build_run_id=None)))
+write("source", dict(doc, candidate=dict(doc["candidate"], build_source_sha=int("8"*40))))
+write("harness-type", dict(doc, qualification=dict(doc["qualification"], harness_sha=int("5"*40))))
+write("schema-type", dict(doc, schema_version=1))
 write("harness", dict(doc, qualification={}))
 write("inventory", dict(doc, inventory_verified=False))
 write("hash", dict(doc, artifact_inventory_sha256=""))
@@ -142,6 +148,16 @@ neg "downgrade" "G5:" --decision "$work/decision.stale.json" --require-contract 
 for kind in omitted duplicate; do
   neg "$kind declaration" "mandatory_gates" --decision "$work/decision.$kind.json"
 done
+if python3 "$CONSUME" --decision "$work/decision.consistent.json" "${BASE[@]}" >/dev/null 2>&1; then
+  ok "matching nested inventory hash allowed"
+else
+  bad "matching nested inventory hash refused"
+fi
+neg "inventory conflict" "artifact_inventory_sha256" --decision "$work/decision.conflict.json"
+neg "missing build run" "build_run_id" --decision "$work/decision.run.json"
+neg "numeric source" "build_source_sha" --decision "$work/decision.source.json"
+neg "numeric harness" "qualification provenance" --decision "$work/decision.harness-type.json"
+neg "numeric schema" "unsupported decision schema_version" --decision "$work/decision.schema-type.json"
 neg "missing qualification" "qualification provenance" --decision "$work/decision.harness.json"
 neg "malformed contract" "invalid contract" --require-contract G3
 neg "duplicate contract" "invalid contract" --require-contract G3=3,G3=2

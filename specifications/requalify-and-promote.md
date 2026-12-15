@@ -58,6 +58,8 @@ gate's own contract or the aggregate.
   for each gate. Promotion requires success, the evidence filename, harness
   commit, run ID and current contract version for each record. It also
   requires verified inventory, its SHA-256 and an empty rejection list.
+  The build run and source commit identify the original build. Any nested
+  candidate inventory hash must match the hash of the verified inventory.
   Neither the summary nor an optional contract input can lower the current
   gate requirements. A requalified gate can have its own harness and run.
 - **RQ-R004** — Promotion binds to the SAME immutable artifacts. The image and
