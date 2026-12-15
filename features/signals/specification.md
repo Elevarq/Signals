@@ -1644,6 +1644,12 @@ This rule applies uniformly to:
 - On-demand cycles triggered by `signalsctl collect now` and
   `POST /collect/now`.
 
+In interval mode each enabled target gets one startup baseline of all
+eligible collectors. A skip by R091 or R097 defers that target's baseline
+until its first permitted collection attempt. Subsequent ticks use the
+ordinary per-query cadence, including when nothing is due. Cron mode
+never schedules a startup baseline (R-SCHED-04).
+
 The intent is to protect the system from rapid repeated collections
 that would (a) bloat snapshots/runs/results storage, (b) create
 duplicate lifecycle observations downstream of the analyzer, (c)

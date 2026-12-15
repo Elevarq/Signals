@@ -100,6 +100,9 @@ type Collector struct {
 	collectNowCh        chan CollectRequest
 	entropy             io.Reader
 	running             sync.Mutex
+	// pendingBaseline tracks interval startup work by logical target name.
+	// Target workers consume their entries concurrently after both gates.
+	pendingBaseline sync.Map
 	// sched, when non-nil, anchors collection to a cron schedule (#491):
 	// Run waits for each cron match instead of ticking from process start,
 	// and performs no start-time baseline. Nil = interval mode (the ticker).
@@ -926,9 +929,14 @@ func (c *Collector) Run(ctx context.Context) {
 	ticker := time.NewTicker(c.interval)
 	defer ticker.Stop()
 
-	// Initial collection — force all queries as a baseline. nil filter
-	// means "collect every enabled target".
-	c.cycle(ctx, true, CollectRequest{})
+	// R091 may defer some targets across several ticks after a restart.
+	// Keep each baseline pending independently. Cron mode never gets here.
+	for _, tgt := range c.currentTargets() {
+		if tgt.Enabled {
+			c.pendingBaseline.Store(tgt.Name, struct{}{})
+		}
+	}
+	c.cycle(ctx, false, CollectRequest{})
 
 	for {
 		select {
@@ -1248,6 +1256,12 @@ func (c *Collector) collectTarget(ctx context.Context, tgt config.TargetConfig, 
 				return nil
 			}
 		}
+	}
+
+	// Consume the baseline on the first permitted attempt only, including
+	// one that fails. This overrides cadence, never R097 or R091.
+	if _, pending := c.pendingBaseline.LoadAndDelete(tgt.Name); pending {
+		forceAll = true
 	}
 
 	var (
