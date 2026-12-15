@@ -113,7 +113,10 @@ never silently downgrades to plaintext.
   ECONN-R001 when omitted), `database→DBName` (engine-aware per ECONN-R003),
   `username→User`. Engine must be a member of `SupportedEngines` or loading fails
   loud (EID-R002). Engine is never inferred (ECONN-R004).
-  Accept a TCP port in 1–65535 or zero for the engine default.
+  Accept a decimal integer TCP port in 1–65535 or zero for the engine
+  default. Reject fractions before integer conversion in planning and loading.
+  Only an explicit YAML boolean false may select plaintext. Reject legacy
+  string spellings such as `no` and `off` instead of coercing them to false.
 - **CCF-R004** | When a target sets no advanced auth field, its credential
   reference defaults to its `name`; an explicit `credential:` overrides the
   default. The facade maps the reference to the installer-provisioned

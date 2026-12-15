@@ -485,3 +485,21 @@ databases:
 		}
 	}
 }
+
+func TestCustomerEndpointScalars(t *testing.T) {
+	for _, field := range []string{"port: 65535.5", "port: 5432.9", "port: -0.9", "port: 0.0", "port: 5432e0", "port: null", "port: DONTLEAK", "tls: off", "tls: no", "tls: null", "tls: DONTLEAK"} {
+		body := strings.Replace(mixedTLSFacade, "tls: false", field, 1)
+		key, _, _ := strings.Cut(field, ":")
+		_, err := Load(writeFacade(t, body))
+		if err == nil || !strings.Contains(err.Error(), key) || strings.Contains(err.Error(), "DONTLEAK") {
+			t.Errorf("expected a safe %s error for %s, got %v", key, field, err)
+		}
+	}
+	for field, port := range map[string]int{"": 5432, "port: 0": 5432, "port: 1": 1, "port: 65535": 65535, "port: 5433": 5433} {
+		body := strings.Replace(mixedTLSFacade, "tls: false", field, 1)
+		cfg, err := Load(writeFacade(t, body))
+		if err != nil || len(cfg.Targets) != 3 || cfg.Targets[0].Port != port || cfg.Targets[0].SSLMode != "verify-full" {
+			t.Errorf("wrong endpoint for %q, err=%v", field, err)
+		}
+	}
+}

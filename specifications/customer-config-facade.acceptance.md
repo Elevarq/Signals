@@ -56,6 +56,11 @@ Pass.
 
 ---
 
+TestCustomerEndpointScalars and TestInstallPlanCLI cover omitted ports,
+zero and the 1–65535 boundaries. Reject fractional ports of either sign and
+ambiguous TLS scalars at both boundaries. Print no plan or supplied value
+on rejection. Explicit true and false retain their documented behavior.
+
 ### TC-CCF-05: all five engines resolve correct default ports; explicit port wins (normal)
 
 **Rule:** CCF-R003, ECONN-R001, ECONN-R004
