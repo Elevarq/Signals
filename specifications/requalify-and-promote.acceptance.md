@@ -186,3 +186,14 @@ digest, an unrelated HTTP conflict, a bare duplicate code and a missing or
 untrusted signature. No live signing or registry operations are involved.
 
 test: TestCosignIdempotent_DestinationVerification
+
+### TC-RQ-11 — Bind release tag and notes to the qualified build
+
+Exercise the promotion source check with synthetic decision, inventory and
+Git responses. A newer workflow checkout cannot replace the candidate notes.
+Allow absent or matching tags. Reject a conflicting plain or annotated tag,
+lookup failure, unreadable candidate changelog, a changed inventory, wrong
+source or mismatched version before publication. The GitHub release uses
+the qualified build SHA even if the default branch has advanced.
+
+test: TestPromoteReleaseSource

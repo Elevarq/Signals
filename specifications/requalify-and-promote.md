@@ -99,6 +99,11 @@ gate's own contract or the aggregate.
   GitHub Actions issuer and an approved Signals release workflow identity.
   An unrelated 409, including digits inside a digest, is never evidence of
   a duplicate. Any other signing failure stops the workflow.
+  Before any customer publication, verify the downloaded inventory hash,
+  source SHA and release version against the decision and baked image.
+  Use the qualified build SHA for the changelog and GitHub release tag.
+  An existing tag must resolve to that commit, including annotated tags.
+  The promotion workflow may run from a newer approved harness.
 - **RQ-R009** — No alternative production publication path. Across ALL workflows,
   the qualification decision is the single authoritative release-acceptance
   contract: `release.yml` production publish is retired (fail-closed
