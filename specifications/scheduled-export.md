@@ -122,6 +122,12 @@ set; otherwise it is a no-op (existing behaviour unchanged).
   (operator/forensic) is unchanged: it keeps the multi-snapshot default and
   `--all` scopes.
 
+  For automatic delivery, the latest snapshot must itself contain a
+  successful run with a result. Reject the target before regrouping when
+  the newest cycle has only skips or failures. Never attach historical
+  successes to a failed cycle and publish it as current. Preserve mixed
+  cadence coverage on a successful cycle and keep manual history available.
+
   Before collapsing, validate that every selected run belongs to the
   requested target and one captured source and engine (R084, R094.1,
   MERC-R009). A missing or ambiguous identity, an empty scope, or a target
@@ -184,6 +190,12 @@ set; otherwise it is a no-op (existing behaviour unchanged).
   before an upsert and after a failed first collection, including an engine-only
   change. With mixed sensitivity and unsafe policy across two contributing
   cycles, the signed archive must report both policies as mixed.
+
+- **SE-AC-11 (freshness, #1042)** — Store a successful slow query, then
+  a permission-only cycle. No new scheduled archive may be published for
+  the failed attempt. The next success must publish again, including the
+  older slow result and its original collection time. Explicit historical
+  export must remain available throughout.
 
 ## S3 destination (#472)
 

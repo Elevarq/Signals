@@ -289,3 +289,49 @@ func TestScheduledExportMixedPolicy(t *testing.T) {
 		t.Errorf("newest cycle hid mixed policy: %v", cp)
 	}
 }
+
+// SE-AC-11. The older success remains in the default scope, but must
+// never become the only successful payload in a newly identified cycle.
+func TestScheduledExportRequiresCurrentSuccess(t *testing.T) {
+	for _, status := range []string{"skipped", "failed", "no-runs", "legacy-error"} {
+		t.Run(status, func(t *testing.T) {
+			store := openTestDB(t)
+			id, err := store.UpsertTarget("app", "db", 5432, "one", "monitor", "verify-full", "FILE", "/etc/app", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			src := db.TargetIdentity{Host: "db", Port: 5432, DBName: "one", Username: "monitor"}
+			addSourceCycle(t, store, id, src, "postgresql", "old", 1, "slow")
+			at := "2026-12-01T00:02:00Z"
+			snap := db.Snapshot{ID: "denied", TargetID: id, CollectedAt: at, Engine: "postgresql", Payload: json.RawMessage(`{}`), SourceHost: src.Host, SourcePort: src.Port, SourceDB: src.DBName, SourceUser: src.Username}
+			runs := []db.QueryRun{{ID: "denied-fast", TargetID: id, SnapshotID: snap.ID, QueryID: "fast", CollectedAt: at, CreatedAt: at, Status: status, Reason: "permission_denied"}}
+			switch status {
+			case "no-runs":
+				runs = nil
+			case "legacy-error":
+				runs[0].Status = ""
+				runs[0].Error = "denied"
+			}
+			if err := store.InsertCollectionAtomic(snap, runs, nil); err != nil {
+				t.Fatal(err)
+			}
+			assertNoDelivery(t, store)
+			_, history, err := buildExportZIPWithOpts(t, store, export.Options{TargetID: id, SnapshotID: "old"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertSourceArchive(t, history, src, "postgresql", "old", []string{"old-slow"})
+			addSourceCycle(t, store, id, src, "postgresql", "current", 3, "fast")
+			files, err := export.NewScheduledExporter(export.NewBuilder(store, "inst"), t.TempDir(), "inst", nil, nil).ExportLatest(t.Context())
+			if err != nil || len(files) != 1 {
+				t.Fatalf("recovery failed: %v %v", files, err)
+			}
+			zr, err := zip.OpenReader(files[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer zr.Close()
+			assertSourceArchive(t, &zr.Reader, src, "postgresql", "current", []string{"current-fast", "old-slow"})
+		})
+	}
+}

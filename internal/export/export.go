@@ -13,6 +13,7 @@ import (
 	"hash"
 	"io"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
@@ -82,6 +83,11 @@ const (
 	CollectionStatusLastFailed = "last_collection_failed"
 )
 
+// Pre-status rows only count as successful when no error was recorded.
+func successfulRun(r db.QueryRun) bool {
+	return r.Status == "success" || (r.Status == "" && r.Error == "")
+}
+
 // DefaultScopeCollectionStatus reports the collection_status marker the
 // DEFAULT-scope export (R084) would carry, WITHOUT building the ZIP. The
 // API layer uses it to decide whether to refuse a data-less default
@@ -101,7 +107,7 @@ func (b *Builder) DefaultScopeCollectionStatus(targetID int64) (status, category
 		return "", "", fmt.Errorf("latest runs per collector: %w", err)
 	}
 	for _, r := range runs {
-		if r.Status == "success" || r.Status == "" {
+		if successfulRun(r) {
 			return CollectionStatusOK, "", nil
 		}
 	}
@@ -133,7 +139,7 @@ func (b *Builder) emptyScopeStatus() (status, category string, err error) {
 // missing marker would itself be a false-clean risk.
 func (b *Builder) collectionStatus(scope *exportScope) string {
 	for _, r := range scope.runSet {
-		if r.Status == "success" || r.Status == "" {
+		if successfulRun(r) {
 			return CollectionStatusOK
 		}
 	}
@@ -661,14 +667,25 @@ func (b *Builder) resolveScope(opts Options) (*exportScope, error) {
 		if err := b.checkScheduledSource(opts.TargetID, source, engineOf(scope)); err != nil {
 			return nil, err
 		}
+		// SE-R017: a slow collector's earlier success cannot establish
+		// freshness for a skipped, failed or empty cycle. Check original
+		// IDs before collapse. An empty cycle has no row in the run set.
+		latest, err := b.store.GetLatestSnapshotForTarget(opts.TargetID)
+		if err != nil {
+			return nil, fmt.Errorf("latest scheduled snapshot: %w", err)
+		}
+		if latest == nil || !slices.ContainsFunc(scope.runSet, func(r db.QueryRun) bool {
+			return r.SnapshotID == latest.ID && successfulRun(r)
+		}) {
+			return nil, errors.New("cannot collapse export: latest snapshot has no successful run in scope")
+		}
 		if len(snaps) > 1 {
 			// Keep every cadence's latest run and its own collected_at.
 			// Only regroup the runs under the newest snapshot for analysis.
-			newest := newestSnapshot(snaps)
 			for i := range scope.runSet {
-				scope.runSet[i].SnapshotID = newest.ID
+				scope.runSet[i].SnapshotID = latest.ID
 			}
-			scope.snapshots = []db.Snapshot{newest}
+			scope.snapshots = []db.Snapshot{*latest}
 			scope.runScope = "latest-per-collector-collapsed"
 		}
 	}
@@ -1128,8 +1145,7 @@ func (b *Builder) writeQueryResults(zw zipCreator, scope *exportScope) error {
 		// Anything not status='success' (with the legacy fallback for
 		// pre-status rows where status is empty and error is empty)
 		// is allowed to be silently absent.
-		isSuccess := r.Status == "success" || (r.Status == "" && r.Error == "")
-		if !isSuccess {
+		if !successfulRun(r) {
 			continue
 		}
 
@@ -1174,22 +1190,6 @@ func (b *Builder) writeQueryResults(zw zipCreator, scope *exportScope) error {
 // This guarantees a uniform "false" is reported ONLY when every included
 // snapshot was provably collected with that policy — so a consumer can never
 // mistake the exporter's current flag for a property of mixed/unknown history.
-// newestSnapshot returns the most recent snapshot in snaps, ordered by
-// collected_at then id (ULID ids are time-ordered, so id breaks ties
-// deterministically). Used by SE-R017 (#865) to pick the single snapshot the
-// collapsed auto-delivery artifact is grouped under. Callers guarantee
-// len(snaps) > 0.
-func newestSnapshot(snaps []db.Snapshot) db.Snapshot {
-	newest := snaps[0]
-	for _, s := range snaps[1:] {
-		if s.CollectedAt > newest.CollectedAt ||
-			(s.CollectedAt == newest.CollectedAt && s.ID > newest.ID) {
-			newest = s
-		}
-	}
-	return newest
-}
-
 func aggregateCollectionPolicy(snaps []db.Snapshot, get func(db.Snapshot) *bool) string {
 	if len(snaps) == 0 {
 		return "unknown"
