@@ -22,7 +22,11 @@ func TestPromoteDirectRegistry(t *testing.T) {
 			}
 		}
 	}
-	if err := yaml.Unmarshal([]byte(readPromoteWorkflow(t)), &workflow); err != nil {
+	rawWorkflow := readPromoteWorkflow(t)
+	if strings.Contains(rawWorkflow, "ELEVARQ_REGISTRY_PULL_") {
+		t.Error("anonymous Signals verification must not depend on customer credentials")
+	}
+	if err := yaml.Unmarshal([]byte(rawWorkflow), &workflow); err != nil {
 		t.Fatal(err)
 	}
 	job := workflow.Jobs["promote"]
@@ -30,7 +34,7 @@ func TestPromoteDirectRegistry(t *testing.T) {
 		t.Fatal("direct download requires production approval")
 	}
 	var binding, dispatch, verify string
-	var approved, source, reader, role bool
+	var approved, source, role bool
 	for _, step := range job.Steps {
 		switch {
 		case strings.Contains(step.Run, "consume-decision.py"):
@@ -40,13 +44,13 @@ func TestPromoteDirectRegistry(t *testing.T) {
 		case step.ID == "direct_binding":
 			binding = step.Run
 		case step.With["registry"] == "registry.elevarq.com":
-			reader = source && strings.HasPrefix(step.Uses, "docker/login-action@") && step.If == ""
+			t.Error("the free Signals registry must be verified without login")
 		case step.ID == "direct_auth":
 			role = source && strings.HasPrefix(step.Uses, "aws-actions/configure-aws-credentials@") &&
 				step.With["role-to-assume"] == "${{ secrets.ELEVARQ_REGISTRY_COPY_ROLE_ARN }}" &&
 				step.With["output-env-credentials"] == "false"
 		case step.ID == "direct_copy":
-			if !reader || !role || step.If != "" || strings.Contains(step.Run, "${{") {
+			if !role || step.If != "" || strings.Contains(step.Run, "${{") {
 				t.Fatal("missing protected copy prerequisites, conditional copy or shell interpolation")
 			}
 			dispatch = step.Run
@@ -115,7 +119,14 @@ aws() {
     *) exit 42 ;;
   esac
 }
+anonymous() {
+  test "$HOME" != "$PWD/publisher" &&
+    test "$DOCKER_CONFIG" = "$HOME/.docker" &&
+    test "$(cat "$DOCKER_CONFIG/config.json")" = '{"auths":{}}' &&
+    test -z "${REGISTRY_AUTH_FILE:-}${DOCKER_AUTH_CONFIG:-}${XDG_RUNTIME_DIR:-}${XDG_CONFIG_HOME:-}"
+}
 oras() {
+  if [ "$1 $2" != "cp --recursive" ]; then anonymous || exit 43; fi
   echo "oras $*" >> calls
   case "$1" in
     resolve) echo "$RESOLVED" ;;
@@ -130,6 +141,7 @@ oras() {
   esac
 }
 cosign() {
+  anonymous || exit 43
   echo "cosign $*" >> calls
   test "$1" = verify && [ "$CASE" != signature ]
 }
@@ -193,7 +205,9 @@ crane() {
 			}
 			cmd := exec.Command("bash", "-ec", commands+"\n"+binding+"\n"+dispatch+"\n"+copyScript+"\n"+verify)
 			cmd.Dir = dir
-			cmd.Env = []string{"PATH=/usr/bin:/bin", "CASE=" + scenario, "GITHUB_REPOSITORY=Elevarq/Signals", "GITHUB_REF=refs/heads/main", "COPY_ROLE=arn:aws:iam::123456789012:role/fixture",
+			cmd.Env = []string{"HOME=" + dir + "/publisher", "DOCKER_CONFIG=" + dir + "/publisher/.docker",
+				"REGISTRY_AUTH_FILE=publisher", "DOCKER_AUTH_CONFIG=publisher", "XDG_RUNTIME_DIR=publisher", "XDG_CONFIG_HOME=publisher",
+				"PATH=/usr/bin:/bin", "CASE=" + scenario, "GITHUB_REPOSITORY=Elevarq/Signals", "GITHUB_REF=refs/heads/main", "COPY_ROLE=arn:aws:iam::123456789012:role/fixture",
 				"COPY_PROJECT=fixture-copy", "COPY_REGION=xx-test-1", "AWS_REGION=xx-test-1", "AWS_ACCESS_KEY_ID=fixture", "AWS_SECRET_ACCESS_KEY=fixture", "AWS_SESSION_TOKEN=fixture",
 				"IMAGE_DIGEST=" + src + "@" + input, "REL=" + version, "SIGNALS_DIGEST=" + digest, "SIGNALS_VERSION=" + rel, "OTHER=" + other, "RESOLVED=" + resolved, "STATUS=" + status}
 			output, err := cmd.CombinedOutput()

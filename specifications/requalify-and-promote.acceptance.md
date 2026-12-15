@@ -237,7 +237,10 @@ test: TestPromoteReleaseSource, TestPromoteRegistryLogin
 ### TC-RQ-13 — Verify the direct-download mirror (#1004)
 
 Exercise the actual promotion steps with isolated registry and CodeBuild
-fixtures. Reject a wrong decision digest, unsafe version, failed build,
+fixtures. Seed a publisher profile and require anonymous access in an
+isolated empty profile for the direct tag, complete download, signature
+and final release-notes lookup. Reject a registry login or a dependency
+on a customer secret. Reject a wrong decision digest, unsafe version, failed build,
 missing platform, failed customer download or invalid destination signature.
 Verify the exact main-branch staging workflow identity. Missing or malformed
 protected project and storage settings must stop before any copy.
