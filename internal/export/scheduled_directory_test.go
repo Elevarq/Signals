@@ -96,8 +96,14 @@ func TestScheduledDirectoryBlockedRetention(t *testing.T) {
 			unstall := sync.OnceFunc(func() { close(resume) })
 			defer unstall()
 			var once sync.Once
+			var namedTemp string
 			se.wrapHandoff = func(w io.Writer) io.Writer {
-				once.Do(func() { w = &stalledHandoff{w, entered, resume} })
+				once.Do(func() {
+					if path := w.(*os.File).Name(); filepath.Dir(path) == dest {
+						namedTemp = filepath.Base(path)
+					}
+					w = &stalledHandoff{w, entered, resume}
+				})
 				return w
 			}
 			done := make(chan error, 1)
@@ -157,8 +163,10 @@ func TestScheduledDirectoryBlockedRetention(t *testing.T) {
 			if old, err := store.GetQueryResultByRunID("run-s0"); err != nil || old != nil {
 				t.Fatalf("expired payload survived cleanup: %v %v", old, err)
 			}
-			if files, err := os.ReadDir(dest); err != nil || len(files) != 1 || strings.HasSuffix(files[0].Name(), ".zip") {
-				t.Fatalf("partial ZIP published or unbounded work: %v %v", files, err)
+			entries, err := os.ReadDir(dest)
+			if err != nil || (namedTemp == "" && len(entries) != 0) ||
+				(namedTemp != "" && (len(entries) != 1 || entries[0].Name() != namedTemp || !strings.HasSuffix(namedTemp, ".tmp"))) {
+				t.Fatalf("partial ZIP published or unbounded work: %v %v", entries, err)
 			}
 			unstall()
 			select {

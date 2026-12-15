@@ -1224,7 +1224,7 @@ lost — fixing the multi-snapshot history_only skip (#865).
 
 | Rule ID | Rule Summary | Test ID(s) | Coverage Status | Evidence Type | Notes |
 |---------|-------------|------------|-----------------|---------------|-------|
-| SE-R016 | Bounded scheduled delivery independent of retention | TestScheduledDirectoryBlockedRetention, TestScheduledDirectoryStagingFailure, TestScheduledExporter_Deliver_BoundedDeadlineOnHungSink | COVERED | BEHAVIORAL | SE-AC-11 (#1045) covers stalled storage, concurrent retention, cancellation and recovery. |
+| SE-R016 | Bounded scheduled delivery independent of retention | TestScheduledDirectoryBlockedRetention, TestScheduledDirectoryAbruptExit, TestScheduledDirectoryStagingFailure, TestScheduledExporter_Deliver_BoundedDeadlineOnHungSink | COVERED | BEHAVIORAL | SE-AC-11 and SE-AC-12 (#1045) cover stalled storage, concurrent retention, cancellation, Linux process exit and recovery. |
 | SE-R017 | Auto-delivery emits a single-snapshot-per-DB artifact (1 snapshot_id, snapshot_count==1) with full collector coverage | TestExportCollapse_SingleSnapshotArtifact, TestExportCollapse_DefaultScopeIsMultiSnapshot, TestScheduledExport_RequestsCollapseToLatestSnapshot | COVERED | BEHAVIORAL | Collapse latest-per-collector runs under the newest snapshot; manual export unchanged. |
 | SE-INV-04 | Every auto-delivered artifact has one snapshot_id + snapshot_count==1, no coverage loss; never history_only | TestExportCollapse_SingleSnapshotArtifact | COVERED | BEHAVIORAL | Both collectors' latest runs retained; distinct snapshot_id count = 1. |
 

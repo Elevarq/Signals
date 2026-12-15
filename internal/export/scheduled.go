@@ -286,8 +286,8 @@ func (e *ScheduledExporter) exportFilenameAt(targetID int64, t time.Time) string
 // ZIP into the destination directory (#350) — one file per database. A
 // combined multi-target export is read by a downstream consumer (the
 // Analyzer inbox sweeper) as a single database, so each target is exported
-// separately with Options{TargetID}. Every write is atomic (temp-file +
-// rename), so a consumer watching the directory never observes a
+// separately with Options{TargetID}. Publication is atomic, so a consumer
+// watching the directory never observes a
 // partially-written ZIP. Returns the paths written. On a per-target failure
 // it returns the files already written plus the error, leaving no partial
 // final file; the caller (the collector hook) logs and continues — a failed
@@ -338,7 +338,7 @@ func (e *ScheduledExporter) ExportLatest(ctx context.Context) ([]string, error) 
 }
 
 // exportOne writes one target's latest-snapshot export ZIP atomically
-// (temp-file + rename) and returns the final path. It leaves no partial
+// and returns the final path. It leaves no partial
 // final file on error.
 func (e *ScheduledExporter) exportOne(ctx context.Context, targetID int64) (string, error) {
 	// Capture one instant so the filename ts and any date-partition prefix
@@ -371,18 +371,13 @@ func (e *ScheduledExporter) exportOne(ctx context.Context, targetID int64) (stri
 		return e.s3.put(ctx, objectName, buf.Bytes())
 	}
 	final := filepath.Join(e.dest, name)
-	tmp := filepath.Join(e.dest, "."+name+".tmp")
-
-	// #871 (SAR-R002): the scheduled export is a HANDOFF artifact — the
-	// Analyzer, running as a DIFFERENT uid in a separate container, must
-	// read it out of a shared inbox. So it is created 0644 (owner-write,
-	// world-read), NOT 0600: the snapshot carries no secrets (no customer
-	// rows, no credentials — targets hold a secret_ref pointer), and its
-	// authenticity is guaranteed by the signed manifest (SAR-R003/R004),
-	// not by filesystem permissions. World-read lets any pickup uid ingest
-	// it with zero cross-uid ownership config. The private at-rest files
-	// (db + sidecars + signing key + manual CLI `-o` output) stay 0600.
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	// A killed process cannot clean up a named transfer. Prefer a file
+	// without a directory entry. Retain atomic rename on filesystems
+	// without this capability (including NFS). Never sweep shared files.
+	f, link, err := anonymousHandoff(e.dest)
+	if err == nil && f == nil {
+		f, err = os.CreateTemp(e.dest, "."+name+"-*.tmp")
+	}
 	if err != nil {
 		return "", fmt.Errorf("create temp: %w", err)
 	}
@@ -391,30 +386,34 @@ func (e *ScheduledExporter) exportOne(ctx context.Context, targetID int64) (stri
 		dest = e.wrapHandoff(dest)
 	}
 	werr := e.writeDirectory(ctx, dest, opts)
-	cerr := f.Close()
-	if werr != nil {
-		_ = os.Remove(tmp)
-		return "", fmt.Errorf("write: %w", werr)
+	// SAR-R002. Set the cross-UID handoff mode only on the completed
+	// descriptor, before a consumer can move the published archive.
+	if werr == nil {
+		werr = f.Chmod(0o644)
 	}
-	if cerr != nil {
-		_ = os.Remove(tmp)
-		return "", fmt.Errorf("close: %w", cerr)
+	if link != nil {
+		// Linking needs the descriptor open. Flush outstanding writes
+		// first so delayed errors prevent publication.
+		if werr == nil {
+			werr = f.Sync()
+		}
+		if werr == nil {
+			werr = ctx.Err()
+		}
+		if werr == nil {
+			werr = link(final)
+		}
+		if err := errors.Join(werr, f.Close()); err != nil {
+			return "", fmt.Errorf("publish handoff: %w", err)
+		}
+		return final, nil
 	}
-	// Cancellation can arrive while closing the temporary file.
-	if err := ctx.Err(); err != nil {
-		_ = os.Remove(tmp)
-		return "", err
+	tmp := f.Name()
+	if err := errors.Join(werr, f.Close(), ctx.Err()); err != nil {
+		return "", errors.Join(fmt.Errorf("write handoff: %w", err), os.Remove(tmp))
 	}
 	if err := os.Rename(tmp, final); err != nil {
-		_ = os.Remove(tmp)
-		return "", fmt.Errorf("rename: %w", err)
-	}
-	// #871/#882: force 0644 explicitly. os.OpenFile's create mode is masked by
-	// the process umask, so a restrictive umask (e.g. 0077) would strip the
-	// world-read bit and break cross-UID pickup of the handoff ZIP. Chmod is
-	// not umask-masked, so the handoff is reliably world-readable (SAR-R002).
-	if err := os.Chmod(final, 0o644); err != nil {
-		return "", fmt.Errorf("chmod handoff 0644: %w", err)
+		return "", errors.Join(fmt.Errorf("rename: %w", err), os.Remove(tmp))
 	}
 	return final, nil
 }
