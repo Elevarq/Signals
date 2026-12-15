@@ -275,6 +275,11 @@ capability is present — an FDW server) so a representative collector
 column of each audited PostgreSQL type class emits a non-null value. The
 exported ZIP is read back through the same `encoding/json` decode a
 consumer uses and each class is asserted to be its expected JSON shape.
+Read table statistics before ANALYZE to exercise PostgreSQL 14 with
+an existing statistics snapshot. Observe all three seeded tables from
+a separate monitoring connection before running the collector once.
+Fail fixture setup if their timestamps do not become visible. Both
+exported last_analyze columns must still contain a non-null timestamp.
 
 **Given:**
 - A collected + exported snapshot ZIP for the seeded target.
