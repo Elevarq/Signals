@@ -45,9 +45,13 @@ set; otherwise it is a no-op (existing behaviour unchanged).
   to `[A-Za-z0-9._-]` (other runs of characters collapse to `_`); a blank
   instance-id falls back to `signals`.
 - **SE-R012** — The write is **atomic**: the export is written to a temporary
-  file and renamed into place, so a process watching the destination never
-  observes a partially-written ZIP. A temporary file is never left behind on
-  success or failure.
+  file and published in one atomic operation. Linux filesystems supporting
+  anonymous temporary files use a link from the completed descriptor.
+  The file has no directory entry until then, so process exit reclaims an
+  interrupted transfer. Other destinations retain the named temporary file
+  and rename path. A temporary file is never left behind on success or
+  failure. Never sweep temporary names after a crash, since another writer
+  may still own them.
 - **SE-R013** — A failed export (build error, unwritable destination) is
   **logged and skipped**; it MUST NOT disrupt or fail the collection cycle.
 - **SE-R014 (archive finalization is the success signal — #717 / F11)** — The
@@ -84,14 +88,23 @@ set; otherwise it is a no-op (existing behaviour unchanged).
     is cancelled rather than hanging forever. Cancellation is honoured at the
     boundaries that can block on the network sink (the S3 `PutObject` takes the
     bounded context).
+  - **Directory isolation (#1045).** Finish and sign one target archive
+    at a time on private local storage beside SQLite, with mode 0600 and
+    no persistent staging path. Release the R110 lock before streaming
+    it to the destination temporary file. A blocked filesystem call may
+    outlive the deadline. Report expiry while it is blocked, retain one
+    worker and at most one local archive, and let retention and collection
+    proceed. Check cancellation during assembly and transfer and before
+    rename. If cancelled, remove the incomplete transfer when I/O returns.
+    A local staging error must fail delivery without publishing a ZIP.
   - **Coalescing, bounded work.** At most **one** delivery runs at a time
     (single-flight). A trigger that arrives while a delivery is in flight is
     **coalesced** (dropped), not queued — so a sink outage can never accumulate
     an unbounded queue of pending deliveries or goroutines. Because each
     delivery reads the *latest* snapshot per target at run time, coalescing
-    preserves latest-per-target semantics: the in-flight run already publishes
-    the newest state, and the next cycle re-triggers, so delivery is at most one
-    cycle stale under sink pressure.
+    preserves latest-per-target semantics. After a blocked transfer releases
+    the worker, the next cycle delivers current evidence. A blocked
+    destination may lag by multiple cycles.
   - **Observable.** Delivery outcome (written count / error) and coalesced
     triggers are logged so an operator can see a backlog/outage without it
     affecting collection.
@@ -171,6 +184,17 @@ set; otherwise it is a no-op (existing behaviour unchanged).
   completes normally (SE-R012/SE-R013).
 - **SE-AC-4 (disabled)** — With the feature off (default), no files are
   written and behaviour is byte-identical to before.
+- **SE-AC-11 (blocked directory, #1045)** — Pause a real signed ZIP
+  mid-transfer across its deadline. Confirm the timeout is visible and that
+  several further collections and retention passes complete without a
+  second transfer or any visible ZIP. Release the writer, check cancellation
+  and cleanup, then verify the latest archive and joinable payloads on
+  recovery and restart. Exercise shutdown cancellation, failed staging and
+  S3 deadline handling separately.
+- **SE-AC-12 (abrupt exit, #1045)** — On a Linux filesystem supporting
+  anonymous transfer, terminate a writer mid-copy repeatedly. No temporary
+  or partial file may survive. Leave unrelated files untouched. A new
+  process can publish the complete artifact as a non-root user.
 - **SE-AC-9 (single-snapshot — #865)** — For an on-collect export of one target
   whose collectors span cadences (runs exist across several snapshots), the
   delivered ZIP carries exactly **one** distinct `snapshot_id` in

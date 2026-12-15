@@ -35,7 +35,7 @@ func (f *fakeWriter) LatestTargetIDs() ([]int64, error) {
 	return f.targetIDs, f.targetsErr
 }
 
-func (f *fakeWriter) WriteTo(w io.Writer, opts Options) error {
+func (f *fakeWriter) WriteToCtx(_ context.Context, w io.Writer, opts Options) error {
 	f.capturedOpts = append(f.capturedOpts, opts)
 	if f.err != nil {
 		return f.err
@@ -199,7 +199,7 @@ type optsCapture struct {
 }
 
 func (o optsCapture) LatestTargetIDs() ([]int64, error) { return o.inner.LatestTargetIDs() }
-func (o optsCapture) WriteTo(w io.Writer, opts Options) error {
+func (o optsCapture) WriteToCtx(ctx context.Context, w io.Writer, opts Options) error {
 	*o.got = append(*o.got, opts)
-	return o.inner.WriteTo(w, opts)
+	return o.inner.WriteToCtx(ctx, w, opts)
 }
