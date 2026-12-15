@@ -34,7 +34,9 @@ loader enforce it.
   with its type, initial value and required conditions. Its single-file
   example must pass the daemon's production validation for every supported
   engine. Document the actual discovery and override order, including the
-  additional environment target and indirect password references.
+  additional environment target and indirect password references. Explain
+  how to audit collection-time sensitivity across an opt-out using the
+  actual ZIP metadata (CTP-R003, CTP-R005) and protect each destination.
 
 ## Failure conditions
 

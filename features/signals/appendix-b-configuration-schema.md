@@ -213,7 +213,7 @@ for counts. File-only fields have no corresponding override.
 | `SIGNALS_HIGH_SENSITIVITY_COLLECTORS_ENABLED` | `signals.high_sensitivity_collectors_enabled` | `true` | Default-on (collect-everything default, R075 revised). Set to `false` to opt out — redact-path collectors run with `SensitiveColumns` nulled, skip-path collectors are skipped. |
 | `SIGNALS_METRICS_ENABLED` | `signals.metrics_enabled` | `false` | Enable the Prometheus `/metrics` endpoint (R079) |
 | `SIGNALS_METRICS_PATH` | `signals.metrics_path` | `/metrics` | Path for the metrics endpoint when enabled |
-| `SIGNALS_EXPORT_PER_COLLECTOR_FILES` | `signals.export_per_collector_files` | `false` | Add `per-collector/<id>.json` files to export ZIPs (R080) |
+| `SIGNALS_EXPORT_PER_COLLECTOR_FILES` | `signals.export_per_collector_files` | `false` | Add `per-collector/<target_id>/<query_id>.json` files to export ZIPs (R080) |
 | `SIGNALS_EXPORT_ON_COLLECT` | `signals.export_on_collect` | unset | Follows the destination unless explicitly disabled |
 | `SIGNALS_EXPORT_DEST` | `signals.export_dest` | `""` | Destination directory (or `s3://bucket/prefix` URI) for the scheduled per-database export (R127) |
 | `SIGNALS_EXPORT_S3_REGION` | `signals.export_s3_region` | — | AWS region |
@@ -280,8 +280,9 @@ error.
 
 Password sources are read on new connections. A running process cannot
 see a change to its parent shell’s environment. Recreate the container to
-change its environment. Use `auth_method: mtls` with both client certificate
-paths, no password source and `sslmode: verify-full` for mutual TLS.
+change its environment. Only the PostgreSQL driver presents a client
+certificate for mutual TLS. Set `auth_method: mtls` with both certificate
+and key paths, no password source and `sslmode: verify-full`.
 
 ### `auth_method: aws_rds_iam` (#94)
 
@@ -443,15 +444,27 @@ collector is dropped from the eligible set and recorded
 columns): the collector still runs; the listed columns are set to
 `NULL` in persisted output. Non-sensitive diagnostic columns survive.
 
-This control is for **local operator control over data sensitivity**,
-not exfiltration prevention — Elevarq Signals runs inside the customer's
-environment and the snapshot file does not leave the site. The
-collect-everything default exists because the diagnostic value of
-these collectors is high (long-running transactions, blocking chains,
-DDL inventory) and the export ZIP self-identifies the effective
-sensitivity state via `metadata.json.high_sensitivity_collectors_enabled`
-so an auditor can tell at a glance whether sensitive data may be
-present.
+**Opting out affects future collections only.** Existing snapshots and ZIPs
+retain their original data. Restrict access to SQLite and each export
+destination, including shared storage and any configured S3 bucket.
+
+In `metadata.json`, the top-level flag describes the exporter’s current
+setting. A ZIP spanning an opt-out can still include sensitive history,
+as this excerpt shows.
+
+```json
+{
+  "high_sensitivity_collectors_enabled": false,
+  "collection_policy": {"high_sensitivity_collectors_enabled": "mixed"}
+}
+```
+
+Check `collection_policy.high_sensitivity_collectors_enabled` for the
+packaged snapshots. A boolean means all snapshots share that setting.
+Treat `true`, `"mixed"` and `"unknown"` as potentially containing these
+diagnostics. For individual snapshots, inspect `collect_high_sensitivity`
+in `snapshots.ndjson`. A missing or null value means the policy is unknown.
+Even `false` covers only these collectors. Review the ZIP before sharing it.
 
 ## TLS validation
 

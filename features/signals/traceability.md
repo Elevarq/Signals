@@ -1256,6 +1256,7 @@ is #865 (SE-R017), a dependency.
 | INV-RAG-03 | No release workflow may publish except through the single nine-gated path; a legacy/alternative path publishing on fewer gates is a defect | TestSingleAuthoritativePublicationPath | COVERED | BEHAVIORAL | Release-control bypass prohibition (#984). |
 | CFG-R001 | Config loader rejects unknown/misspelled fields (username/tls/store_path) fail-loud, never silently ignored (JKL install root cause) | TestConfigLoader_RejectsUnknownField, TestConfigLoader_RejectsWrongTLSFields, TestAdvancedReferenceExample, TestAdvancedReferenceInventory | COVERED | BEHAVIORAL | internal/config/config.go strict KnownFields + per-target known-key check. |
 | INV-CFG-01 | Every examples/ config parses via production config.Load with a supported engine+host per target | TestConfigExamples_ParseUnderProductionLoader | COVERED | BEHAVIORAL | Automated example validation. |
+| INV-CFG-02 | Advanced fields, credential references, environment overrides and historical sensitivity match the production loader and ZIP | TestAdvancedReferenceExample, TestAdvancedReferenceInventory, TestAdvancedReferenceExportPolicy | COVERED | BEHAVIORAL | Validate YAML and metadata examples against the loader and mixed-history exports (#1008). |
 
 ## API health / readiness vs collection health (#442 refined by #922)
 
