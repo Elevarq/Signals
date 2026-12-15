@@ -38,7 +38,7 @@ set; otherwise it is a no-op (existing behaviour unchanged).
   completed collection cycle**: the initial baseline cycle, each scheduled
   poll, and each on-demand collection.
 - **SE-R011** — Each export is written to a **flat file** in the destination
-  directory named `<instance-id>-<UTC-timestamp>.zip` (no subdirectories).
+  directory named `<instance-id>-t<target-id>-<UTC-timestamp>.zip` (no subdirectories).
   The instance-id component disambiguates several Signals instances writing
   to one shared directory; the nanosecond timestamp makes each file unique
   so a new export never overwrites a prior one. The instance-id is sanitized
@@ -153,6 +153,15 @@ set; otherwise it is a no-op (existing behaviour unchanged).
   under SE-R015. Collection policy metadata aggregates every contributing
   snapshot before collapse (CTP-R002), even if only one snapshot ID is emitted.
 
+- **SE-R018 (directory retention, #1034)** — Apply count and age limits
+  only within the literal destination directory, even when its name contains
+  glob characters. Count only regular files with the exact sanitized instance,
+  target and generated UTC timestamp (for example `20261215T070603.123456789Z`).
+  Ignore directories, symlinks and unrelated names. Keep the newest exports
+  by filename for count limits and use modification time for age limits.
+  Use the same cleaned path for publication, inspection and removal.
+  Log an age beyond the duration range and apply only the count limit.
+
 ## Invariants
 
 - **SE-INV-01** — Scheduled export never changes what is collected or stored,
@@ -174,11 +183,18 @@ set; otherwise it is a no-op (existing behaviour unchanged).
 ## Acceptance cases
 
 - **SE-AC-1 (normal)** — With `SIGNALS_EXPORT_ON_COLLECT=true` and
-  `SIGNALS_EXPORT_DEST=<dir>`, a fresh `<instance>-<ts>.zip` appears in
+  `SIGNALS_EXPORT_DEST=<dir>`, a fresh `<instance>-t<target>-<ts>.zip` appears in
   `<dir>` after each collection cycle, unattended.
 - **SE-AC-2 (boundary — shared destination)** — Two Signals instances with
   distinct instance-ids exporting to one directory never collide (distinct
   filename prefixes); distinct cycles never overwrite (distinct timestamps).
+- **SE-AC-14 (literal retention, #1034)** — Populate `exchange[1]` and
+  `exchange1` with identically named exports. Prune the older exports in
+  `exchange[1]` by count and by age. Preserve every sibling file. In the
+  exchange, leave other instances, targets, malformed names, directories
+  and symlinks intact and exclude them from the count. Test different
+  modification times under a symlink followed by a parent component.
+  A 106752-day limit must preserve the new ZIP and still honor the count.
 - **SE-AC-3 (failure)** — When the export build fails or the destination is
   unwritable, no partial/temp file remains and the collection cycle
   completes normally (SE-R012/SE-R013).
