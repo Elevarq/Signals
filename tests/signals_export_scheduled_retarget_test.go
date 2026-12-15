@@ -346,7 +346,11 @@ func TestScheduledExportRequiresCurrentSuccess(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer zr.Close()
+			defer func() {
+				if err := zr.Close(); err != nil {
+					t.Error(err)
+				}
+			}()
 			assertSourceArchive(t, &zr.Reader, src, "postgresql", "current", []string{"current-fast", "old-slow"})
 			ids := readZipNDJSONField(t, &zr.Reader, "query_runs.ndjson", "id")
 			times := readZipNDJSONField(t, &zr.Reader, "query_runs.ndjson", "collected_at")
