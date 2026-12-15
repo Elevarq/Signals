@@ -30,7 +30,7 @@ runnable locally.
 - **Deterministic (no-Docker) CI coverage** of the shared verifier logic and the
   ClickHouse export serialization already exists: `internal/collector/singlestore_qual_test.go`
   (fails-loudly / zero-row / reconciliation) and
-  `tests/mariadb_export_serialization_test.go` (a ClickHouse snapshot through the
+  `tests/clickhouse_export_serialization_test.go` (a ClickHouse snapshot through the
   production `export.Builder`). These are serialization/verifier coverage, not
   producer evidence.
 
@@ -81,7 +81,10 @@ runnable locally.
   standalone server) passes; it is never a failure.
 - **CHLQ-R004** — One exact snapshot passes `VerifyExportReconciliation`:
   metadata engine/version, no foreign PostgreSQL collector, collected == persisted
-  == exported per collector, `INFO` redacted, manifest complete.
+  == exported per collector, manifest complete. In the default fixture with
+  high sensitivity disabled, neither `query_log` nor `query_thread_log` may
+  export SQL in the lowercase `query` column. The normalized query hash may
+  be retained. A failed verification never prints the SQL.
 - **CHLQ-R005** — The ClickHouse live qualification runs in CI as a pinned
   `integration-clickhouse` job and is a dependency of the terminal `ci-gate` (so it
   routes through the same PostgreSQL-mandatory gate, #528 req #4).
