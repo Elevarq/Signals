@@ -691,9 +691,9 @@ reporting are engine-generic; MySQL is added as a catalog + registry entry +
 
 ## MySQL collection (PR2: live qualification + CI integration job)
 
-Spec: `specifications/mysql-live-qualification.md` (ACTIVE, MLQ-R001..R005,
-INV-MLQ-01..03). The normal cmd/signals daemon collects a real MySQL (CI service
-container `integration-mysql` + local Dev Image) and exports through the
+Spec: `specifications/mysql-live-qualification.md` (ACTIVE, MLQ-R001..R006,
+INV-MLQ-01..03). The normal cmd/signals daemon collects a real MySQL (CI matrix
+`integration-mysql` + local Dev Image) and exports through the
 production exporter; success asserted as status='success' with reconciled
 evidence. Verifier shared with SingleStore (engine-generic). Harness:
 `scripts/mysql-dev-fixture.sh`, `scripts/mysql-live-qual.sh`,
@@ -707,6 +707,7 @@ evidence. Verifier shared with SingleStore (engine-generic). Harness:
 | MLQ-R003 | A legitimate zero-row success (mysql_replication_status_v1 on a standalone server) passes, never a failure | TestMySQLLiveCadenceQualification | COVERED | INTEGRATION | replication returns 0 rows; reconciled as success. |
 | MLQ-R004 | One exact snapshot passes VerifyExportReconciliation: metadata engine/version, no foreign PG collector, collected==persisted==exported, INFO redacted, manifest complete | TestMySQLLiveExportReconciliation, TestMySQLExportSerializationReconciles | COVERED | INTEGRATION | Live leg + deterministic serialization leg. |
 | MLQ-R005 | The MySQL live qualification runs in CI as integration-mysql and is a dependency of ci-gate | TestCIGateRequiresPostgreSQL | COVERED | STRUCTURAL | M0 guard asserts every integration-* job is in ci-gate.needs. |
+| MLQ-R006 | Wait for authenticated loopback TCP and seed once on the final server | TestMySQLFixtureColdStart | COVERED | BEHAVIORAL | Offline boot race, invalid readiness, seed failure and credential handling. |
 | INV-MLQ-01 | Collection is read-only; no writes beyond the one-time seed | TestMySQLLiveCadenceQualification | COVERED | INTEGRATION | Collectors are SELECT-only (MYC-R001). |
 | INV-MLQ-02 | Dedicated container/service + isolated temp store; never touches a developer's own MySQL | TestMySQLLiveExportReconciliation | COVERED | INTEGRATION | mysql-dev-fixture container name + mktemp stores; EXTERNAL mode for the CI service. |
 | INV-MLQ-03 | status='success' is the success signal; a row/snapshot count is never sufficient | TestMySQLLiveCadenceQualification | COVERED | INTEGRATION | Shared verifier asserts status, not counts. |
