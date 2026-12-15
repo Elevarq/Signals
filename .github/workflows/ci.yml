@@ -2,20 +2,10 @@ name: CI
 
 on:
   push:
-    # Qualify the active integration lines on direct push, not only via PRs
-    # (#723 / F17a; #833): main is the production line; poc/multi-engine is the
-    # active 2.0 POC integration branch (consolidated from poc/singlestore,
-    # which is now frozen/retiring). Without poc/multi-engine here, a direct
-    # push to the POC line ran no CI, so unqualified 2.0 changes could become
-    # the branch head. (Enforcing these contexts as *required* checks is a
-    # separate branch-protection/ruleset settings change owned by the repo
-    # admin.)
-    branches: [main, poc/multi-engine]
+    branches: [main]
   pull_request:
 
 concurrency:
-  # Scope per-branch so a poc/multi-engine push and a main push qualify
-  # concurrently instead of serializing on one shared CI group.
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
@@ -610,7 +600,7 @@ jobs:
       # pinned by module and reproducible.
       - name: actionlint (workflow lint)
         run: |
-          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
+          go install github.com/rhysd/actionlint/cmd/actionlint@03d0035246f3e81f36aed592ffb4bebf33a03106  # v1.7.7
           "$(go env GOPATH)/bin/actionlint" -color
 
       - name: Lint Dockerfile with hadolint
@@ -675,16 +665,8 @@ jobs:
         # version pointer).
         run: go install golang.org/x/vuln/cmd/govulncheck@0782b76014f15f24e22a438f30f308df42899ba1 # v1.3.0
 
-      # #163: Semgrep + OSV-Scanner round out the security bundle.
-      # Semgrep ships from PyPI; OSV-Scanner installs via go install
-      # against the same toolchain setup-go provisioned above. The
-      # google/osv-scanner-action wrapper is not used directly
-      # because its setup subpath doesn't ship an action.yml.
-      - name: Install Semgrep
-        run: pip3 install "semgrep==1.166.0"  # pinned — resolves Scorecard PinnedDependenciesID (#45)
-
       - name: Install OSV-Scanner
-        run: go install github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.2.4
+        run: go install github.com/google/osv-scanner/v2/cmd/osv-scanner@8b6727b2c439cdea8bc3a033bf7c76d76cbaee08  # v2.2.4
 
       - name: Secrets gate (gitleaks via preflight.sh)
         run: bash scripts/preflight.sh secrets
@@ -693,7 +675,17 @@ jobs:
         run: bash scripts/preflight.sh vuln
 
       - name: SAST gate (semgrep via preflight.sh)
-        run: bash scripts/preflight.sh semgrep
+        # #45: pin the complete scanner, including its Python dependencies.
+        # Isolate the scanner from runner credentials and writable sources.
+        env:
+          SEMGREP_IMAGE: semgrep/semgrep@sha256:2408c330d17e5454690bb878ecbe48161ca20dca131c763128f0dc4b01e27d40  # 1.189.0
+        run: |
+          bash scripts/ci-pull-pinned.sh "$SEMGREP_IMAGE"
+          docker run --rm --pull=never --user "$(id -u):$(id -g)" \
+            --cap-drop ALL --security-opt no-new-privileges --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev --env HOME=/tmp \
+            --volume "$GITHUB_WORKSPACE:/src:ro" --workdir /src \
+            --entrypoint bash "$SEMGREP_IMAGE" scripts/preflight.sh semgrep
 
       - name: Dependency CVE gate (osv-scanner via preflight.sh)
         run: bash scripts/preflight.sh osv
@@ -746,7 +738,7 @@ jobs:
       # lags golangci-lint v2 releases; pinning here keeps CI and
       # local in lockstep on the v2 config schema this repo uses.
       - name: Install golangci-lint
-        run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.5.0
+        run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@ff63786c30d6c2926f99d677ab2ecf089e9390ad  # v2.5.0
 
       - name: Lint gate (golangci-lint via preflight.sh)
         run: bash scripts/preflight.sh lint

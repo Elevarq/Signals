@@ -54,4 +54,25 @@ Spec: `ci-tool-pinning.md`. Tests: `tests/signals_ci_pinned_tool_test.go`
   when: the client returns a timeout, HTTP error, success or mismatching local digest
   then: only transient failures receive bounded retries of the same reference and no test is retried
   test: TestCIPinnedPull, TestCIPinnedPullJobs
+
+- id: AC-SCT-08
+  ref: [SCT-R006]
+  given: the command sources and a checkout
+  when: local builds write their default outputs at the repository root
+  then: ignore all such outputs in Git and Docker and reject tracked copies
+  test: TestSupplyChainCommandOutputs
+
+- id: AC-SCT-09
+  ref: [SCT-R007]
+  given: the CI and SingleStore qualification workflows
+  when: the scanner and the signing dependencies are installed
+  then: require an immutable scanner image, full Go tool commits and wheel hashes for the full signing dependency set
+  test: TestSupplyChainTools
+
+- id: AC-SCT-10
+  ref: [SCT-R008]
+  given: the module, builder, workflows and staged release binaries
+  when: comparing the declared and embedded toolchains
+  then: reject vulnerable Go versions or a mismatch before checksumming binaries
+  test: TestSupplyChainGoVersion
 ```

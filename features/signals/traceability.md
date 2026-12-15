@@ -1010,6 +1010,9 @@ stages the download, verifies the digest, and extracts only on match; the
 | SCT-R003 | Installer preserves transient-network retry, fails on HTTP error, dependency-free beyond bash/curl/tar/sha256 | TestCIPinnedTool_MissingDownloadRejected | COVERED | BEHAVIORAL | `curl --retry` with `-f`; `sha256sum`/`shasum` fallback. |
 | SCT-R004 | Expected digests recorded with version/URL in ci.yml; update procedure documented | TestCIPinnedTool_WorkflowPinsBothTools | COVERED | STRUCTURAL | Digests pinned next to versions; procedure in the spec. |
 | SCT-R005 | Only transient CI pulls retry, always with the same digest and a fixed limit | TestCIPinnedPull, TestCIPinnedPullJobs | COVERED | BEHAVIORAL | Simulated Docker failures and workflow checks (#958). |
+| SCT-R006 | Exclude built commands from Git and Docker inputs | TestSupplyChainCommandOutputs | COVERED | STRUCTURAL | Command sources remain available for qualification. |
+| SCT-R007 | Pin Semgrep by digest and G3 signing wheels by hash | TestSupplyChainTools | COVERED | STRUCTURAL | CI and G3 workflows (#45). |
+| SCT-R008 | Keep builder, CI and staged binaries on the patched Go version | TestSupplyChainGoVersion | COVERED | STRUCTURAL | Check embedded Go version before release checksums. |
 | INV-SCT-01 | CI never extracts/executes tool bytes whose identity has not matched a pinned digest | TestCIPinnedTool_MatchingDigestExtracts, TestCIPinnedTool_AlteredBytesRejected | COVERED | BEHAVIORAL | Match extracts; mismatch does not. |
 | INV-SCT-02 | A tool version bump cannot land without a digest update | TestCIPinnedTool_WorkflowPinsBothTools | COVERED | STRUCTURAL | Changed URL with stale digest fails the gate. |
 

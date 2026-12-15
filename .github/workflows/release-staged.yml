@@ -153,10 +153,18 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           LD="-X github.com/elevarq/signals/internal/safety.Version=${VERSION} -X github.com/elevarq/signals/internal/safety.Commit=${SRC_SHA::8} -X github.com/elevarq/signals/internal/safety.BuildDate=${BUILD_DATE}"
+          expected_go="go$(awk '$1 == "go" {print $2}' go.mod)"
           for goos in linux darwin; do
             for goarch in amd64 arm64; do
               GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 go build -ldflags "$LD" -o "dist/signals-${goos}-${goarch}" ./cmd/signals
               GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 go build -ldflags "$LD" -o "dist/signalsctl-${goos}-${goarch}" ./cmd/signalsctl
+              for binary in dist/{signals,signalsctl}-"${goos}-${goarch}"; do
+                actual="$(go version "$binary")"
+                if [[ "$actual" != "$binary: $expected_go" ]]; then
+                  echo "::error::Expected $expected_go, got $actual" >&2
+                  exit 1
+                fi
+              done
             done
           done
           ( cd dist && sha256sum ./* > SHA256SUMS )

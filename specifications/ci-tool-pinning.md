@@ -6,7 +6,7 @@ ACTIVE
 
 ## Issue
 
-Elevarq/Signals#733 (audit A8 from the code review; supply-chain hardening).
+Elevarq/Signals#733, #958 and #45 (code-scanning alerts 70–76).
 
 ## Purpose
 
@@ -33,11 +33,12 @@ In scope:
   one before extraction/execution.
 - Digest-pinned CI image pulls for the MySQL, MariaDB, ClickHouse and
   built-image smoke jobs (#958).
+- CI scanner and signing dependencies, command build outputs and the Go
+  standard library shipped by Signals (#45).
 
 Out of scope (separate, pre-existing policy work):
 
-- General GitHub Action / Docker pinning (#28) and hashing the Semgrep
-  installer (#45) — these cover different installers.
+- General GitHub Action / Docker pinning (#28).
 - Dynamic Semgrep rules, Alpine package reproducibility, gitleaks exemptions.
 - Cosign/sigstore attestation verification of these tools (the pinned-digest
   approach is the chosen equivalently-verified mechanism; an attestation path
@@ -116,6 +117,17 @@ into `tar`.
   500/502/503/504 responses, at most three attempts with backoff. A missing
   or mismatched digest, authorization failure, other error or exhausted
   retry budget must fail the step. Never retry seeds, builds or tests.
+
+- **SCT-R006** Keep root command binaries out of Git and Docker build contexts.
+  Retain the command sources so qualification can obtain the production SQL.
+- **SCT-R007** Run the existing Semgrep gate from an official image pinned by
+  SHA-256. Pin CI Go tool installs to full commit IDs. Install the G3 signing tool and its dependencies from hash-checked
+  wheels in an isolated environment. Review the image digest and all wheel
+  hashes on upgrades. A changed wheel must fail installation before use.
+- **SCT-R008** The Go version in go.mod must be at least 1.26.12 on the 1.26
+  line or 1.27.5 on the 1.27 line (GO-2026-7037, 7039, 7049, 7051, 7052).
+  Keep the digest-pinned builder, CI and staged binaries on the same version.
+  Verify the embedded toolchain for each binary before recording checksums.
 
 ## Invariants
 

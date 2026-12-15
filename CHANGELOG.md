@@ -6,48 +6,39 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### Added
+## [2.0.0-beta.6]
 
-- **Standalone no-installer deployment path (Wave 2 of epic #1014; #1038,
-  spec rule RID-R008).** The kit now ships a plain Docker Compose path —
-  `deploy/standalone/docker-compose.yml` + `.env.example` — with the same
-  identity model as the installer (`user:`/`group_add:` from
-  `SIGNALS_UID`/`SIGNALS_GID`/`ELEVARQ_SHARE_GID`), read-only customer
-  inputs, a bind-or-named-volume exchange mounted at the `config.yaml`
-  `export_directory` path, and an explicitly administrative, profile-gated,
-  idempotent, non-destructive `exchange-init` one-shot (same pinned image)
-  that provisions the exchange, `/data`, and the credential files for the
-  selected identity. Artifact contract pinned by
-  `tests/standalone_compose_test.go`.
-- **Multi-identity end-to-end matrix (#1039).** `installer-e2e.sh` now also
-  executes: the shipped no-installer compose path from UNPREPARED storage
-  with documented commands only (TC-RID-E2E-PlainCompose); the whole install
-  flow at custom knobs 4242:4242 + share GID 7700 (TC-RID-E2E-CustomIdentity,
-  incl. consumer read + rename-retire via the share group only); pre-existing
-  customer storage granted via the documented zero-ownership-touch ACL
-  procedure with ownership proven unchanged (TC-RID-E2E-ExistingDir); and
-  container recreation + Docker engine restart persistence under the custom
-  identity (TC-RID-E2E-PersistenceCustom).
+### Installation and storage
 
-### Changed
+- Install standalone Signals with Docker Compose using the included
+  [installation guide](deploy/standalone/INSTALL.md). The shell installer
+  remains optional. The guide covers two PostgreSQL targets and one MySQL
+  target, verified TLS, role grants and an independent export check.
+- Choose a non-root UID and GID plus a shared group for the export reader.
+  Defaults are UID and GID 10001 and shared GID 2000. The one-time
+  provisioning step prepares new volumes and restricts credential files to
+  the configured user. Existing bind-mounted exchange directories retain
+  their ownership. See [storage options](deploy/standalone/STORAGE.md).
+- Scheduled ZIP exports now use mode 0640. Add readers to the configured
+  shared group before upgrading. Manual file exports remain private (0600).
+  The example keeps the newest 168 archives per target. Set
+  `export_max_files: 0` to retain every archive.
 
-- **Customer-selected runtime identity + shared-group storage (Wave 1 of
-  epic #1014; #1036, spec `runtime-identity.md`).** The container identity is
-  customer-selected: uid/gid 10001:10001 stays the image DEFAULT, never
-  mandatory; any non-root `user:` works, with shared-storage access carried by
-  ONE configurable share group (default GID 2000, image group `elevarq-share`)
-  via `group_add`. The scheduled handoff ZIP is now **group-read `0640`**
-  (explicit umask-proof chmod; group inherited from the setgid exchange dir) —
-  REVISES SAR-R002's world-read `0644` (#871): the group contract supersedes
-  the world-read justification. Self-provisioned export directories are setgid
-  group-writable `2770` (was world-traversable `0755`); `/data` ships
-  `10001:2000` mode `2770` so fresh named volumes work for the default AND any
-  custom identity in the share group. Preflight/doctor remediation guidance is
-  identity-derived (never a literal uid) and leads with the share-group fix.
-  The standalone installer gains `SIGNALS_UID`/`SIGNALS_GID`/`ELEVARQ_SHARE_GID`
-  knobs flowing into the generated Compose `user:`/`group_add:`, credential
-  ownership (0600, selected identity, never share-group readable), one-shot
-  volume provisioning, and the preflight probes. CLI `-o` exports stay `0600`.
+### Collection and reliability
+
+- Keep previously collected results separate when a target changes.
+  Exports report collector freshness and distinguish a skipped cycle from a
+  cycle with no work due.
+- Bound large MySQL-family and ClickHouse results before storage. A skipped
+  result includes its reason. A stalled export no longer holds up collection
+  cleanup.
+- Validate the installation plan before provisioning and improve diagnostics
+  for credential paths, TLS and database access.
+
+### Security and builds
+
+- Keep generated command binaries out of the source distribution. Verify
+  CI tool downloads and the Go version embedded in staged binaries.
 
 ## [2.0.0-beta.5] - 2026-12-14
 

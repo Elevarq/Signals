@@ -23,9 +23,6 @@ name: G3 SingleStore leg — fresh inspectable evidence (isolated)
 
 on:
   workflow_dispatch: {}
-  push:
-    branches:
-      - 974-singlestore-fixture-db
 
 permissions:
   contents: read
@@ -49,8 +46,17 @@ jobs:
         id: harness
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+
       - name: Install the Ed25519 toolchain (cryptography)
-        run: pip3 install "cryptography==44.0.0"
+        run: |
+          python3 -m venv "$RUNNER_TEMP/g3-signing"
+          source "$RUNNER_TEMP/g3-signing/bin/activate"
+          pip3 install --require-hashes --only-binary=:all: -r .github/g3/requirements.txt
+          pip3 check
+          echo "$VIRTUAL_ENV/bin" >> "$GITHUB_PATH"
 
       - name: Mint EPHEMERAL signing material + derive PUBLIC keys
         id: keys

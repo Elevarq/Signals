@@ -128,8 +128,10 @@ if [ "${OBS:-0}" = "1" ]; then
   echo "==> observability: waiting for Prometheus to scrape both targets"
   obs_ok=0
   for _ in $(seq 1 30); do
-    n="$(curl -fsS 'http://localhost:9090/api/v1/query?query=count(count%20by%20(target)(signals_collection_cycles_total))' 2>/dev/null \
-      | python3 -c 'import sys,json; r=json.load(sys.stdin)["data"]["result"]; print(int(float(r[0]["value"][1])) if r else 0)' 2>/dev/null || echo 0)"
+    n=0
+    if observation="$(curl -fsS --max-time 5 'http://localhost:9090/api/v1/query?query=count(count%20by%20(target)(signals_collection_cycles_total))' 2>/dev/null)"; then
+      n="$(python3 -c 'import sys,json; r=json.load(sys.stdin)["data"]["result"]; print(int(float(r[0]["value"][1])) if r else 0)' <<<"$observation" 2>/dev/null || echo 0)"
+    fi
     if [ "${n:-0}" -ge 2 ]; then obs_ok=1; break; fi
     sleep 2
   done

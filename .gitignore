@@ -10,6 +10,8 @@ test-config.yaml
 # staged accidentally when an operator builds from the repo root.
 /signals
 /signalsctl
+/gen-collector-inventory
+/print-collector-sql
 
 # Editor / OS noise. Not tracked today but easily staged by accident.
 .DS_Store

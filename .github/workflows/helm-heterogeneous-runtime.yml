@@ -1,10 +1,8 @@
 name: Helm heterogeneous runtime (#976)
 
 # Dedicated, isolated runner for the #976 Helm config-mapping runtime
-# acceptance. The main `ci.yml` only triggers on push to main/poc/multi-engine
-# and on pull_request, so a branch like 976-helm-config-mapping cannot exercise
-# its `helm-heterogeneous-runtime` kind job without opening a PR. This workflow
-# lets that heavy acceptance run IN ISOLATION on the branch: it helm-installs
+# acceptance. CI runs on pushes to main and on pull requests. This workflow
+# also allows an isolated Helm test before opening a PR. It helm-installs
 # the corrected chart on a kind cluster with 2 PostgreSQL + 1 MySQL and asserts
 # all three targets collect with their configured engines, plus the negative
 # cases (invalid engine, denylisted field, incompatible auth/TLS) fail closed.

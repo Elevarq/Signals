@@ -6,14 +6,8 @@ type: application
 # kept in lockstep with the released container image and bumped together at an
 # image release.
 #
-# 2.0.0-beta.5 (#1022, epic #1014): the Beta5 customer release — customer
-# config.yaml facade (#1015), non-root host installer (#1016), native-Linux
-# installer e2e gate (#1021), the Beta5 TLS model (system-trust #1018 +
-# per-target explicit tls:false opt-out #1028), and the diagnostic TLS-parity
-# fix (#1005). Bumped here in lockstep BEFORE the candidate build/tag, per the
-# release protocol.
-version: 2.0.0-beta.5
-appVersion: "2.0.0-beta.5"
+version: 2.0.0-beta.6
+appVersion: "2.0.0-beta.6"
 keywords:
   - postgresql
   - mysql
