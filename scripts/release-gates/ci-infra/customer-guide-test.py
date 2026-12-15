@@ -91,7 +91,8 @@ def verify_archive(blob, since):
 
 
 def exercise(uid, gid, share):
-    directory = Path(work) / ("guide-" + uid)
+    project = "guide-" + uid + "-" + os.urandom(6).hex()
+    directory = Path(work) / project
     directory.mkdir()
     os.chdir(directory)
     for name in ("INSTALL.md", "config.yaml", "docker-compose.yml", ".env.example"):
@@ -100,7 +101,7 @@ def exercise(uid, gid, share):
     env = Path(".env.example")
     env.write_text(env.read_text().replace("SIGNALS_IMAGE=\n", "SIGNALS_IMAGE=" + image + "\n"))
     Path("CHECKSUMS.txt").write_text(run("sha256sum", "INSTALL.md", "config.yaml", "docker-compose.yml", ".env.example"))
-    require(not run("docker", "volume", "ls", "-q", "--filter", "name=guide-" + uid), "pre-existing storage")
+    require(not run("docker", "volume", "ls", "-q", "--filter", "name=" + project), "pre-existing storage")
     print(run("bash", "-ec", setup), flush=True)
     Path(".env").write_text(env.read_text().replace("UID=10001", "UID=" + uid)
                             .replace("GID=10001", "GID=" + gid).replace("GID=2000", "GID=" + share))
@@ -120,8 +121,6 @@ def exercise(uid, gid, share):
     originals = {}
     prior_start = prior_cid = None
     for phase in ("install", "restart", "recreate"):
-        if phase != "install" and uid == "10001":
-            break
         since = time.time()
         if phase == "install":
             require("EXCHANGE-READY" in run("bash", "-ec", launch), "init did not finish")
@@ -161,7 +160,12 @@ def exercise(uid, gid, share):
         # the actual snapshot IDs, never for a filename count alone.
         while True:
             tar = run("docker", "compose", "--profile", "check", "run", "--rm", "-T", "--entrypoint",
-                      "tar", "reader", "-C", "/in", "-cf", "-", ".", binary=True)
+                      "sh", "reader", "-ec", 'cd /in && set -- *.zip; test -f "$1" || exit 0; exec tar -cf - "$@"',
+                      binary=True)
+            if not tar:
+                require(time.monotonic() < deadline, "no published archives")
+                time.sleep(2)
+                continue
             now = {}
             found = set()
             with tarfile.open(fileobj=io.BytesIO(tar)) as inbox:
@@ -190,7 +194,9 @@ def exercise(uid, gid, share):
                 continue
             name, sid, key = verify_archive(now[file], since)
             require("/in/" + Path(file).name in reader_output and
-                    f'"target_name":"{name}"' in reader_output and sid != seen.get(name), "reader did not see the new snapshot")
+                    f'"target_name":"{name}"' in reader_output and f'"id":"{sid}"' in reader_output and
+                    any("collection_completed" in line and sid in line for line in reader_output) and
+                    sid != seen.get(name), "reader did not see the new snapshot")
             signer.add(key)
             matches.add(name)
         require(matches == inputs.keys() and len(signer) == 1, "not all current signed snapshots were delivered")

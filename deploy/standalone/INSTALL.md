@@ -1,17 +1,16 @@
 # Install Signals with Docker Compose
 
-Use a Linux host with Docker Engine, Compose v2, Bash, free loopback port 8081
+Use Linux with Docker Engine, Compose v2, Bash, free loopback port 8081
 and local storage. Allow access to both PostgreSQL servers and MySQL 8.0.18+ or 8.4.
 Have database admin access and the issuing CA if your servers use private TLS.
 
 ## 1. Prepare a new installation
 
-Obtain the verified Signals standalone bundle for your chosen build. Extract
-it into a new private directory. Run all Bash commands there in a fresh Bash session.
-Check the files against the manifest delivered with your trusted build.
+Extract the trusted standalone bundle into a new private directory. Use a fresh
+Bash session there. Stop on any error or unexpected image or project setting.
 
 ```bash
-set -e
+set -eo pipefail
 sha256sum -c CHECKSUMS.txt
 umask 077
 cp .env.example .env
@@ -59,7 +58,7 @@ A login requiring SSL cannot use plaintext. Signals never downgrades on error.
 chmod 755 ca
 chmod 644 config.yaml
 if test -f ca/db-ca.pem; then chmod 644 ca/db-ca.pem; fi
-docker compose config -q
+test "$(docker compose --profile init --profile check config --images | sort -u)" = "$(sed -n 's/^SIGNALS_IMAGE=//p' .env)"
 docker compose run --rm --no-deps signals signalsctl print-install-plan --config /etc/signals/config.yaml
 ```
 
@@ -86,15 +85,16 @@ docker compose ps
 ```
 
 ## 5. Verify collection and export
-Wait for `healthy`, then check the first cycle with a different, read-only UID.
+Repeat `docker compose ps` until healthy. Allow one cycle before checking.
 
 ```bash
-docker compose logs --since 10m signals | grep collection_completed
+started=$(docker inspect -f '{{.State.StartedAt}}' "$(docker compose ps -q signals)")
+docker compose logs --since "$started" signals 2>&1 | grep collection_completed
 docker compose --profile check run --rm reader
 ```
 
-Require a new successful event with positive `collectors_success` for **each**
-target and a readable ZIP showing its name, engine and `collection_status` of
-`ok`. Optional skips are normal. Missing targets or zero successes fail the check.
-Use `docker compose logs signals` to investigate. After any config edit, run
-`docker compose up -d --force-recreate signals`. Preserve both volumes.
+For **each** target, match the latest successful log `snapshot_id` with the ZIP
+`id`, time, name and engine. Require positive `collectors_success`, zero failures
+and `collection_status` of `ok`. Optional skips are normal. Missing or stale
+results fail the check. Inspect `docker compose logs signals` on failure.
+After edits run `docker compose up -d --force-recreate signals`. Keep both volumes.

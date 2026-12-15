@@ -2,6 +2,7 @@ package tests
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -145,7 +146,7 @@ func TestStandaloneComposeMountsAndPorts(t *testing.T) {
 	}
 	foundExchange := false
 	for _, v := range svc.Volumes {
-		if v == "${SIGNALS_EXCHANGE_SOURCE:-signals-exchange}:/srv/signals/exchange" {
+		if v == "signals-exchange:/srv/signals/exchange" {
 			foundExchange = true
 		}
 	}
@@ -235,5 +236,61 @@ func TestStandaloneInstallInputs(t *testing.T) {
 	reader := loadStandaloneCompose(t).Services["reader"]
 	if len(reader.Volumes) != 1 || !strings.HasSuffix(reader.Volumes[0], ":/in:ro") || len(reader.GroupAdd) != 1 || len(reader.Profiles) != 1 || reader.Profiles[0] != "check" || reader.User == "" || reader.User == "0:0" {
 		t.Fatalf("reader must be separate, unprivileged and have only the exchange mounted read-only: %+v", reader)
+	}
+}
+
+// The default project must never interpolate a host path or private volume
+// into the exchange. Binds are an explicit, typed overlay (RID-R008).
+func TestStandaloneExchangeIsSeparate(t *testing.T) {
+	cf := loadStandaloneCompose(t)
+	for name, service := range cf.Services {
+		for _, v := range service.Volumes {
+			if strings.Contains(v, "EXCHANGE_SOURCE") {
+				t.Errorf("%s: an environment edit can redirect the exchange to / or signals-data", name)
+			}
+		}
+	}
+}
+
+// Exercise actual cleanup ordering with only fake Docker and sudo functions.
+// A refusal on a host with existing fixtures must never tear them down.
+func TestInstallerPristineRefusal(t *testing.T) {
+	src, err := os.ReadFile("../scripts/release-gates/ci-infra/installer-e2e.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, body, ok := strings.Cut(string(src), "readonly PG1_PORT=")
+	if !ok {
+		t.Fatal("no fixture entry point")
+	}
+	for _, fixture := range []string{"signals-data", "sie2e-plain_signals-exchange", "sie2e-db-mysql", "sie2e-plain", "signals"} {
+		t.Run(fixture, func(t *testing.T) {
+			const mocks = `set -eu
+hostname() { echo 127.0.0.1; }
+mktemp() { echo "$TMPDIR"; }
+sudo() { echo MUTATION; }
+docker() {
+  case "$*" in
+    "image inspect "*) return 0;;
+    "volume inspect "*) [ "$3" = "$FIXTURE" ];;
+    "volume ls"*|"ps "*|"network ls"*) echo "$FIXTURE";;
+    *) echo MUTATION >> "$TMPDIR/mutated";;
+  esac
+}
+IMAGE=fixture
+readonly PG1_PORT=`
+			dir := t.TempDir()
+			script := filepath.Join(dir, "mock.sh")
+			if err := os.WriteFile(script, []byte(mocks+body), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("bash", script)
+			cmd.Env = append(os.Environ(), "TMPDIR="+dir, "FIXTURE="+fixture)
+			out, err := cmd.CombinedOutput()
+			_, mutation := os.Stat(filepath.Join(dir, "mutated"))
+			if err == nil || !os.IsNotExist(mutation) || !strings.Contains(string(out), "non-pristine") {
+				t.Fatalf("unsafe refusal, mutation stat %v, output %s", mutation, out)
+			}
+		})
 	}
 }

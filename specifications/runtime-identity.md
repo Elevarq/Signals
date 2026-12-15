@@ -124,6 +124,11 @@ identity model defined here.
 ### Provisioning safeguards (#1037, #1038, #1048, #1049)
 
 Both Compose paths disable image copy-up for the initialized data volume.
+The base Compose file uses distinct fixed volumes. An explicit bind overlay
+mounts only the dedicated existing directory without creating host paths or
+passing it to the administrator job. CI must refuse existing fixture resources
+before arming teardown. Helm keeps its existing PVC defaults and accepts
+positive runAsUser, runAsGroup and fsGroup with runAsNonRoot enabled.
 An empty provisioned volume must keep its group and mode on first mount.
 The installer uses the selected identity for config and credential probes.
 Init validates IDs as data before mutations. The standalone Compose service
