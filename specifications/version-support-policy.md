@@ -49,12 +49,12 @@ releases are best-effort unless explicitly qualified. There is no unbounded
 "MySQL ≥ 8.0 qualified" claim, and qualifying an LTS never implies the Innovation
 line.
 
-- **Qualified** (each a separate pinned live leg of `integration-mysql`, all 16
-  collectors `status=success` through the real daemon → exporter):
+- **Qualified** (each a separate pinned live leg of `integration-mysql`, all
+  registered collectors `status=success` through the real daemon → exporter):
   - **8.0** (`mysql@sha256:7dcddc01…`, 8.0.46) — widely deployed legacy line.
   - **8.4 LTS** (`mysql@sha256:76f03588…`, 8.4.x).
-  - **9.7 LTS** (`mysql@sha256:8fb11c38…`, 9.7.4) — GA 2026-04-21; verified live,
-    all 16 collectors success with no version-specific SQL change needed.
+  - **9.7 LTS** (`mysql@sha256:8fb11c38…`, 9.7.4) — GA 2026-04-21; verified live
+    with no version-specific SQL change needed.
   - **26.10** (`mysql@sha256:9092489f…`, 26.10.0) — current Innovation/calendar
     release (GA 2026-10-20), explicitly qualified with its own pinned live leg.
   Each is evaluated independently; a green image on one line never established

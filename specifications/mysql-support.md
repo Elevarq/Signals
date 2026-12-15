@@ -31,8 +31,8 @@ explicitly qualified. For MySQL:
 
 - **Qualified (live CI):** MySQL **8.0** (8.0.46, legacy), **8.4 LTS**,
   **9.7 LTS** (9.7.4), and the current **26.10 Innovation** (calendar-versioned,
-  GA 2026-10-20) — each a pinned digest in the `integration-mysql` matrix, all 22
-  collectors `status=success`. 26.10 is an explicitly qualified Innovation leg
+  GA 2026-10-20) — each a pinned digest in the `integration-mysql` matrix. The live
+  test requires `status=success` for every registered collector. 26.10 is an explicitly qualified Innovation leg
   (#831): the Innovation track is best-effort *unless* a specific release is
   pinned and live-qualified, which 26.10 now is.
 - **Best-effort:** other Innovation releases (calendar-versioned since 26.7) not
@@ -58,13 +58,13 @@ explicitly qualified. For MySQL:
 
 Owned by `specifications/mysql-grants.md`: baseline `GRANT SELECT, PROCESS ON *.*`
 (read-only, no write/admin). `PROCESS` broadens `PROCESSLIST`/`INNODB_TRX` to all
-sessions (the cross-user exposure). Cross-user SQL / locked data
-(`INFO`/`trx_query`/`DIGEST_TEXT`/`LOCK_DATA`) is HighSensitivity + redacted by
-default (defense in depth). No elevated grant required.
+sessions. The default settings can retain authorized live SQL and locked key
+values. Normalized digest text requires separate opt-in. See MYG-R003 for the
+collection controls. No elevated grant required.
 
 ## Native workload / storage evidence
 
-The 22-collector catalog (`mysql-collectors.md`) covers identity, config/status,
+The MySQL catalog (`mysql-collectors.md`) covers identity, config/status,
 InnoDB metrics, schema/table sizing, processlist, replication + Group Replication
 state, InnoDB transactions / data-locks / lock-waits / metadata-locks, and the
 Performance Schema statement-digest workload (`events_statements_summary_by_digest`).

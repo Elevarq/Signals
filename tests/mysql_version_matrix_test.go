@@ -2,10 +2,15 @@ package tests
 
 import (
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/elevarq/signals/internal/engineid"
+	"github.com/elevarq/signals/internal/singlestore"
 )
 
 // TC-VSP-01 (version-support-policy.md VSP-R002): the integration-mysql CI job
@@ -70,5 +75,23 @@ func TestMySQLVersionMatrixQualifies80And84(t *testing.T) {
 		if !seen[v] {
 			t.Errorf("integration-mysql must include a live-qualified MySQL %s leg (VSP-R002)", v)
 		}
+	}
+}
+
+// TC-MYG-04 (#1009). The grant rule describes the registered catalog, including
+// shared collectors such as server_identity_v1. The expected set and live
+// outcomes have their own tests, so this check needs no second list of IDs.
+func TestMySQLGrantCatalogCount(t *testing.T) {
+	doc, err := os.ReadFile("../specifications/mysql-grants.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := regexp.MustCompile(`(?m)^\|\s*\*\*MYG-R001\*\*\s*\|[^|\n]*\b([0-9]+) collectors\b`)
+	m := row.FindSubmatch(doc)
+	if m == nil {
+		t.Fatal("mysql-grants.md MYG-R001 must state the collector count")
+	}
+	if n := len(singlestore.CatalogFor(engineid.EngineMySQL)); string(m[1]) != strconv.Itoa(n) {
+		t.Fatalf("mysql-grants.md MYG-R001 says %s collectors, MySQL registry has %d", m[1], n)
 	}
 }

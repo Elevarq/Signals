@@ -20,11 +20,11 @@ normal daemon.
 runs over the persisted snapshot.
 
 **Then:** engine is `mysql`, version matches the running leg's prefix, the run set
-equals exactly the 18 MySQL collectors, every collector is `status='success'`
+matches the registered MySQL catalog exactly, every collector is `status='success'`
 (replication a legitimate zero-row success), and each success reconciles to a
 `query_results` row whose decoded row count equals `row_count`.
 
-**Expected Result:** Pass only when all 18 collectors succeeded with reconciled
+**Expected Result:** Pass only when all registered collectors succeeded with reconciled
 evidence.
 
 ---
