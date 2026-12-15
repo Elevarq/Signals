@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -141,7 +142,7 @@ func addSourceCycle(t *testing.T, store *db.DB, id int64, src db.TargetIdentity,
 	}
 }
 
-func assertNoDelivery(t *testing.T, store *db.DB) {
+func assertNoDelivery(t *testing.T, store *db.DB, reason ...string) {
 	t.Helper()
 	dest := t.TempDir()
 	files, err := export.NewScheduledExporter(export.NewBuilder(store, "inst"), dest, "inst", nil, nil).ExportLatest(t.Context())
@@ -150,6 +151,9 @@ func assertNoDelivery(t *testing.T, store *db.DB) {
 	}
 	if entries, err := os.ReadDir(dest); err != nil || len(entries) != 0 {
 		t.Errorf("ambiguous delivery left files=%v err=%v", entries, err)
+	}
+	if len(reason) != 0 && (err == nil || !strings.Contains(err.Error(), reason[0])) {
+		t.Fatalf("want %q, got %v", reason[0], err)
 	}
 }
 
@@ -287,5 +291,75 @@ func TestScheduledExportMixedPolicy(t *testing.T) {
 	cp := ctpCollectionPolicy(t, readZipFileJSON(t, &zr.Reader, "metadata.json"))
 	if cp["unsafe_mode"] != "mixed" || cp["high_sensitivity_collectors_enabled"] != "mixed" {
 		t.Errorf("newest cycle hid mixed policy: %v", cp)
+	}
+}
+
+// SE-AC-13. The older success remains in the default scope, but must
+// never become the only successful payload in a newly identified cycle.
+func TestScheduledExportRequiresCurrentSuccess(t *testing.T) {
+	for _, status := range []string{"skipped", "failed", "no-runs", "legacy-error"} {
+		t.Run(status, func(t *testing.T) {
+			store := openTestDB(t)
+			id, err := store.UpsertTarget("app", "db", 5432, "one", "monitor", "verify-full", "FILE", "/etc/app", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			src := db.TargetIdentity{Host: "db", Port: 5432, DBName: "one", Username: "monitor"}
+			addSourceCycle(t, store, id, src, "postgresql", "old", 1, "slow")
+			at := "2026-12-01T00:02:00Z"
+			snap := db.Snapshot{ID: "denied", TargetID: id, CollectedAt: at, Engine: "postgresql", Payload: json.RawMessage(`{}`), SourceHost: src.Host, SourcePort: src.Port, SourceDB: src.DBName, SourceUser: src.Username}
+			runs := []db.QueryRun{{ID: "denied-fast", TargetID: id, SnapshotID: snap.ID, QueryID: "fast", CollectedAt: at, CreatedAt: at, Status: status, Reason: "permission_denied"}}
+			switch status {
+			case "no-runs":
+				runs = nil
+			case "legacy-error":
+				runs[0].Status = ""
+				runs[0].Error = "denied"
+			}
+			if err := store.InsertCollectionAtomic(snap, runs, nil); err != nil {
+				t.Fatal(err)
+			}
+			if status == "legacy-error" {
+				// InsertCollectionAtomic normalizes a blank status. Restore
+				// the original pre-migration representation for this test.
+				if _, err := store.SQL().Exec("UPDATE query_runs SET status = '' WHERE id = ?", "denied-fast"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			assertNoDelivery(t, store, "latest snapshot has no successful run")
+			_, history, err := buildExportZIPWithOpts(t, store, export.Options{TargetID: id, SnapshotID: "old"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertSourceArchive(t, history, src, "postgresql", "old", []string{"old-slow"})
+			addSourceCycle(t, store, id, src, "postgresql", "current", 3, "fast")
+			if status == "legacy-error" {
+				if _, err := store.SQL().Exec("UPDATE query_runs SET status = '' WHERE id = ?", "current-fast"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			files, err := export.NewScheduledExporter(export.NewBuilder(store, "inst"), t.TempDir(), "inst", nil, nil).ExportLatest(t.Context())
+			if err != nil || len(files) != 1 {
+				t.Fatalf("recovery failed: %v %v", files, err)
+			}
+			zr, err := zip.OpenReader(files[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if err := zr.Close(); err != nil {
+					t.Error(err)
+				}
+			}()
+			assertSourceArchive(t, &zr.Reader, src, "postgresql", "current", []string{"current-fast", "old-slow"})
+			ids := readZipNDJSONField(t, &zr.Reader, "query_runs.ndjson", "id")
+			times := readZipNDJSONField(t, &zr.Reader, "query_runs.ndjson", "collected_at")
+			want := map[string]string{"old-slow": "2026-12-01T00:01:00Z", "current-fast": "2026-12-01T00:03:00Z"}
+			for i, run := range ids {
+				if i >= len(times) || times[i] != want[run] {
+					t.Fatalf("lost original run timestamps: %v %v", ids, times)
+				}
+			}
+		})
 	}
 }
