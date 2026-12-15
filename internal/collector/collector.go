@@ -1523,14 +1523,11 @@ func (c *Collector) collectTarget(ctx context.Context, tgt config.TargetConfig, 
 	}
 	versionStr := disc.ServerVersion
 
-	// Fail closed when the server is older than the supported window.
-	// We have no per-major catalog files for PG < MinSupportedMajor and
-	// no realistic test surface, so running against such targets risks
-	// silent miscollection. Returning a bounded `version_unsupported`
-	// error makes the failure auditable and surfaces in metrics.
+	// VSP-R004: older servers use the default catalog, gated by their
+	// actual capabilities. Never advertise or query them as a newer major.
 	if disc.MajorVersion < pgqueries.MinSupportedMajor {
-		return fmt.Errorf("collection blocked for target %s: PostgreSQL major %d is below the supported minimum %d (reason=version_unsupported)",
-			tgt.Name, disc.MajorVersion, pgqueries.MinSupportedMajor)
+		slog.Warn("older PostgreSQL version, collecting best-effort",
+			"target", tgt.Name, "server_major", disc.MajorVersion)
 	}
 
 	// PG 19+: experimental — no first-class catalog override set yet. The
@@ -1748,10 +1745,11 @@ func (c *Collector) collectTarget(ctx context.Context, tgt config.TargetConfig, 
 				// R116 (#200) / #305: a collector flagged for a privilege
 				// degrade (OwnerOnlyDegrade or PrivilegedViewDegrade) that hits
 				// a permission-denied error is recorded skipped, not failed —
-				// an expected privilege boundary, not a fault. Every other
-				// failure keeps status=failed.
+				// an expected privilege boundary, not a fault.
 				run.Status, run.Reason = classifyQueryFailure(q.OwnerOnlyDegrade, q.PrivilegedViewDegrade, qErr)
 				switch {
+				case bestEffortPGObjectMissing(disc.MajorVersion, qErr):
+					run.Status, run.Reason = "skipped", "object_missing"
 				case run.Status == "skipped" && run.Reason == reasonPrivilegeOwnerOnly:
 					// R117 (#200): advise once per (target, collector), not
 					// every poll — and with correct wording (ownership, not

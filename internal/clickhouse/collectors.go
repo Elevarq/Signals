@@ -15,8 +15,11 @@ package clickhouse
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"time"
+
+	chdriver "github.com/ClickHouse/clickhouse-go/v2"
 )
 
 // Collector is one read-only ClickHouse query and its handling metadata. Shares
@@ -32,11 +35,12 @@ type Collector struct {
 
 // Result is the outcome of running one Collector.
 type Result struct {
-	CollectorID string
-	Category    string
-	Rows        []map[string]any
-	Err         string
-	DurationMS  int
+	CollectorID   string
+	Category      string
+	Rows          []map[string]any
+	Err           string
+	ObjectMissing bool `json:"-"`
+	DurationMS    int
 }
 
 // QueryRunner runs a single read-only statement and returns its rows as maps.
@@ -161,6 +165,11 @@ func collectWithClock(ctx context.Context, run QueryRunner, cat []Collector, red
 		res.DurationMS = int(now().Sub(start).Milliseconds())
 		if err != nil {
 			res.Err = err.Error()
+			// Preserve the server classification before reducing the error
+			// to text. VSP-R004 covers missing catalog columns and tables.
+			if e, ok := errors.AsType[*chdriver.Exception](err); ok {
+				res.ObjectMissing = e.Code == 16 || e.Code == 47 || e.Code == 60
+			}
 			results = append(results, res)
 			continue
 		}

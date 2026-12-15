@@ -385,4 +385,5 @@ var CollectorSkippedReasons = []string{
 	"privilege_restricted",
 	"privilege_column_filtered",
 	"perf_schema_disabled",
+	"object_missing",
 }

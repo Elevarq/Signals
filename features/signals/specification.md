@@ -1055,7 +1055,10 @@ The system supports first-class catalogs for PostgreSQL major
 versions **14, 15, 16, 17, and 18**. PostgreSQL 19 is treated as
 **experimental**: the collector falls back to the highest supported
 catalog (PG 18) and logs a warning so operators see the
-experimental status. Major versions below 14 are out of scope.
+experimental status. Below 14, attempt the default SQL for eligible
+collectors with the actual version's capability gates. Missing catalog
+objects on best-effort versions are explicit skips (VSP-R004, #829).
+Safety, timeout and error isolation requirements still apply.
 
 Per-major catalog files (`internal/pgqueries/catalog_pg14.go`
 through `catalog_pg19.go`) carry **only the SQL that differs from

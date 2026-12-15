@@ -56,6 +56,10 @@ claim without evidence). MariaDB qualification is independent of MySQL's (VSP-R0
 is collected best-effort (no runtime version rejection), `engine_version` is
 recorded truthfully, and any collector whose view is absent on that version
 degrades to a legitimate empty/skipped result — never a fabricated success.
-**Expected Result:** Documented; the degrade path is each engine's permission/
-availability handling (e.g. CHB-R004, MYC-R006/R007). No code claims
-qualification without CI evidence.
+**Expected Result** — PostgreSQL 13, MySQL 5.7 and MariaDB 10.5 each
+produce evidence via the normal session and SQLite path. Missing catalog
+objects on best-effort versions produce explicit runtime skips. Preserve
+ordinary query failures, timeouts, engine identity validation and the
+qualified version matrix.
+
+test: TestBestEffortCatalogErrors, TestIntegration_BestEffortVersions

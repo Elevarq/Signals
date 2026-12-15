@@ -45,7 +45,7 @@ Elevarq Signals output ZIP.
 |---|---|
 | success | Query ran and returned results (or legitimate empty) |
 | partial | Query ran with known limitations |
-| skipped | Query was not attempted |
+| skipped | Collector unavailable at planning or execution time |
 | failed | Query was attempted but produced an error |
 
 ## Reason categories
@@ -58,6 +58,7 @@ Elevarq Signals output ZIP.
 | config_disabled | skipped | Collector disabled in configuration |
 | execution_error | failed | SQL query failed at runtime |
 | permission_denied | failed | Insufficient privileges (SQLSTATE 42501) |
+| object_missing | skipped | Best-effort version lacks a catalog object at execution (VSP-R004). Preserve the diagnostic. |
 | object_missing | failed | Referenced relation or function absent at execution (SQLSTATE 42P01 / 42883) — e.g. an extension view removed upstream, or the extension's API schema not on the collector role's search_path (R115) |
 | timeout | failed | Query exceeded timeout |
 | savepoint_rollback | failed | Query failed within savepoint |

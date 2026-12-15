@@ -1,11 +1,18 @@
 package collector
 
 import (
+	"errors"
+	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/elevarq/signals/internal/config"
 	"github.com/elevarq/signals/internal/db"
+	"github.com/elevarq/signals/internal/pgqueries"
 )
 
 // CollectorStatus records the execution outcome of a single collector.
@@ -230,4 +237,39 @@ func classifyRunError(errMsg string) string {
 	default:
 		return "execution_error"
 	}
+}
+
+// VSP-R004. A missing catalog object on a qualified line is still a
+// failure. Match version lines, never the OS suffix in an engine banner.
+// This classification only applies after positive engine identification
+// and a structured server error. It never controls admission to collection.
+func bestEffortLine(engine, version string) bool {
+	var major, minor int
+	if _, err := fmt.Sscanf(version, "%d.%d", &major, &minor); err != nil || major <= 0 || minor < 0 {
+		return false
+	}
+	line := fmt.Sprintf("%d.%d", major, minor)
+	switch engine {
+	case config.EngineMySQL:
+		return !slices.Contains([]string{"8.0", "8.4", "9.7", "26.10"}, line)
+	case config.EngineMariaDB:
+		return !slices.Contains([]string{"10.6", "10.11", "11.4", "11.8", "12.3", "13.1"}, line)
+	case config.EngineSingleStore:
+		return line != "9.1"
+	case config.EngineClickHouse:
+		return line != "24.8"
+	default:
+		return false
+	}
+}
+
+// PostgreSQL 19 is qualified using the PG18 override catalog. Preserve
+// normal failure accounting there too. Only missing relation, column and
+// function errors on best-effort versions indicate an unavailable surface.
+func bestEffortPGObjectMissing(major int, err error) bool {
+	if major >= pgqueries.MinSupportedMajor && major <= pgqueries.ExperimentalFutureMajor {
+		return false
+	}
+	e, ok := errors.AsType[*pgconn.PgError](err)
+	return ok && (e.Code == "42P01" || e.Code == "42703" || e.Code == "42883")
 }
