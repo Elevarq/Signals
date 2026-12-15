@@ -65,7 +65,7 @@ func TestOperatorReleaseVerification(t *testing.T) {
 					t.Fatalf("digest=%q fail=%q err=%v output=%s", digest, fail, err, output)
 				}
 				calls, err := os.ReadFile(filepath.Join(dir, "calls"))
-				if err != nil && !(len(want) == 0 && os.IsNotExist(err)) {
+				if err != nil && (len(want) != 0 || !os.IsNotExist(err)) {
 					t.Fatal(err)
 				}
 				if strings.TrimSpace(string(calls)) != strings.Join(want, "\n") {
