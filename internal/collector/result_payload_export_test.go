@@ -68,12 +68,20 @@ func TestScheduledPayloadCap(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				defer zr.Close()
+				defer func() {
+					if err := zr.Close(); err != nil {
+						t.Error(err)
+					}
+				}()
 				file, err := zr.Open("collector_status.json")
 				if err != nil {
 					t.Fatal(err)
 				}
-				defer file.Close()
+				defer func() {
+					if err := file.Close(); err != nil {
+						t.Error(err)
+					}
+				}()
 				var statuses collector.CollectorStatusFile
 				if err := json.NewDecoder(file).Decode(&statuses); err != nil {
 					t.Fatal(err)
