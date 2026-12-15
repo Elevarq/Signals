@@ -183,22 +183,12 @@ Reproducibility / supply-chain controls:
 
 ### Verifying a release
 
-Command-line verification of the image and the chart (replace the
-version):
-
-```bash
-cosign verify ghcr.io/elevarq/signals:<VERSION> \
-  --certificate-identity-regexp='https://github.com/Elevarq/(Signals|signals)/.github/workflows/release.yml@' \
-  --certificate-oidc-issuer='https://token.actions.githubusercontent.com'
-
-cosign verify ghcr.io/elevarq/charts/signals:<VERSION> \
-  --certificate-identity-regexp='https://github.com/Elevarq/(Signals|signals)/.github/workflows/release.yml@' \
-  --certificate-oidc-issuer='https://token.actions.githubusercontent.com'
-```
-
-Full step-by-step verification (manifest digest, SBOM attestation,
-SLSA provenance, Trivy on the published image) lives in
-[`docs/release-verification.md`](./docs/release-verification.md).
+Follow the [operator verification guide](./docs/release-verification.md)
+for exact Cosign commands, trusted identities and digest selection. For
+staged releases, verify the GHCR image and its SPDX attestation with the
+build workflow identity. Verify the public chart against its separate
+OCI manifest digest and promotion workflow identity. Reject failed checks.
+Historical tag signatures apply only to releases built by that tag workflow.
 
 ## What enforces this in CI
 

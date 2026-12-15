@@ -304,35 +304,12 @@ Elevarq Signals is local-first by design:
 
 ## Verifying a release
 
-Releases are published as multi-arch container images to **both**
-`ghcr.io/elevarq/signals` and Docker Hub `elevarq/signals` — one build,
-the same manifest digest in both registries — with cosign keyless
-signatures, an SPDX SBOM (OCI attestation **and** downloadable file), and
-a SLSA build provenance attestation (`mode=max`).
-
-Quick signature verification (works against either registry — the
-certificate identity is bound to the workflow, not the registry):
-
-```bash
-cosign verify ghcr.io/elevarq/signals:<VERSION> \
-  --certificate-identity-regexp='github.com/Elevarq/(Signals|signals)/.github/workflows/release.yml@' \
-  --certificate-oidc-issuer='https://token.actions.githubusercontent.com'
-```
-
-Inspect the SBOM (registry attestation):
-
-```bash
-cosign download sbom ghcr.io/elevarq/signals:<VERSION> > sbom.spdx.json
-```
-
-Confirm the image is multi-arch:
-
-```bash
-docker buildx imagetools inspect ghcr.io/elevarq/signals:<VERSION>
-```
-
-Full operator checklist (provenance, Trivy re-scan, OCI labels, etc.):
-[`docs/release-verification.md`](docs/release-verification.md).
+Use the [release verification guide](docs/release-verification.md) before
+deploying. Verify the GHCR image signature and signed SPDX attestation
+against the approved multi-platform digest. For Helm, verify the public
+chart separately using its OCI digest and promotion identity. Use a mirror
+only when the release confirms that channel and you can verify the digest
+and signature there.
 
 ## Installation
 
@@ -360,13 +337,8 @@ docker run -d --name signals \
   ghcr.io/elevarq/signals:<version>
 ```
 
-The same image is published to Docker Hub under `elevarq/signals` with the
-identical manifest digest, so you can pull from either registry:
-
-```bash
-docker pull elevarq/signals:<version>   # pin this for production
-docker pull elevarq/signals:latest      # newest stable release only
-```
+Use Docker Hub only for a confirmed mirror. Verify the same image index
+digest at the destination before deployment.
 
 `<version>` is a concrete released tag — for example `1.6.0`. **For
 production, pin the exact version you deploy** (see the
@@ -957,11 +929,8 @@ permitted.
 Elevarq Signals v0.8.0 — the collection engine, safety model, and
 snapshot format are stable and tested (800+ automated tests, 104
 STDD requirements). Smoke-tested against PostgreSQL 14, 15, 16,
-17, and 18. Released container images are published to GHCR and
-Docker Hub with SBOM (SPDX) and SLSA provenance, plus a cosign-
-signed SPDX attestation bound to the workflow OIDC identity
-(verify with `cosign verify-attestation --type spdx …` per
-`docs/release-verification.md`).
+17, and 18. See the [release verification guide](docs/release-verification.md)
+for signed SPDX attestations, SBOM downloads and SLSA provenance.
 
 **Roadmap:**
 

@@ -308,39 +308,64 @@ never leaves the environment and is preserved exactly as above.
 
 ### 1. Transfer and verify the signed image offline
 
-On a connected workstation, pull the pinned version **by digest**, verify its
-signature and SBOM, then export it to a file for transfer:
+On a trusted connected workstation, follow the [release verification
+guide](release-verification.md#verify-the-image) to verify the approved
+GHCR image digest, signature and signed SPDX attestation. Stop on any
+failure. Keep the approved `IMAGE_DIGEST` and verification record. Use a
+fresh directory for the transfer.
+
+For a registry inside the enclave, use ORAS 1.2 or later to preserve the
+entire multi-platform index and its blobs in an OCI layout.
 
 ```sh
-# Verify the cosign keyless signature and SBOM before trusting the image.
-# Full checklist: docs/release-verification.md
-cosign verify ghcr.io/elevarq/signals:<version> \
-  --certificate-identity-regexp='github.com/Elevarq/(Signals|signals)/.github/workflows/release.yml@' \
-  --certificate-oidc-issuer='https://token.actions.githubusercontent.com'
-
-cosign verify-attestation --type spdxjson \
-  --certificate-identity-regexp='github.com/Elevarq/(Signals|signals)/.github/workflows/release.yml@' \
-  --certificate-oidc-issuer='https://token.actions.githubusercontent.com' \
-  ghcr.io/elevarq/signals:<version>
-
-# Save the exact digest-pinned image for offline transfer.
-docker save ghcr.io/elevarq/signals@sha256:<digest> -o signals-<version>.tar
+oras cp --to-oci-layout "ghcr.io/elevarq/signals@${IMAGE_DIGEST:?}" signals-layout:verified &&
+  test "$(oras resolve --oci-layout signals-layout:verified)" = "$IMAGE_DIGEST" &&
+  tar -cf signals-layout.tar signals-layout
 ```
 
-Carry `signals-<version>.tar` across the air gap on approved media. Inside the
-enclave, **re-verify** before loading — either carry the cosign bundle and run
-`cosign verify` offline (COSIGN_EXPERIMENTAL / local key/bundle), or at minimum
-verify the digest matches what you exported:
+Record `sha256sum signals-layout.tar` on the trusted workstation. Transfer
+the archive on approved media. Send its checksum and approved image digest
+through a separate authenticated channel. Set `ARCHIVE_SHA256` to the bare
+64-digit archive checksum and `IMAGE_DIGEST` to the approved `sha256:…`
+index digest. On the isolated side, in a fresh directory, check the archive
+**before** extraction.
 
 ```sh
-docker load -i signals-<version>.tar
-docker inspect --format '{{index .RepoDigests 0}}' <image-id>   # must match sha256:<digest>
+printf '%s  signals-layout.tar\n' "${ARCHIVE_SHA256:?}" | sha256sum --check - &&
+  tar -xf signals-layout.tar &&
+  test "$(oras resolve --oci-layout signals-layout:verified)" = "${IMAGE_DIGEST:?}"
 ```
 
-Load the image into your in-enclave registry (or the node's local daemon) under
-the tag your deploy mode references. The offline-import + signature-verification
-step is the air-gap-specific part; everything after it is identical to the
-underlying mode.
+Import the verified layout into your internal registry with the approved
+local reference. Verify the destination index matches `IMAGE_DIGEST` before
+deployment. Keep the upstream signature evidence with the transfer record.
+
+For a single local Docker node, use a workstation matching the node's
+platform. After the same online checks, pull by the verified digest and
+save the selected platform by its local image ID.
+
+```sh
+image="ghcr.io/elevarq/signals@${IMAGE_DIGEST:?}"
+docker pull "$image" &&
+  id=$(docker image inspect --format '{{.Id}}' "$image") &&
+  docker image save -o signals-image.tar "$id" &&
+  printf 'Image ID %s\n' "$id" &&
+  sha256sum signals-image.tar
+```
+
+Transfer the archive as above with the checksum and image ID communicated
+independently. Set `ARCHIVE_SHA256` and `IMAGE_ID` from that trusted record.
+
+```sh
+printf '%s  signals-image.tar\n' "${ARCHIVE_SHA256:?}" | sha256sum --check - &&
+  docker image load -i signals-image.tar &&
+  test "$(docker image inspect --format '{{.Id}}' "${IMAGE_ID:?}")" = "$IMAGE_ID"
+```
+
+Deploy that verified local image using your offline deployment settings.
+Its platform image ID and the tar checksum serve different purposes from
+the multi-platform registry digest. A tar transfer does not preserve proof
+of the upstream signature.
 
 ### 2. Back up `/data` (offline)
 

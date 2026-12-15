@@ -5,27 +5,22 @@ A starter Helm chart is provided at
 
 ## Install
 
-Each release publishes the chart as an OCI artifact to GHCR, so you
-can install by reference without a repo checkout (the chart version
-matches the release version):
+Before installing, [verify the public chart](../../docs/release-verification.md#verify-the-public-helm-chart)
+and the image it deploys. Set `CHART_DIGEST` to the verified chart OCI
+manifest digest, `IMAGE_DIGEST` to the verified image index digest and
+`VERSION` to the approved version without `v`. Use Helm with OCI digest support.
 
 ```bash
-helm install signals oci://ghcr.io/elevarq/charts/signals \
-  --version 0.10.0-beta.6 \
+helm install signals "oci://ghcr.io/elevarq/charts/signals@${CHART_DIGEST:?Set the approved chart digest}" \
+  --set-string "image.tag=${VERSION:?}@${IMAGE_DIGEST:?}" \
+  --set target.sslmode=verify-full \
   --set target.host=db.example.com \
   --set target.user=signals \
   --set target.dbname=postgres \
   --set target.passwordSecretName=signals-pg-password
 ```
 
-The published chart is cosign-signed (keyless, GitHub OIDC) — the same
-trust root as the container image. Verify before install:
-
-```bash
-cosign verify ghcr.io/elevarq/charts/signals:0.10.0-beta.6 \
-  --certificate-identity-regexp='github.com/Elevarq/(Signals|signals)/.github/workflows/release.yml@' \
-  --certificate-oidc-issuer='https://token.actions.githubusercontent.com'
-```
+Check that the reported chart digest matches the approved value.
 
 Or install straight from a working-tree checkout:
 

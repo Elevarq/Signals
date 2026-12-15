@@ -157,6 +157,13 @@ reuses the original build run's `release-artifacts` and performs no rebuild.
 workflow publishes production artifacts outside the decision contract — only
 `promote-candidate.yml` publishes, decision-gated.
 
-**Verified by:** `orchestration-selftest.sh` (R6).
+**Operator verification (#1046).** Run the documented GHCR image and chart
+checks with distinct fixture digests and an offline Cosign stand-in. Require
+the exact GitHub issuer, staging identity for image and SPDX, and promotion
+identity for the public chart. Reject missing or malformed digests and
+propagate each verification failure. No operator entry point should suggest
+the retired workflow for staged releases.
+
+**Verified by:** `orchestration-selftest.sh` (R6), `TestOperatorReleaseVerification`.
 
 **Expected Result:** Pass.
