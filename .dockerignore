@@ -9,3 +9,7 @@ test-config.yaml
 docs/
 features/
 examples/snapshot-example/
+/signals
+/signalsctl
+/gen-collector-inventory
+/print-collector-sql
