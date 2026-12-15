@@ -29,8 +29,8 @@ and its registration in the per-engine `CatalogFor` registry.
 
 **When:** its collector ids are enumerated.
 
-**Then:** they are exactly the twenty-two `mysql_*_v1` collectors in the spec, each
-with a non-empty category and SQL.
+**Then:** they match the validated catalog, including `server_identity_v1` and
+all `mysql_*_v1` collectors, each with a non-empty category and SQL.
 
 **Expected Result:** Pass when the set matches.
 

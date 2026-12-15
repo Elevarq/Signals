@@ -656,11 +656,11 @@ reporting are engine-generic; MySQL is added as a catalog + registry entry +
 
 | Rule ID | Rule Summary | Test ID(s) | Coverage Status | Evidence Type | Notes |
 |---------|-------------|------------|-----------------|---------------|-------|
-| MYC-R001 | Every MySQL catalog statement is a read-only SELECT | TestMySQLCatalogReadOnly | COVERED | BEHAVIORAL | HasWrite false for all 16 collectors. |
+| MYC-R001 | Every MySQL catalog statement is a read-only SELECT | TestMySQLCatalogReadOnly | COVERED | BEHAVIORAL | HasWrite false for every registered MySQL collector. |
 | MYC-R002 | A collector error does not abort the others (partial capture) | TestCollectPartialFailureDoesNotAbort | COVERED | BEHAVIORAL | Shared Collect runtime (singlestore pkg), engine-agnostic. |
 | MYC-R003 | redactSensitive nils each SensitiveColumns value | TestMySQLProcesslistRedaction | COVERED | BEHAVIORAL | INFO redacted to nil. |
 | MYC-R004 | A query-text column collector (INFO/DIGEST_TEXT/trx_query) is HighSensitivity with it in SensitiveColumns (exact result-row case) | TestMySQLProcesslistRedaction, TestMySQLInnodbTransactionsRedaction, TestMySQLCatalogNoUnredactedSensitiveColumn | COVERED | BEHAVIORAL | processlist INFO, digests DIGEST_TEXT, trx_query (#543). |
-| MYC-R005 | CatalogFor routes by engine (mysql/singlestore), nil otherwise; no cross-engine leak, no PostgreSQL fallback | TestCatalogForRegistry, TestMySQLCatalogExpectedSet | COVERED | BEHAVIORAL | Registry is the single per-engine seam; expected set is 19 collectors (#538 columns/index_inventory + #656 innodb_deadlocks). |
+| MYC-R005 | CatalogFor routes by engine (mysql/singlestore), nil otherwise; no cross-engine leak, no PostgreSQL fallback | TestCatalogForRegistry, TestMySQLCatalogExpectedSet | COVERED | BEHAVIORAL | The expected set includes the shared server_identity_v1 collector. |
 | MYC-R006 | Activity collectors (transactions/locks/waits/MDL) are bounded point-in-time session evidence; idle = legitimate zero-row success | TestMySQLCatalogExpectedSet, TestMySQLInnodbTransactionsRedaction, TestMySQLLiveExportReconciliation | COVERED | BEHAVIORAL | #543; LIMIT 200/500, oldest/WAITING/PENDING first; live leg exercises idle empty-success. |
 | MYC-R007 | Replication collectors return legitimate zero-row success when standalone / replication-disabled / GR-not-enabled (distinct from error/denial); native fields preserved | TestMySQLCatalogExpectedSet, TestMySQLLiveExportReconciliation | COVERED | BEHAVIORAL | #543; replication_status + replica_applier_status + group_replication_members; live leg runs standalone (zero-row). |
 | MYC-R008 | Locked-key data (LOCK_DATA) is redacted like query text; native lock descriptors preserved | TestMySQLDataLocksRedaction, TestMySQLCatalogNoUnredactedSensitiveColumn | COVERED | BEHAVIORAL | #543; data_locks HighSensitivity, LOCK_DATA nil, object/mode/status kept. |
@@ -899,14 +899,14 @@ degrade to skipped without it. Grant ladder confirmed live (ClickHouse 24.8).
 
 Spec: `specifications/mysql-grants.md` (ACTIVE, MYG-R001..R004). Configuration
 decision: SELECT+PROCESS baseline; PROCESS broadens PROCESSLIST/INNODB_TRX to all
-sessions; cross-user SQL / locked data redacted by default (defense in depth).
+sessions. The controls for live SQL and normalized digest text are independent.
 Grant model exercised by the integration-mysql live qualification.
 
 | Rule ID | Rule Summary | Test ID(s) | Coverage Status | Evidence Type | Notes |
 |---------|-------------|------------|-----------------|---------------|-------|
-| MYG-R001 | Baseline SELECT+PROCESS covers all 16 collectors; no write/admin ever required | TestMySQLLiveCadenceQualification, TestMySQLCatalogReadOnly | COVERED | BEHAVIORAL | #545. 16/16 status=success live; catalog is SELECT-only. |
+| MYG-R001 | Baseline SELECT+PROCESS covers the registered MySQL catalog without write/admin privileges | TestMySQLLiveCadenceQualification, TestMySQLCatalogReadOnly, TestMySQLGrantCatalogCount | COVERED | BEHAVIORAL | TC-MYG-01/03/04, #545/#1009. Registry count includes server_identity_v1. |
 | MYG-R002 | PROCESS is the only privilege beyond SELECT; broadens PROCESSLIST/INNODB_TRX to all sessions | — | COVERED | DOC | #545. Documented MySQL privilege semantics; empirically observed. |
-| MYG-R003 | Cross-user SQL / locked data (INFO/trx_query/DIGEST_TEXT/LOCK_DATA) is HighSensitivity + redacted by default | TestMySQLCatalogNoUnredactedSensitiveColumn, TestMySQLInnodbTransactionsRedaction, TestMySQLDataLocksRedaction | COVERED | BEHAVIORAL | #545. Reuses MYC-R004/R008 catalog redaction guard. |
+| MYG-R003 | HighSensitivity covers INFO/trx_query/LOCK_DATA and the separately controlled DIGEST_TEXT | TestMySQLCatalogNoUnredactedSensitiveColumn, TestMySQLInnodbTransactionsRedaction, TestMySQLDataLocksRedaction, TestSQT04_Independent | COVERED | BEHAVIORAL | #545. Reuses MYC-R004/R008 catalog redaction guard. |
 | MYG-R004 | No elevated/optional grant; replication/GR absence is legitimate empty | TestMySQLCatalogExpectedSet, TestMySQLLiveExportReconciliation | COVERED | BEHAVIORAL | #545. Standalone returns empty, not failed. |
 
 ## #626 — MariaDB least-privilege grants + cross-user exposure
@@ -937,7 +937,7 @@ per-engine matrix added.
 | Rule ID | Rule Summary | Test ID(s) | Coverage Status | Evidence Type | Notes |
 |---------|-------------|------------|-----------------|---------------|-------|
 | VSP-R001 | "Qualified" = live CI against a pinned image, all collectors status=success; no claim without evidence | TestMySQLVersionMatrixQualifies80And84, TestMySQLLiveCadenceQualification | COVERED | BEHAVIORAL | #625. Pinned digests + green live quals. |
-| VSP-R002 | MySQL 8.0 + 8.4 LTS + 9.7 LTS each qualified as separate pinned live legs; LTS never implies Innovation (26.x) | TestMySQLVersionMatrixQualifies80And84 | COVERED | STRUCTURAL | #625/#547. Parses ci.yml integration-mysql matrix; red if any leg dropped. 8.0.46 + 9.7.4 verified live (16/16, no version-specific SQL needed). |
+| VSP-R002 | MySQL 8.0 + 8.4 LTS + 9.7 LTS each qualified as separate pinned live legs; LTS never implies Innovation (26.x) | TestMySQLVersionMatrixQualifies80And84 | COVERED | STRUCTURAL | #625/#547. Parses ci.yml integration-mysql matrix; red if any leg dropped. 8.0.46 + 9.7.4 verified live without version-specific SQL. |
 | VSP-R003 | Each engine policy independent; MariaDB never inferred from MySQL | TestMariaDBVersionMatrixQualifiesLTS, TestMySQLVersionMatrixQualifies80And84 | COVERED | STRUCTURAL | #625/#638. Independent MySQL + MariaDB matrix guards; a green MySQL matrix establishes nothing for MariaDB. |
 | VSP-R004 | Unknown/best-effort versions collected best-effort (no runtime rejection); real engine_version recorded; missing view degrades to empty/skipped | — | COVERED | DOC | #625. No blanket version gate; degrade via CHB-R004/MYC-R006/R007. |
 | VSP-R005 | Support docs, config validation, and CI matrix agree (this spec is the source) | TestMySQLVersionMatrixQualifies80And84 | COVERED | BEHAVIORAL | #625. mysql-support.md + matrix cite the policy. |
