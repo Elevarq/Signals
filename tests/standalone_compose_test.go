@@ -220,10 +220,16 @@ func TestStandaloneInstallInputs(t *testing.T) {
 		}
 	}
 	var cfg struct {
+		Defaults struct {
+			CollectionInterval string `yaml:"collection_interval"`
+		}
 		Databases []struct{ Name, Engine, Host, Username string }
 	}
 	if err := yaml.Unmarshal([]byte(read("config.yaml")), &cfg); err != nil {
 		t.Fatal(err)
+	}
+	if cfg.Defaults.CollectionInterval != "1h" || !strings.Contains(guide, "collection_interval: "+cfg.Defaults.CollectionInterval) || strings.Contains(guide, "collection_interval: 1m") {
+		t.Error("the guide must keep the shipped hourly cadence for the startup collection")
 	}
 	if len(cfg.Databases) != 3 {
 		t.Fatal("standard example must exercise three targets")

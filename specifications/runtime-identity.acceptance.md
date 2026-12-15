@@ -107,6 +107,13 @@ credential and store modes, consumer read access, restart, recreation and
 bounded export history. Never change an existing installation's retention
 unless its operator explicitly chooses a limit.
 
+For the initial check, use the shipped hourly poll interval. Wait through the
+first minute after startup before verifying the latest completion for each
+target. A short poll can retry only optional permission skips while all
+successful PostgreSQL queries are still inside their minimum five-minute
+cadence. Keep rejecting zero-success attempts, stale archives and empty IDs.
+Exercise restart and recreation after the minimum snapshot interval.
+
 TestStandaloneProjectIsolation exercises the documented new-install setup
 under an inherited Compose project name. Fresh directories with the same
 basename must never select the same volumes. Repeating the setup must

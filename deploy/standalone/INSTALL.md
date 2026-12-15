@@ -46,7 +46,7 @@ GRANT SELECT, PROCESS ON *.* TO 'signals_ro'@'192.0.2.10';
 ```
 
 ## 3. Configure connections and passwords
-For a faster installation check, set `collection_interval: 1m` temporarily.
+Keep `collection_interval: 1h`. Signals collects immediately on first start.
 Edit `config.yaml` to set hosts, ports and database names. Keep the three target
 labels below. Use hostnames on the certificates. TLS verifies certificates
 and names by default. For a private CA, put its public PEM in `ca/db-ca.pem`
@@ -84,7 +84,7 @@ docker compose ps
 ```
 
 ## 5. Verify collection and export
-Repeat `docker compose ps` until healthy. Allow one cycle before checking.
+Repeat `docker compose ps` until healthy. Allow a minute for the first exports.
 
 ```bash
 started=$(docker inspect -f '{{.State.StartedAt}}' "$(docker compose ps -q signals)")

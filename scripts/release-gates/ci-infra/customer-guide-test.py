@@ -108,7 +108,9 @@ def exercise(uid, gid, share):
     env.write_text(env.read_text().replace("UID=10001", "UID=" + uid)
                    .replace("GID=10001", "GID=" + gid).replace("GID=2000", "GID=" + share))
     cfg = Path("config.yaml")
-    content = cfg.read_text().replace("# ca_file:", "ca_file:").replace("collection_interval: 1h", "collection_interval: 1m")
+    content = cfg.read_text().replace("# ca_file:", "ca_file:")
+    require("collection_interval: 1h" in content and "collection_interval: 1h" in guide,
+            "verify using the documented poll interval")
     for label, (_, port, db) in inputs.items():
         content = re.sub(r"(name: " + label + r"\n    engine: \w+\n).*?    username:",
                          rf"\g<1>    host: {host}\n    port: {port}\n    database: {db}\n    username:", content, flags=re.S)
@@ -123,6 +125,11 @@ def exercise(uid, gid, share):
     originals = {}
     prior_start = prior_cid = None
     for phase in ("install", "restart", "recreate"):
+        # For a one-hour poll, recreate only after the 60 s minimum interval
+        # since the last restart collection. The accelerated installer matrix
+        # separately exercises the deferred startup baseline.
+        if phase == "recreate":
+            time.sleep(65)
         since = time.time()
         if phase == "install":
             require("EXCHANGE-READY" in run("bash", "-ec", launch), "init did not finish")
@@ -138,6 +145,10 @@ def exercise(uid, gid, share):
         anchor = run("docker", "inspect", "--format", "{{.State.StartedAt}}", cid).strip()
         require(anchor and anchor != prior_start and (phase != "recreate" or cid != prior_cid), "no new process")
         prior_start, prior_cid = anchor, cid
+        # Read when a customer following the guide would check. A startup
+        # success must not mask a later attempt producing only skips.
+        if phase == "install":
+            time.sleep(65)
         expected = {}
         while time.monotonic() < deadline:
             state = run("docker", "inspect", "--format", "{{.State.Health.Status}}", cid).strip()
