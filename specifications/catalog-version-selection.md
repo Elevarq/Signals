@@ -124,8 +124,9 @@ PG 19 GA; final `postgres:19` image does not yet exist as of
 
 ## Failure conditions
 
-- A server below `MinSupportedMajor` → collection refuses with
-  `version_unsupported` (unchanged, precedes this logic).
+- Below `MinSupportedMajor`, use the actual major with the default SQL.
+  Keep all capability gates and runtime safeguards. VSP-R004 governs
+  missing catalog objects on best-effort releases (#829).
 
 ## Non-functional requirements
 

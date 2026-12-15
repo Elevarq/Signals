@@ -15,7 +15,7 @@ agrees with them (umbrella-owns-decisions).
 **Given:** the MySQL version policy. **When:** `version-support-policy.md` and
 `mysql-support.md` are compared. **Then:** both state MySQL 8.0 + 8.4 + 9.7 + the
 explicitly-qualified 26.10 Innovation leg as the qualified (live CI) lines, other
-forward releases best-effort, <8.0 unsupported — no independent or conflicting
+forward releases and <8.0 best-effort — no independent or conflicting
 claim. **Expected Result:** The shared matrix is the single source; the
 `integration-mysql` matrix covering 8.0 + 8.4 + 9.7 + 26.10 is enforced by
 `TestMySQLVersionMatrixQualifies80And84` (TC-VSP-01). Agreement is by citation.

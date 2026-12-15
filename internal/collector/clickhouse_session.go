@@ -108,7 +108,9 @@ func mapClickHouseCollection(snapID string, targetID int64, version, collectedAt
 		status := "success"
 		reason := ""
 		if r.Err != "" {
-			if clickhouse.IsPermissionDenied(r.Err) {
+			if r.ObjectMissing && bestEffortLine(config.EngineClickHouse, version) {
+				status, reason = "skipped", "object_missing"
+			} else if clickhouse.IsPermissionDenied(r.Err) {
 				status = "skipped"
 				reason = "permission_denied"
 			} else {
