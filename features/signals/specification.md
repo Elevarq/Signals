@@ -2118,21 +2118,23 @@ fails the WHOLE snapshot, so one large database makes its reports
 un-ingestible (Elevarq/Analyzer#4215).
 
 - **SIGNALS-R808**: `signals.max_query_result_bytes` bounds a single
-  run's encoded `query_results` payload. When a run's encoded payload
+  run's uncompressed NDJSON payload in bytes, including row delimiters,
+  across PostgreSQL, MySQL, MariaDB, SingleStore and ClickHouse (#1044).
+  A payload exactly at the cap is allowed. When a run's encoded payload
   exceeds the cap, the run is recorded `skipped` with
   `reason=result_too_large` and **no** `query_results` row — never a
   `success` without a joinable payload (upholds INV-SNAP-STATUS-PAYLOAD
   / #312). The export then emits no over-cap line and the snapshot stays
   ingestible; the skip + reason is visible in `collector_status` /
   `query_runs`. Default **32 MiB** (headroom under the consumer's
-  64 MiB per-line ceiling). A value `<= 0` disables the cap (explicit
+  64 MiB per-line ceiling). A value of `0` disables the cap (explicit
   opt-out). Every other collector in the cycle is unaffected.
 
 ### Failure conditions (R808)
 
 - **FC-808**: `signals.max_query_result_bytes < 0` → `ValidateStrict`
-  hard error. `0` (or unset-then-defaulted) disables the cap; a
-  positive value bounds the per-run payload.
+  hard error. An omitted value keeps the 32 MiB default. Explicit `0`
+  disables the cap. A positive value bounds the per-run payload.
 
 ### Configuration reload
 

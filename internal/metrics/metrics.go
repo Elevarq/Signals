@@ -374,6 +374,7 @@ var CollectorFailedReasons = []string{
 // the docs previously omitted the three privilege runtime reasons, so alerts on
 // them saw empty series.
 var CollectorSkippedReasons = []string{
+	"result_too_large",
 	"permission_denied",
 	"connection_lost",
 	"version_unsupported",

@@ -449,6 +449,24 @@ func overResultPayloadCap(capBytes, sizeBytes int) bool {
 	return capBytes > 0 && sizeBytes > capBytes
 }
 
+// appendBoundedPayload applies R808 to both MySQL-wire and ClickHouse
+// before the run and its payload are committed. Like PostgreSQL, measure
+// uncompressed NDJSON. Preserve an existing failure or skip reason.
+func appendBoundedPayload(payloads []db.QueryResult, run *db.QueryRun, rows []map[string]any, maxBytes int) ([]db.QueryResult, error) {
+	payload, compressed, size, err := db.EncodeNDJSON(rows)
+	if err != nil {
+		return nil, err
+	}
+	if overResultPayloadCap(maxBytes, size) {
+		if run.Status == "success" {
+			run.Status = "skipped"
+			run.Reason = "result_too_large"
+		}
+		return payloads, nil
+	}
+	return append(payloads, db.QueryResult{RunID: run.ID, Payload: payload, Compressed: compressed, SizeBytes: size}), nil
+}
+
 // WithMetrics attaches a Prometheus registry so collection cycle, per-
 // collector outcome, and sqlite persistence counters get updated. Pass
 // nil (the default) to disable metric recording.
