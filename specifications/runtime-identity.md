@@ -131,6 +131,9 @@ before arming teardown. Helm keeps its existing PVC defaults and accepts
 positive runAsUser, runAsGroup and fsGroup with runAsNonRoot enabled.
 An empty provisioned volume must keep its group and mode on first mount.
 The installer uses the selected identity for config and credential probes.
+The optional installer checks both global volume owners before provisioning.
+New volumes carry the installation directory and runtime IDs. Existing
+unlabelled volumes require matching generated installation state.
 Init validates IDs as data before mutations. The standalone Compose service
 uses the fixed internal exchange path /srv/signals/exchange. A bind source
 must be a dedicated absolute host directory. A private named volume cannot
