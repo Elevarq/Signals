@@ -102,10 +102,16 @@ evidence/decision schema defined here and are specified in #936.
   resources. Failed workspace allocation stops the leg before provisioning.
   Success, failure, shell exit and catchable cancellation (HUP, INT, TERM)
   clean up only that leg. Removal requires a nonempty, validated path.
-  SIGKILL cannot execute cleanup. Preserve external evidence and diagnostics.
+  Check the leg's resource labels before provisioning and after teardown.
+  Never remove a foreign resource by name. Reject collisions, removal failures,
+  or unverifiable cleanup. SIGKILL cannot execute cleanup. Preserve external
+  evidence and diagnostics.
   The ClickHouse fixture password stays out of client and Docker arguments,
   including log warm-up. The runner must read the original group-readable ZIP
-  as a non-root consumer via its share group, without changing the artifact.
+  as a non-root consumer with a UID distinct from the writer, using its
+  share group without changing the artifact. G5 enforces exact mode 0640 for
+  new builds. G3 may compare historical 0644 artifacts without qualifying
+  those permissions for release.
   The engine matrix, required evidence and verifier remain unchanged.
 
 ## Invariants

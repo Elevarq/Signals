@@ -19,6 +19,8 @@ if [ "$#" -gt 0 ]; then
       *) return 1 ;;
     esac
   }
+  # Controlled labels model job-owned resources and an unrelated existing
+  # installation. Never expose a real Docker daemon to these failure cases.
   docker() {
     printf '%s\n' "$*" >> "$TRACE"
     case "$1" in
@@ -29,7 +31,35 @@ if [ "$#" -gt 0 ]; then
           return 4
         fi
         echo signals_ro ;;
-      run) stop_leg ;;
+      run)
+        [[ "$*" == *"--label org.elevarq.signals.g3=$g3_run_key "* ]] || exit 7
+        touch "$TMPDIR/db"
+        stop_leg ;;
+      ps|"network")
+        case "$1 ${2:-}" in
+          "network create")
+            [[ "$*" == *"--label org.elevarq.signals.g3=$g3_run_key "* ]] || exit 7
+            touch "$TMPDIR/net"; return 0 ;;
+          "network rm")
+            [ "$3" = network-id ] || exit 7
+            rm -f "$TMPDIR/net"; return 0 ;;
+        esac
+        if [ "$mode" = offline ] && [ -f "$TMPDIR/provisioned" ]; then return 2; fi
+        case "$*" in
+          *"label=org.elevarq.signals.g3=$g3_run_key")
+            if [ "$1" = ps ]; then
+              if [ -f "$TMPDIR/db" ]; then echo database-id; fi
+            elif [ -f "$TMPDIR/net" ]; then echo network-id; fi ;;
+          *"label=com.docker.compose.project=g3-cluster-$g3_run_key")
+            if [ -f "$TMPDIR/cluster" ]; then echo cluster-id; fi ;;
+          *) exit 7 ;;
+        esac ;;
+      rm)
+        [ "$3" = database-id ] || exit 7
+        if [ "$mode" != leftover ]; then rm -f "$TMPDIR/db"; fi
+        # Exercise a failure independently of the leftover-resource check.
+        [ "$mode" != remove-failure ] || return 2 ;;
+      *) exit 7 ;;
     esac
   }
   bash() {
@@ -37,7 +67,13 @@ if [ "$#" -gt 0 ]; then
       image) return 0 ;;
       up|down)
         echo "cluster $2 ${CH_CLUSTER_PREFIX} ${COMPOSE_PROJECT_NAME:-}" >> "$TRACE"
-        if [ "$2" = up ]; then stop_leg; fi ;;
+        if [ "$2" = up ]; then
+          touch "$TMPDIR/cluster"
+          stop_leg
+        elif [ "$mode" != replica-leftover ]; then
+          rm -f "$TMPDIR/cluster"
+          [ "$mode" != replica-down-failure ] || return 3
+        fi ;;
       *) return 1 ;;
     esac
   }
@@ -59,6 +95,33 @@ if [ "$#" -gt 0 ]; then
       done
       ! grep -Eq 'password|fixture/972' "$TRACE" || exit 1
       exit 0 ;;
+    reader)
+      # shellcheck disable=SC2329  # invoked by prepare_g3_exchange
+      id() { if [ "$1" = -g ]; then echo 1001; else echo "$reader_uid"; fi; }
+      # shellcheck disable=SC2329  # invoked by prepare_g3_exchange
+      chgrp() { echo prepared >> "$TRACE"; }
+      # shellcheck disable=SC2329  # invoked by prepare_g3_exchange
+      chmod() { return 0; }
+      for reader_uid in 0 "$SIGNALS_UID"; do
+        if prepare_g3_exchange "$TMPDIR"; then exit 7; fi
+      done
+      reader_uid=1001
+      prepare_g3_exchange "$TMPDIR"
+      [ "$(cat "$TRACE")" = prepared ]
+      exit 0 ;;
+    collision|replica-collision|offline|remove-failure|leftover|replica-down-failure|replica-leftover|success)
+      kind=single
+      if [[ "$mode" == replica-* ]]; then kind=replicated; fi
+      if [ "$mode" = collision ]; then touch "$TMPDIR/db"; fi
+      if [ "$mode" = replica-collision ]; then touch "$TMPDIR/cluster"; fi
+      # shellcheck disable=SC2329  # invoked by g3_fixture
+      successful_leg() {
+        touch "$TMPDIR/provisioned"
+        if [ "$kind" = replicated ]; then touch "$TMPDIR/cluster"
+        else touch "$TMPDIR/db" "$TMPDIR/net"; fi
+      }
+      g3_fixture "$kind" successful_leg
+      exit 0 ;;
     allocation|allocation-empty)
       # shellcheck disable=SC2329  # called by sourced producer
       mktemp() { [ "$mode" = allocation-empty ]; } ;;
@@ -70,7 +133,8 @@ fi
 root="$(mktemp -d)"
 trap 'rm -rf -- "${root:?}"' EXIT
 fail=0
-for test_case in auth allocation allocation-empty single-fail single-exit single-term replica-fail replica-exit replica-term; do
+for test_case in auth reader success collision replica-collision offline remove-failure leftover replica-down-failure replica-leftover \
+    allocation allocation-empty single-fail single-exit single-term replica-fail replica-exit replica-term; do
   export TMPDIR="$root/$test_case" TRACE="$root/$test_case/trace"
   mkdir -p "$TMPDIR"
   touch "$TRACE" "$TMPDIR/unrelated"
@@ -78,7 +142,7 @@ for test_case in auth allocation allocation-empty single-fail single-exit single
   bash "$0" "$test_case" > "$TMPDIR/log" 2>&1 || rc=$?
   expected=1
   case "$test_case" in
-    auth) expected=0 ;;
+    auth|reader|success) expected=0 ;;
     *-exit) expected=42 ;;
     *-term) expected=143 ;;
   esac
@@ -86,12 +150,25 @@ for test_case in auth allocation allocation-empty single-fail single-exit single
   [ "$rc" -eq "$expected" ] && [ -f "$TMPDIR/unrelated" ] || valid=no
   case "$test_case" in
     auth) grep -q 'clickhouse-client' "$TRACE" || valid=no ;;
+    reader) [ "$(cat "$TRACE")" = prepared ] || valid=no ;;
+    collision|replica-collision)
+      [ ! -f "$TMPDIR/provisioned" ] || valid=no
+      if [ "$test_case" = collision ]; then
+        [ -f "$TMPDIR/db" ] || valid=no
+      else
+        [ -f "$TMPDIR/cluster" ] || valid=no
+      fi
+      if grep -qE '^rm |^network rm |^cluster down ' "$TRACE"; then valid=no; fi ;;
+    offline|remove-failure|leftover|replica-down-failure|replica-leftover)
+      [ -f "$TMPDIR/provisioned" ] && grep -q '^sudo rm -rf -- ' "$TRACE" || valid=no ;;
+    success)
+      [ -f "$TMPDIR/provisioned" ] && [ ! -f "$TMPDIR/db" ] && [ ! -f "$TMPDIR/net" ] || valid=no ;;
     allocation*) [ ! -s "$TRACE" ] || valid=no ;;
     *)
-      grep -q '^sudo rm -rf -- ' "$TRACE" && grep -q '^rm .*g3sig-' "$TRACE" || valid=no
+      grep -q '^sudo rm -rf -- ' "$TRACE" || valid=no
       if [ -n "$(find "$TMPDIR" -mindepth 1 -maxdepth 1 -type d ! -name evidence -print)" ]; then valid=no; fi
       if [[ "$test_case" == single-* ]]; then
-        grep -q '^network rm ' "$TRACE" && grep -q '^rm .*g3db-' "$TRACE" || valid=no
+        grep -q '^network rm network-id' "$TRACE" && grep -q '^rm .*database-id' "$TRACE" || valid=no
       fi
       if [[ "$test_case" == replica-* || "$test_case" == single-fail ]]; then
         up="$(awk '/^cluster up / { print $3, $4 }' "$TRACE")"

@@ -232,7 +232,10 @@ verify_least_priv() {
 # The runner owns its exchange. The candidate joins the runner group and
 # its 0640 ZIP inherits that group through the setgid directory.
 prepare_g3_exchange() {
-  local gid
+  local uid gid
+  uid="$(id -u)" || return 1
+  [ "$uid" -gt 0 ] && [ "$uid" -ne "$SIGNALS_UID" ] ||
+    { echo "G3 runner must have a non-root UID distinct from the candidate" >&2; return 1; }
   gid="$(id -g)" || return 1
   [ "$gid" -gt 0 ] || { echo "G3 producer requires a non-root runner group" >&2; return 1; }
   chgrp "$gid" "$1" && chmod 2770 "$1"
@@ -270,7 +273,7 @@ run_candidate_collect() {
   # file itself stays 0600 (it is the only secret).
   ( umask 077; printf '%s' "${SIGNALS_SNAPSHOT_SIGNING_SEED}" > "${work}/export-signing.key" ) || return 1
   sudo chown "${SIGNALS_UID}:${SIGNALS_UID}" "${work}/data" "${work}/export-signing.key" || return 1
-  SIGNALS_TARGET_PW="${pw}" docker run -d --name "${sig}" --network "${net}" \
+  SIGNALS_TARGET_PW="${pw}" docker run -d --label "$g3_label" --name "${sig}" --network "${net}" \
     --user "${SIGNALS_UID}:${SIGNALS_UID}" --group-add "$(id -g)" \
     -e SIGNALS_API_TOKEN="${TOKEN}" -e SIGNALS_ENV=dev \
     -e SIGNALS_ALLOW_INSECURE_PG_TLS=true -e SIGNALS_LISTEN_ADDR=0.0.0.0:8081 \
@@ -284,7 +287,7 @@ run_candidate_collect() {
 
   local ok=""
   for _ in $(seq 1 30); do
-    if docker run --rm --network "${net}" "${CANDIDATE_IMAGE_DIGEST}" \
+    if docker run --rm --label "$g3_label" --network "${net}" "${CANDIDATE_IMAGE_DIGEST}" \
          signalsctl --api-addr "http://${sig}:8081" --api-token "${TOKEN}" status >/dev/null 2>&1; then
       ok=1; break
     fi
@@ -292,7 +295,6 @@ run_candidate_collect() {
   done
   if [ -z "${ok}" ]; then
     docker logs "${sig}" >"${rawdir}/daemon.log" 2>&1 || true
-    docker rm -f "${sig}" >/dev/null 2>&1 || true
     echo "G3 producer: candidate daemon not reachable" >&2; return 1
   fi
   # MANDATORY: an EXPLICIT manual collection must succeed. #975: the verb is
@@ -301,10 +303,9 @@ run_candidate_collect() {
   # daemon's autonomous scheduler collected. `collect now` actually triggers a cycle
   # (POST /collect/now), so manual collection is genuinely exercised here and
   # scheduled collection does not substitute for it.
-  if ! docker run --rm --network "${net}" "${CANDIDATE_IMAGE_DIGEST}" \
+  if ! docker run --rm --label "$g3_label" --network "${net}" "${CANDIDATE_IMAGE_DIGEST}" \
        signalsctl --api-addr "http://${sig}:8081" --api-token "${TOKEN}" collect now >"${rawdir}/collect.log" 2>&1; then
     docker logs "${sig}" >"${rawdir}/daemon.log" 2>&1 || true
-    docker rm -f "${sig}" >/dev/null 2>&1 || true
     echo "G3 producer: candidate 'signalsctl collect now' failed" >&2; return 1
   fi
   local zip=""
@@ -314,7 +315,6 @@ run_candidate_collect() {
     sleep 2
   done
   docker logs "${sig}" >"${rawdir}/daemon.log" 2>&1 || true
-  docker rm -f "${sig}" >/dev/null 2>&1 || true
   [ -n "${zip}" ] || { echo "G3 producer: candidate produced no export ZIP" >&2; return 1; }
   cp "${zip}" "${rawdir}/" || return 1
   # MANDATORY: extract the FULL export (every entry) so the manifest can be
@@ -463,20 +463,51 @@ PY
 # The matrix is sequential within the G3 process. Keep the active fixture
 # outside the call stack so even an early shell exit can release it.
 g3_active_work=""
+# Refuse an existing fixture before provisioning. Check again after teardown,
+# including stopped containers and the replicated cluster's Compose network.
+g3_verify_empty() {
+  local filter containers networks
+  for filter in "$@"; do
+    if ! containers="$(docker ps -aq --filter "label=$filter")" ||
+       ! networks="$(docker network ls -q --filter "label=$filter")"; then
+      echo "G3 cannot verify fixture resources ($filter)" >&2
+      return 1
+    fi
+    [ -z "$containers$networks" ] ||
+      { echo "G3 fixture resources still present ($filter)" >&2; return 1; }
+  done
+}
+
 g3_cleanup() {
-  local work="$g3_active_work"
+  local work="$g3_active_work" ids id rc=0
   [ -n "$work" ] || return 0
-  local key="${g3_run_key:?}"
-  docker rm -fv "g3sig-$key" >/dev/null 2>&1 || true
-  if [ "$g3_kind" = replicated ]; then
-    CH_CLUSTER_PREFIX="g3-cluster-$key" COMPOSE_PROJECT_NAME="g3-cluster-$key" \
-      bash "${repo_root}/scripts/clickhouse-cluster-fixture.sh" down || echo "G3 fixture teardown failed" >&2
-  else
-    docker rm -fv "g3db-$key" >/dev/null 2>&1 || true
-    docker network rm "g3-net-$key" >/dev/null 2>&1 || true
+  # Allocation can be interrupted while checking Docker. No resources
+  # have been claimed, so only the empty workspace belongs to this run.
+  if [ "$g3_claimed" = 0 ]; then
+    rmdir -- "$work" || return 1
+    g3_active_work=""
+    return 0
   fi
+  # A failed docker run can mean that a name belongs to somebody else.
+  # Remove only IDs carrying this leg's label, never the requested names.
+  if ids="$(docker ps -aq --no-trunc --filter "label=${g3_label:?}")"; then
+    while IFS= read -r id; do
+      [ -z "$id" ] || docker rm -fv "$id" >/dev/null || rc=1
+    done <<< "$ids"
+  else rc=1; fi
+  if [ "$g3_kind" = replicated ]; then
+    CH_CLUSTER_PREFIX="$g3_project" COMPOSE_PROJECT_NAME="$g3_project" \
+      bash "${repo_root}/scripts/clickhouse-cluster-fixture.sh" down || rc=1
+  elif ids="$(docker network ls -q --no-trunc --filter "label=$g3_label")"; then
+    while IFS= read -r id; do
+      [ -z "$id" ] || docker network rm "$id" >/dev/null || rc=1
+    done <<< "$ids"
+  else rc=1; fi
+  g3_verify_empty "${g3_filters[@]}" || rc=1
   sudo rm -rf -- "${work:?}" || return 1
   g3_active_work=""
+  if [ "$rc" != 0 ]; then echo "G3 fixture teardown failed ($g3_label)" >&2; fi
+  return "$rc"
 }
 
 # Only install process-wide traps at the two entry points. Sourcing this
@@ -496,8 +527,20 @@ g3_fixture() {
   work="$(mktemp -d "${TMPDIR:-/tmp}/signals-g3.XXXXXXXXXX")" || return 1
   [ -d "$work" ] && [[ ${work##*/} =~ ^signals-g3\.[a-zA-Z0-9]{10}$ ]] ||
     { echo "G3 producer: invalid fixture workspace" >&2; return 1; }
-  g3_run_key="$(printf '%s' "${work##*.}" | tr '[:upper:]' '[:lower:]')" || return 1
+  g3_claimed=0
   g3_active_work="$work"
+  g3_run_key="$(printf '%s' "${work##*.}" | tr '[:upper:]' '[:lower:]')" || return 1
+  g3_label="org.elevarq.signals.g3=$g3_run_key"
+  g3_project="g3-cluster-$g3_run_key"
+  g3_filters=("$g3_label")
+  if [ "$g3_kind" = replicated ]; then
+    g3_filters+=("com.docker.compose.project=$g3_project")
+  fi
+  if ! g3_verify_empty "${g3_filters[@]}"; then
+    g3_cleanup || return 1
+    return 1
+  fi
+  g3_claimed=1
   "$@" "$work" || rc=$?
   g3_cleanup || return 1
   return "$rc"
@@ -516,11 +559,11 @@ produce_single_fixture() {
   db="g3db-$g3_run_key"
   fam="$(wire_family "${engine}")" || return 1
   cfg_engine="$(config_engine "${engine}")" || return 1
-  docker network create "${net}" >/dev/null || return 1
+  docker network create --label "$g3_label" "${net}" >/dev/null || return 1
 
   case "${fam}" in
     pg)
-      docker run -d --name "${db}" --network "${net}" -e POSTGRES_PASSWORD="${pw}" "${image}" >/dev/null || return 1
+      docker run -d --label "$g3_label" --name "${db}" --network "${net}" -e POSTGRES_PASSWORD="${pw}" "${image}" >/dev/null || return 1
       # #943: authenticated-TCP readiness (SELECT 1 as postgres over 127.0.0.1:5432),
       # not pg_isready alone — consistent with the #934 pre-start guard. Via the
       # shared #934 helper, which is psql-only (no client-selection ambiguity).
@@ -541,11 +584,11 @@ produce_single_fixture() {
       ;;
     mysql)
       if [ "${engine}" = singlestore ]; then
-        docker run -d --name "${db}" --network "${net}" -e ROOT_PASSWORD="${pw}" "${image}" >/dev/null || return 1
+        docker run -d --label "$g3_label" --name "${db}" --network "${net}" -e ROOT_PASSWORD="${pw}" "${image}" >/dev/null || return 1
       elif [ "${engine}" = mariadb ]; then
-        docker run -d --name "${db}" --network "${net}" -e MARIADB_ROOT_PASSWORD="${pw}" -e MYSQL_ROOT_PASSWORD="${pw}" -e MYSQL_DATABASE=app "${image}" >/dev/null || return 1
+        docker run -d --label "$g3_label" --name "${db}" --network "${net}" -e MARIADB_ROOT_PASSWORD="${pw}" -e MYSQL_ROOT_PASSWORD="${pw}" -e MYSQL_DATABASE=app "${image}" >/dev/null || return 1
       else
-        docker run -d --name "${db}" --network "${net}" -e MYSQL_ROOT_PASSWORD="${pw}" -e MYSQL_DATABASE=app "${image}" >/dev/null || return 1
+        docker run -d --label "$g3_label" --name "${db}" --network "${net}" -e MYSQL_ROOT_PASSWORD="${pw}" -e MYSQL_DATABASE=app "${image}" >/dev/null || return 1
       fi
       # #943/#934: authenticated-TCP readiness — an authenticated `SELECT 1` as root
       # over 127.0.0.1:3306 (admin_sql uses --protocol=TCP), never a socket ping, so
@@ -594,7 +637,7 @@ produce_single_fixture() {
       fi
       ;;
     ch)
-      CLICKHOUSE_PASSWORD="${pw}" docker run -d --name "${db}" --network "${net}" \
+      CLICKHOUSE_PASSWORD="${pw}" docker run -d --label "$g3_label" --name "${db}" --network "${net}" \
         -e CLICKHOUSE_USER=signals_ro -e CLICKHOUSE_PASSWORD \
         -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=0 "${image}" >/dev/null || return 1
       local ready=""
@@ -673,7 +716,7 @@ produce_replicated_clickhouse() {
 produce_replicated_fixture() {
   local label="24.8"
   local rec="${G3_EVIDENCE_DIR}/clickhouse-replicated-${label}.json"
-  local work="$1" prefix="g3-cluster-$g3_run_key"
+  local work="$1" prefix="$g3_project"
   local -x CH_CLUSTER_PREFIX="$prefix" COMPOSE_PROJECT_NAME="$prefix"
 
   bash "${repo_root}/scripts/clickhouse-cluster-fixture.sh" up || { echo "G3 producer: replicated ClickHouse cluster failed to start" >&2; return 1; }
