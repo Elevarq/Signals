@@ -191,7 +191,7 @@ set; otherwise it is a no-op (existing behaviour unchanged).
   change. With mixed sensitivity and unsafe policy across two contributing
   cycles, the signed archive must report both policies as mixed.
 
-- **SE-AC-11 (freshness, #1042)** — Store a successful slow query, then
+- **SE-AC-13 (freshness, #1042)** — Store a successful slow query, then
   a permission-only cycle. No new scheduled archive may be published for
   the failed attempt. The next success must publish again, including the
   older slow result and its original collection time. Explicit historical

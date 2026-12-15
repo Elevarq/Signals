@@ -294,7 +294,7 @@ func TestScheduledExportMixedPolicy(t *testing.T) {
 	}
 }
 
-// SE-AC-11. The older success remains in the default scope, but must
+// SE-AC-13. The older success remains in the default scope, but must
 // never become the only successful payload in a newly identified cycle.
 func TestScheduledExportRequiresCurrentSuccess(t *testing.T) {
 	for _, status := range []string{"skipped", "failed", "no-runs", "legacy-error"} {
