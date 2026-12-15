@@ -185,6 +185,69 @@ jobs:
           path: dist/
           run-id: ${{ inputs.build_run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
+      # Requalification may run a newer harness. Its checkout is not the
+      # source of the qualified build, release notes or GitHub release tag.
+      - name: Verify the release source and any existing tag before publication
+        id: release_source
+        env:
+          SRC_SHA: ${{ steps.refs.outputs.src_sha }}
+          IMAGE_VERSION: ${{ steps.relctl.outputs.identity }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, re, subprocess
+          src, version = os.environ["SRC_SHA"], os.environ["REL"]
+          decision = json.loads(pathlib.Path("decision/qualification-decision.json").read_text())
+          raw = pathlib.Path("dist/inventory.json").read_bytes()
+          if hashlib.sha256(raw).hexdigest() != decision["artifact_inventory_sha256"]:
+              raise SystemExit("Downloaded inventory does not match the qualified inventory")
+          inv = json.loads(raw)
+          if not re.fullmatch(r"[0-9a-f]{40}", src) or src != decision["candidate"]["build_source_sha"] or inv["source_sha"] != src:
+              raise SystemExit("Release source differs from the qualified build")
+          if version != inv["release_version"] or version != os.environ["IMAGE_VERSION"]:
+              raise SystemExit("Release, inventory and baked image versions must agree")
+          # release-staged.yml hashes the Helm package alongside the eight
+          # executables. Its inventory records SHA256SUMS in the original order.
+          packages = {f"{tool}-{osname}-{arch}" for tool in ("signals", "signalsctl")
+                      for osname in ("darwin", "linux") for arch in ("amd64", "arm64")}
+          packages.add(f"signals-{version}.tgz")
+          entries = {item["name"]: item for item in inv["artifacts"]}
+          expected = {"image", "chart", "sbom", "_inventory_complete"} | {"binary:" + f for f in packages}
+          if set(entries) != expected or len(entries) != len(inv["artifacts"]):
+              raise SystemExit("Qualified inventory has missing, duplicate or unexpected artifacts")
+          dist = pathlib.Path("dist")
+          files = list(dist.iterdir())
+          if (any(p.is_symlink() or not p.is_file() for p in files)
+                  or {p.name for p in files} != packages | {"sbom.spdx.json", "SHA256SUMS", "inventory.json"}):
+              raise SystemExit("Downloaded release file set differs from the qualified build")
+          sums = []
+          for name, item in entries.items():
+              if name.startswith("binary:"):
+                  filename = name[len("binary:"):]
+                  sums.append(f"{item['sha256']}  ./{filename}\n")
+              elif name == "sbom":
+                  filename = "sbom.spdx.json"
+              else:
+                  continue
+              if hashlib.sha256((dist / filename).read_bytes()).hexdigest() != item["sha256"]:
+                  raise SystemExit(f"Downloaded artifact differs from the qualified build: {filename}")
+          if (dist / "SHA256SUMS").read_bytes() != "".join(sums).encode():
+              raise SystemExit("Downloaded SHA256SUMS differs from the qualified inventory")
+          tag = "refs/tags/v" + version
+          # Annotated tags resolve to the peeled commit, lightweight tags directly.
+          lines = subprocess.check_output(["git", "ls-remote", "origin", tag, tag + "^{}"], text=True)
+          refs = {name: sha for sha, name in (line.split() for line in lines.splitlines())}
+          if refs and refs.get(tag + "^{}", refs.get(tag)) != src:
+              raise SystemExit("Existing release tag does not resolve to the qualified commit")
+          subprocess.run(["git", "fetch", "--no-tags", "--depth=1", "origin", src], check=True)
+          changelog = subprocess.check_output(["git", "show", src + ":CHANGELOG.md"], text=True)
+          heading = re.compile(r"\[" + re.escape(version) + r"\](?: - \d{4}-\d{2}-\d{2})?")
+          sections = (section.partition("\n") for section in re.split(r"(?m)^## ", changelog)[1:])
+          notes = [body.strip() for title, _, body in sections if heading.fullmatch(title)]
+          if len(notes) != 1 or not notes[0]:
+              raise SystemExit("Expected one nonempty changelog section for the qualified version")
+          pathlib.Path("candidate-notes.md").write_text(notes[0] + "\n")
+          PY
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
         with:
@@ -242,6 +305,7 @@ jobs:
           scripts/cosign-sign-idempotent.sh "${IMAGE_NAME}@${D}"
       # 3) Container image — Docker Hub mirror of the EXACT digest (+ sign + verify).
       - name: Mirror the qualified digest to Docker Hub (no rebuild) + sign + verify
+        id: mirror
         if: steps.dockerhub.outputs.enabled == 'true'
         run: |
           set -euo pipefail
@@ -267,6 +331,7 @@ jobs:
             oras /usr/local/bin
           oras version
       - name: Promote the qualified chart to the customer OCI repo (copy by digest, no repackage)
+        id: publish_chart
         env:
           GH_ACTOR: ${{ github.actor }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -283,7 +348,7 @@ jobs:
           # helm push repackages and does NOT reproduce the qualified OCI manifest
           # digest (#1002). Copy the EXACT qualified manifest + referenced blobs by
           # digest with ORAS — registry->registry, no repackage — preserving the digest.
-          oras login ghcr.io -u "${GH_ACTOR}" -p "${GH_TOKEN}"
+          printf '%s' "${GH_TOKEN}" | oras login ghcr.io -u "${GH_ACTOR}" --password-stdin
           oras cp "${SRC}" "${DST_REPO}:${REL}"
           GOT="$(oras manifest fetch --descriptor "${DST_REPO}:${REL}" | python3 -c 'import json,sys;print(json.load(sys.stdin)["digest"])')"
           if [ "${GOT}" != "${WANT}" ]; then
@@ -295,6 +360,7 @@ jobs:
           # the image signing so the customer-repo chart is signature-verifiable.
           scripts/cosign-sign-idempotent.sh "${DST_REPO}@${WANT}"
       - name: Verify GHCR image integrity at destination (resolves to the qualified digest)
+        id: verify_ghcr
         run: |
           set -euo pipefail
           D="$(case "$IMAGE_DIGEST" in *@*) echo "${IMAGE_DIGEST##*@}";; *) echo "$IMAGE_DIGEST";; esac)"
@@ -305,23 +371,52 @@ jobs:
       # 5) Binary distributions + SBOM + checksums — publish the ALREADY-BUILT
       #    assets as a GitHub release (no compile, no SBOM regeneration).
       - name: Extract release notes
+        env:
+          HUB_ENABLED: ${{ steps.dockerhub.outputs.enabled }}
+          HUB_OUTCOME: ${{ steps.mirror.outcome }}
+          GHCR_OUTCOME: ${{ steps.verify_ghcr.outcome }}
+          CHART_OUTCOME: ${{ steps.publish_chart.outcome }}
         run: |
           set -euo pipefail
-          awk "/^## \[${REL}\]/{f=1;next} /^## \[/{if(f)exit} f{print}" CHANGELOG.md > release-notes.md
-          [ -s release-notes.md ] || echo "Release ${REL}" > release-notes.md
+          # Only include completed channels. A missing result is not an opt-out.
+          case "${GHCR_OUTCOME}:${CHART_OUTCOME}:${HUB_ENABLED}:${HUB_OUTCOME}" in
+            success:success:false:skipped|success:success:true:success) ;;
+            *) echo "::error::Incomplete channel verification. Refusing to render release notes." >&2; exit 1 ;;
+          esac
+          # Read each advertised tag independently with the pinned ORAS client.
+          # A matching platform digest inside a different index is insufficient.
+          verify_tag() {
+            local got
+            got="$(oras manifest fetch --descriptor "$1" | python3 -c 'import json,sys; print(json.load(sys.stdin)["digest"])')"
+            if [ "$got" != "${IMAGE_DIGEST##*@}" ]; then
+              echo "::error::$1 did not resolve to the qualified digest." >&2
+              exit 1
+            fi
+          }
+          ghcr="${IMAGE_NAME}:${REL}"
+          hub="docker.io/${DOCKERHUB_IMAGE}:${REL}"
+          verify_tag "$ghcr"
+          if [ "$HUB_ENABLED" = true ]; then verify_tag "$hub"; fi
+
+          cat candidate-notes.md > release-notes.md
           {
             echo ""
             echo "---"
             echo "## Supply chain"
-            echo "- Image digest (GHCR + Docker Hub, identical): \`${IMAGE_NAME}@$(case "$IMAGE_DIGEST" in *@*) echo "${IMAGE_DIGEST##*@}";; *) echo "$IMAGE_DIGEST";; esac)\`"
-            echo "- Chart digest (oci://ghcr.io/elevarq/charts): \`$(case "$CHART_DIGEST" in *@*) echo "${CHART_DIGEST##*@}";; *) echo "$CHART_DIGEST";; esac)\`"
+            printf -- "- GHCR image: \`%s@%s\`\n" "$ghcr" "${IMAGE_DIGEST##*@}"
+            if [ "$HUB_ENABLED" = true ]; then
+              printf -- "- Docker Hub image: \`%s@%s\`\n" "$hub" "${IMAGE_DIGEST##*@}"
+            fi
+            printf -- "- Chart digest (oci://ghcr.io/elevarq/charts): \`%s\`\n" "${CHART_DIGEST##*@}"
             echo "- Promoted from the qualified candidate by the qualification-decision contract (#936) — no rebuild, no repackage."
           } >> release-notes.md
       - name: Create GitHub release (distribute the pre-built binaries + SBOM)
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60  # v3
         with:
           tag_name: v${{ inputs.release_version }}
+          target_commitish: ${{ steps.refs.outputs.src_sha }}
           body_path: release-notes.md
+          fail_on_unmatched_files: true
           files: |
             dist/sbom.spdx.json
             dist/SHA256SUMS

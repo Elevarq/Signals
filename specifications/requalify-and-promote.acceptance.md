@@ -160,3 +160,51 @@ workflow publishes production artifacts outside the decision contract — only
 **Verified by:** `orchestration-selftest.sh` (R6).
 
 **Expected Result:** Pass.
+
+---
+
+### TC-RQ-09 — Render release notes from completed channel verification
+
+**Rule** RQ-R008 (#1046, #1032).
+
+Run the actual notes step with isolated registry metadata. With the mirror
+disabled, verify only GHCR is queried and listed. With it enabled, verify both
+tags independently and list each exact tag and digest. Reject an unknown mode,
+unexpected skips, failed steps, unreadable manifests and an index with a wrong
+digest even if it contains a matching child. In these cases no successful notes
+may be produced. Check that qualification asks for the build artifact version
+without the leading v.
+
+test: TestPromoteReleaseNotes, TestQualifyVersionDescription
+
+### TC-RQ-10 — Verify each destination signature
+
+Use a local fake signer and verifier with the real signing wrapper. Fresh
+signing and a confirmed duplicate both require a valid signature at the exact
+destination digest. Reject a denied registry operation with 409 inside a
+digest, an unrelated HTTP conflict, a bare duplicate code and a missing or
+untrusted signature. No live signing or registry operations are involved.
+
+test: TestCosignIdempotent_DestinationVerification
+
+### TC-RQ-11 — Bind release tag and notes to the qualified build
+
+Exercise the promotion source check with synthetic decision, inventory and
+Git responses. A newer workflow checkout cannot replace the candidate notes.
+Allow absent or matching tags. Reject a conflicting plain or annotated tag,
+lookup failure, unreadable candidate changelog, a changed inventory, wrong
+source or mismatched version before publication. The GitHub release uses
+the qualified build SHA even if the default branch has advanced.
+
+test: TestPromoteReleaseSource
+
+### TC-RQ-12 — Verify downloaded bytes and approved notes before publication
+
+Run the staging inventory generator on small local binary and chart fixtures.
+Apply the promotion check to that inventory and the matching SBOM. Reject
+altered binaries, chart, SBOM or SHA256SUMS, missing or additional files and
+an incomplete build even when its inventory hash matches. Reject an absent,
+empty or duplicate release heading in the candidate changelog. Verify that
+ORAS receives its token through standard input and never in its arguments.
+
+test: TestPromoteReleaseSource, TestPromoteRegistryLogin

@@ -86,7 +86,30 @@ gate's own contract or the aggregate.
   signature (cosign). It never rebuilds, recompiles, regenerates the SBOM, or
   repackages the chart; every published artifact is verified to resolve to the
   exact qualified digest, and the build run distributed is bound to the decision's
-  candidate (`build_run_id`).
+  candidate (`build_run_id`). Qualification dispatch describes the exact
+  unprefixed version used by the build artifact. Generate release notes only
+  after the chart and GHCR verification steps succeed. Docker Hub is required
+  unless explicitly disabled (#499). Advertise its release tag only after a
+  successful mirror, signing and verification. Before rendering, independently
+  resolve each advertised container tag to its top-level registry digest and
+  compare with the qualified digest. A child digest match cannot satisfy this
+  check. Missing evidence, mismatches and registry errors stop publication of
+  the release notes. Signing success or an explicit Rekor duplicate must
+  also pass signature verification at the exact destination digest, with the
+  GitHub Actions issuer and an approved Signals release workflow identity.
+  An unrelated 409, including digits inside a digest, is never evidence of
+  a duplicate. Any other signing failure stops the workflow.
+  Before any customer publication, verify the downloaded inventory hash,
+  source SHA and release version against the decision and baked image.
+  Compare the full downloaded file set and hashes with the staged inventory,
+  including the chart package, both binaries for each OS and architecture,
+  the SBOM and the matching checksum list. Reject missing or unexpected files.
+  Pass the registry token to ORAS on standard input only.
+  Use the qualified build SHA for the changelog and GitHub release tag.
+  Require exactly one nonempty changelog section for the approved version
+  before any publication. Use its contents for the final notes.
+  An existing tag must resolve to that commit, including annotated tags.
+  The promotion workflow may run from a newer approved harness.
 - **RQ-R009** — No alternative production publication path. Across ALL workflows,
   the qualification decision is the single authoritative release-acceptance
   contract: `release.yml` production publish is retired (fail-closed

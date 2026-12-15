@@ -1,24 +1,7 @@
 #!/usr/bin/env bash
-#
-# cosign-sign-idempotent.sh — keyless cosign sign that tolerates the
-# Rekor transparency-log 409 ("an equivalent entry already exists").
-#
-# Elevarq/Signals#675. The tag-driven release workflow signs three refs
-# (GHCR image, Docker Hub image, Helm chart) with `cosign sign --yes`.
-# On a re-run — or when a digest is unchanged across a re-cut — Rekor
-# rejects the duplicate log entry with HTTP 409 `createLogEntryConflict`
-# ("an equivalent entry already exists in the transparency log"). That
-# 409 means the ref is *already signed*: it is the desired end state,
-# not a failure. A bare `cosign sign` exits non-zero and fails the whole
-# release run on that re-run.
-#
-# This wrapper runs `cosign sign --yes <ref>` and treats ONLY a
-# Rekor-409 / "already exists" failure as success (idempotent re-sign);
-# any other non-zero exit is re-emitted verbatim and propagated as a
-# real failure. No other error is swallowed.
-#
-# Usage: scripts/cosign-sign-idempotent.sh <ref>
-#
+# Elevarq/Signals#675, #1046. Sign and verify at this exact registry.
+# An existing Rekor entry alone cannot prove that a signature reached
+# the destination, including when the same digest is mirrored elsewhere.
 set -euo pipefail
 
 if [[ $# -ne 1 || -z "${1:-}" ]]; then
@@ -27,28 +10,26 @@ if [[ $# -ne 1 || -z "${1:-}" ]]; then
 fi
 
 ref="$1"
-
-# Capture combined stdout+stderr so we can inspect it on failure. Do not
-# let `set -e` abort on cosign's non-zero exit — we decide below.
-output=""
 status=0
 output="$(cosign sign --yes "${ref}" 2>&1)" || status=$?
-
-if [[ ${status} -eq 0 ]]; then
-  # Success — pass cosign's own output through unchanged.
+if [[ ${status} -ne 0 ]]; then
+  printf '%s\n' "${output}" >&2
+  # A digest, status from another service or registry error may contain
+  # 409. Require both a Rekor conflict and its duplicate-entry message.
+  if ! grep -qiE 'createLogEntryConflict|rekor\.sigstore\.dev/api/v1/log/entries.*409 Conflict' <<< "${output}" ||
+     ! grep -qiF 'An equivalent entry already exists in the transparency log' <<< "${output}"; then
+    exit "${status}"
+  fi
+else
   printf '%s\n' "${output}"
-  exit 0
 fi
 
-# Non-zero exit. Tolerate ONLY the Rekor-409 / already-exists signature;
-# -i (case-insensitive) because the exact casing varies across cosign
-# versions.
-if printf '%s' "${output}" | grep -qiE '409|createLogEntryConflict|already exists in the transparency log'; then
-  printf '%s\n' "${output}"
-  echo "cosign-sign-idempotent: ${ref} already signed (Rekor 409) — treating as success"
-  exit 0
+# The original staged signature or the authorized promotion signature
+# must verify at the actual destination. Do not trust other repositories.
+cosign verify \
+  --certificate-identity-regexp '^https://github\.com/Elevarq/Signals/\.github/workflows/(release-staged|promote-candidate)\.yml@refs/.*$' \
+  --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
+  "${ref}" >/dev/null
+if [[ ${status} -ne 0 ]]; then
+  echo "cosign-sign-idempotent: verified ${ref} after Rekor duplicate, treating as success"
 fi
-
-# Any other failure is real — re-emit and propagate.
-printf '%s\n' "${output}" >&2
-exit 1
