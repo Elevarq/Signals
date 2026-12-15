@@ -92,7 +92,7 @@ def verify_archive(blob, since):
     current = {r["id"] for r in runs if r["status"] == "success" and
                datetime.datetime.fromisoformat(r["collected_at"].replace("Z", "+00:00")).timestamp() >= int(since)}
     require(any(r["run_id"] in current and r["payload"] for r in results), "only historical payloads")
-    return name, snapshot["id"], doc["public_key"]
+    return name, snapshot["id"], doc["public_key"], at.timestamp()
 
 
 def exercise(uid, gid, share):
@@ -124,12 +124,12 @@ def exercise(uid, gid, share):
     signer = set()
     originals = {}
     prior_start = prior_cid = None
+    newest_snapshot = 0
     for phase in ("install", "restart", "recreate"):
-        # For a one-hour poll, recreate only after the 60 s minimum interval
-        # since the last restart collection. The accelerated installer matrix
-        # separately exercises the deferred startup baseline.
-        if phase == "recreate":
-            time.sleep(65)
+        # R091 uses the last collection, not process startup. Wait beyond
+        # that floor before both transitions, including on slow hosts.
+        if phase != "install":
+            time.sleep(max(0, newest_snapshot + 62 - time.time()))
         since = time.time()
         if phase == "install":
             require("EXCHANGE-READY" in run("bash", "-ec", launch), "init did not finish")
@@ -207,7 +207,8 @@ def exercise(uid, gid, share):
                 snapshot = json.loads(archive.read("snapshots.ndjson"))["id"]
             if expected[label] != snapshot:
                 continue
-            name, sid, key = verify_archive(now[file], since)
+            name, sid, key, collected = verify_archive(now[file], since)
+            newest_snapshot = max(newest_snapshot, collected)
             require("/in/" + Path(file).name in reader_output and
                     f'"target_name":"{name}"' in reader_output and f'"id":"{sid}"' in reader_output and
                     any("collection_completed" in line and sid in line for line in reader_output) and
