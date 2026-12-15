@@ -19,7 +19,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -207,33 +206,50 @@ func (e *ScheduledExporter) pruneTarget(targetID int64) {
 	if e.retentionDays <= 0 && e.maxFiles <= 0 {
 		return // unbounded
 	}
-	inst := instanceToken.ReplaceAllString(strings.TrimSpace(e.instanceID), "_")
-	if inst == "" {
-		inst = "signals"
-	}
-	matches, err := filepath.Glob(filepath.Join(e.dest, fmt.Sprintf("%s-t%d-*.zip", inst, targetID)))
-	if err != nil || len(matches) == 0 {
+	// Directory names can contain glob characters. Read only the literal
+	// destination and match the exact filename format used by the writer.
+	entries, err := os.ReadDir(e.dest)
+	if err != nil {
+		e.logf("scheduled export: cannot list directory for pruning", "err", err)
 		return
 	}
-	sort.Strings(matches) // oldest first (timestamp in the name)
-
-	remove := make(map[string]bool)
-	if e.maxFiles > 0 && len(matches) > e.maxFiles {
-		for _, p := range matches[:len(matches)-e.maxFiles] {
-			remove[p] = true
-		}
-	}
+	prefix := e.exportPrefix(targetID)
+	var cutoff time.Time
 	if e.retentionDays > 0 {
-		cutoff := e.now().Add(-time.Duration(e.retentionDays) * 24 * time.Hour)
-		for _, p := range matches {
-			if info, serr := os.Stat(p); serr == nil && info.ModTime().Before(cutoff) {
-				remove[p] = true
-			}
-		}
+		cutoff = e.now().Add(-time.Duration(e.retentionDays) * 24 * time.Hour)
 	}
-	for p := range remove {
-		if rerr := os.Remove(p); rerr != nil {
-			e.logf("scheduled export: prune %s failed (%v); leaving it in place", filepath.Base(p), rerr)
+	// ReadDir sorts by name, so walk backwards from the newest archive.
+	count := 0
+	for i := len(entries) - 1; i >= 0; i-- {
+		entry := entries[i]
+		suffix, ok := strings.CutPrefix(entry.Name(), prefix)
+		if !ok || !entry.Type().IsRegular() {
+			continue
+		}
+		stamp, err := time.Parse(exportSuffixLayout, suffix)
+		if err != nil || stamp.Format(exportSuffixLayout) != suffix {
+			continue
+		}
+		// Info describes the link itself if a symlink replaced an archive.
+		info, err := entry.Info()
+		if err != nil {
+			// A consumer may have retired it since ReadDir.
+			if !os.IsNotExist(err) {
+				e.logf("scheduled export: cannot inspect archive for pruning", "file", entry.Name(), "err", err)
+			}
+			continue
+		}
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		count++
+		overCount := e.maxFiles > 0 && count > e.maxFiles
+		expired := e.retentionDays > 0 && info.ModTime().Before(cutoff)
+		if !overCount && !expired {
+			continue
+		}
+		if err := os.Remove(filepath.Join(e.dest, entry.Name())); err != nil && !os.IsNotExist(err) {
+			e.logf("scheduled export: prune failed", "file", entry.Name(), "err", err)
 		}
 	}
 }
@@ -255,12 +271,17 @@ func (e *ScheduledExporter) exportFilename(targetID int64) string {
 // date-partition prefix (#494) is derived from the SAME timestamp embedded in
 // the filename — the partition date can never disagree with the file's own ts.
 func (e *ScheduledExporter) exportFilenameAt(targetID int64, t time.Time) string {
+	return e.exportPrefix(targetID) + t.UTC().Format(exportSuffixLayout)
+}
+
+const exportSuffixLayout = "20060102T150405.000000000Z.zip"
+
+func (e *ScheduledExporter) exportPrefix(targetID int64) string {
 	inst := instanceToken.ReplaceAllString(strings.TrimSpace(e.instanceID), "_")
 	if inst == "" {
 		inst = "signals"
 	}
-	ts := t.UTC().Format("20060102T150405.000000000Z")
-	return fmt.Sprintf("%s-t%d-%s.zip", inst, targetID, ts)
+	return fmt.Sprintf("%s-t%d-", inst, targetID)
 }
 
 // ExportLatest writes the latest snapshot for EACH target as its own export
