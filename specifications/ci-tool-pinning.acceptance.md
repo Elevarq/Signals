@@ -47,4 +47,11 @@ Spec: `ci-tool-pinning.md`. Tests: `tests/signals_ci_pinned_tool_test.go`
   then: both call install-pinned-tool.sh with a 64-hex pinned digest, and
         neither pipes a download straight into tar
   test: TestCIPinnedTool_WorkflowPinsBothTools
+
+- id: AC-SCT-07
+  ref: [SCT-R005]
+  given: a digest-pinned CI image and a simulated Docker client
+  when: the client returns a timeout, HTTP error, success or mismatching local digest
+  then: only transient failures receive bounded retries of the same reference and no test is retried
+  test: TestCIPinnedPull, TestCIPinnedPullJobs
 ```

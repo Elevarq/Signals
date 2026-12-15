@@ -22,6 +22,10 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # Both ClickHouse fixtures use this same index, including Keeper.
+  CI_CLICKHOUSE_IMAGE: clickhouse/clickhouse-server@sha256:1ffa82edee000a42c09313bd9f1293d94c570aee74babc1b3ca9983a35fa597b
+
 jobs:
   test:
     runs-on: ubuntu-24.04
@@ -269,7 +273,7 @@ jobs:
           -run 'TestIntegration_TimescaleDBFamilyEligibleAndExecutes'
           ./tests/
 
-  # MySQL live qualification against a pinned MySQL service container
+  # MySQL live qualification against a pinned MySQL fixture
   # (specifications/mysql-live-qualification.md, MLQ-R005). Drives the NORMAL
   # cmd/signals daemon + signalsctl through the production exporter and verifies
   # every MySQL collector persisted status='success' with reconciled evidence.
@@ -319,6 +323,12 @@ jobs:
       - name: Download modules
         run: go mod download
 
+      - name: Pull pinned MySQL fixture
+        timeout-minutes: 10
+        env:
+          DB_IMAGE: ${{ matrix.image }}
+        run: bash scripts/ci-pull-pinned.sh "$DB_IMAGE"
+
       - name: "Run the MySQL live qualification (fixture: normal daemon -> exporter + #647 structural)"
         # LOCAL mode (#647): the fixture brings up the pinned matrix image with the
         # server flags the structural-query qualification needs (raised
@@ -333,7 +343,7 @@ jobs:
           MYSQL_QUAL_VERSION_PREFIX: ${{ matrix.version_prefix }}
         run: bash scripts/mysql-live-qual.sh all
 
-  # MariaDB live qualification against a pinned MariaDB service container
+  # MariaDB live qualification against a pinned MariaDB fixture
   # (specifications/mariadb-live-qualification.md). Same shape as integration-mysql.
   # MUST be in ci-gate.needs (#528 req #4) so it routes through the
   # PostgreSQL-mandatory terminal gate.
@@ -393,6 +403,12 @@ jobs:
       - name: Download modules
         run: go mod download
 
+      - name: Pull pinned MariaDB fixture
+        timeout-minutes: 10
+        env:
+          DB_IMAGE: ${{ matrix.image }}
+        run: bash scripts/ci-pull-pinned.sh "$DB_IMAGE"
+
       - name: "Run the MariaDB live qualification (fixture: normal daemon -> exporter + #647 structural)"
         # LOCAL mode (#647): MariaDB ships performance_schema OFF by default and a
         # GH service container cannot pass the server flags to turn it on, so the
@@ -407,24 +423,12 @@ jobs:
           MARIADB_QUAL_VERSION_PREFIX: ${{ matrix.version_prefix }}
         run: bash scripts/mariadb-live-qual.sh all
 
-  # ClickHouse live qualification against a pinned ClickHouse service container
+  # ClickHouse live qualification against a pinned ClickHouse fixture
   # (specifications/clickhouse-live-qualification.md). ClickHouse is a third
   # backend (native protocol), single-node in CI. MUST be in ci-gate.needs
   # (#528 req #4) so it routes through the PostgreSQL-mandatory terminal gate.
   integration-clickhouse:
     runs-on: ubuntu-24.04
-    services:
-      clickhouse:
-        # Pinned by digest (clickhouse/clickhouse-server:24.8).
-        image: clickhouse/clickhouse-server@sha256:1ffa82edee000a42c09313bd9f1293d94c570aee74babc1b3ca9983a35fa597b
-        ports:
-          - 9000:9000
-        options: >-
-          --ulimit nofile=262144:262144
-          --health-cmd "clickhouse-client --query 'SELECT 1'"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 12
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -438,18 +442,14 @@ jobs:
       - name: Download modules
         run: go mod download
 
-      - name: Seed the read-only monitoring user + flush logs
-        # Seed INSIDE the service container (via its Actions container id) so
-        # clickhouse-client connects as the default user over the container's
-        # trusted localhost — the passwordless default user rejects a network
-        # connection from a sibling container. signals_ro is created WITH a
-        # password, so the daemon's later network connection authenticates fine.
-        run: >-
-          docker exec -i ${{ job.services.clickhouse.id }}
-          clickhouse-client --multiquery < examples/clickhouse-init.sql
+      # Services pull before checkout. Use the existing single-node fixture
+      # for the same SELECT 1 readiness check, version check and one SQL seed.
+      - name: Pull pinned ClickHouse fixture
+        timeout-minutes: 10
+        run: bash scripts/ci-pull-pinned.sh "$CI_CLICKHOUSE_IMAGE"
 
       - name: Run the ClickHouse live qualification (normal daemon -> exporter)
-        run: CH_QUAL_EXTERNAL=1 bash scripts/clickhouse-live-qual.sh all
+        run: bash scripts/clickhouse-live-qual.sh all
 
   # ClickHouse REPLICATED live qualification (#566): a pinned 1-shard / 2-replica
   # cluster (ch1, ch2) + a single ClickHouse Keeper, via docker compose
@@ -474,6 +474,10 @@ jobs:
 
       - name: Download modules
         run: go mod download
+
+      - name: Pull pinned ClickHouse cluster image
+        timeout-minutes: 10
+        run: bash scripts/ci-pull-pinned.sh "$CI_CLICKHOUSE_IMAGE"
 
       - name: Bring up the pinned replicated ClickHouse cluster (keeper + ch1 + ch2)
         run: bash scripts/clickhouse-cluster-fixture.sh up
@@ -550,9 +554,17 @@ jobs:
   # Spec: specifications/built-image-smoke.md.
   built-image-smoke:
     runs-on: ubuntu-24.04
+    env:
+      SIGNALS_SMOKE_PG_IMAGE: postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Pull pinned build inputs and PostgreSQL fixture
+        timeout-minutes: 15
+        run: |
+          mapfile -t bases < <(awk '$1 == "FROM" { print $2 }' Dockerfile)
+          bash scripts/ci-pull-pinned.sh "${bases[@]}" "$SIGNALS_SMOKE_PG_IMAGE"
 
       - name: Build image (single-arch, load into local Docker)
         run: |
@@ -803,6 +815,8 @@ jobs:
   # idle-synced reports ~0, not transaction age). Uses docker (source + replica).
   integration-mysql-replica-lag:
     runs-on: ubuntu-24.04
+    env:
+      MYSQL_IMAGE: mysql:8.4@sha256:2eefa37102820b382a2655dd5f0d3c237dc9e7101881cf8606f0552b134676ac
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -810,6 +824,9 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: go.mod
+      - name: Pull pinned MySQL source and replica fixture
+        timeout-minutes: 10
+        run: bash scripts/ci-pull-pinned.sh "$MYSQL_IMAGE"
       - name: Run the seven replica-lag scenarios against a live source/replica
         run: bash scripts/release-gates/ci-infra/mysql-replica-lag-qual.sh
 

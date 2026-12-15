@@ -15,16 +15,14 @@ of the SingleStore live qualification
 engine-generic verifier; only the catalog, engine string, and version prefix
 differ.
 
-Unlike SingleStore (whose multi-GB Dev Image kept its live qualification
-opt-in/local), ClickHouse's official image is a lightweight CI **service container**,
-so the ClickHouse live qualification runs as a pinned CI job (`integration-clickhouse`)
-wired into the PostgreSQL-mandatory terminal gate (`ci-gate.needs`), and is also
-runnable locally.
+The pinned `integration-clickhouse` job runs the same fixture as local
+qualification. It remains required by the PostgreSQL-mandatory terminal
+gate (`ci-gate.needs`).
 
 ## Coverage receipt — live vs fixture (explicit)
 
-- **Live producer evidence** runs BOTH in CI (`integration-clickhouse`, a pinned ClickHouse
-  service container) and locally (`scripts/clickhouse-live-qual.sh` against the pinned
+- **Live producer evidence** runs both in CI (`integration-clickhouse`)
+  and locally (`scripts/clickhouse-live-qual.sh` against the pinned
   ClickHouse Dev Image via `scripts/clickhouse-dev-fixture.sh`). The `//go:build clickhouse_live`
   verifier asserts the artifacts the real daemon + exporter produced.
 - **Deterministic (no-Docker) CI coverage** of the shared verifier logic and the
@@ -40,8 +38,8 @@ runnable locally.
   Dev Image (`clickhouse/clickhouse-server@sha256:1ffa82edee000a42c09313bd9f1293d94c570aee74babc1b3ca9983a35fa597b…`, `version()` 24.8.x) seeded by
   `examples/clickhouse-init.sql` (read-only `signals_ro` with `SELECT ON system.*` +
   deterministic schema/workload). A dedicated container name so a developer's own
-  ClickHouse container is never touched. In CI the ClickHouse is a service container seeded
-  by a job step; the fixture script is the local path.
+  ClickHouse container is never touched. CI pulls the pinned image first
+  (SCT-R005). The fixture checks query readiness and version before seeding once.
 - **Producer** — `cmd/signals` + `cmd/signalsctl` (`collect now --force`,
   `export`), configured by `examples/clickhouse-daemon.yaml`.
 - **Verifier** — the shared `internal/collector/singlestore_qual.go`
