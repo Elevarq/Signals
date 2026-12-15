@@ -54,12 +54,12 @@ type customerDefaults struct {
 }
 
 type customerDatabase struct {
-	Name     string `yaml:"name"`
-	Engine   string `yaml:"engine"`
-	Host     string `yaml:"host"`
-	Port     int    `yaml:"port"`
-	Database string `yaml:"database"`
-	Username string `yaml:"username"`
+	Name     string    `yaml:"name"`
+	Engine   string    `yaml:"engine"`
+	Host     string    `yaml:"host"`
+	Port     yaml.Node `yaml:"port"`
+	Database string    `yaml:"database"`
+	Username string    `yaml:"username"`
 	// Credential names an installer-provisioned credential; defaults to Name
 	// (CCF-R004). Never a secret value (INV-CCF-02).
 	Credential string `yaml:"credential"`
@@ -68,10 +68,10 @@ type customerDatabase struct {
 	// TLS opts this target out of TLS when EXPLICITLY false (CCF-R009, #1028):
 	// the connection is UNENCRYPTED (sslmode=disable, never negotiating TLS),
 	// permitted in every environment including prod, and always accompanied by
-	// a non-blocking security warning. A pointer so that omitted (nil) and an
+	// a non-blocking security warning. An omitted value and an
 	// explicit `tls: true` are both the secure verify-full default; nothing in
 	// between is expressible. Contradicts a per-target ca_file (hard error).
-	TLS *bool `yaml:"tls"`
+	TLS yaml.Node `yaml:"tls"`
 
 	// Advanced authentication passthrough (optional). When any of these is set,
 	// that auth method is used and the `credential:` default does not apply
@@ -86,6 +86,34 @@ type customerDatabase struct {
 	GCPImpersonateServiceAccount string `yaml:"gcp_impersonate_service_account"`
 	SSLCert                      string `yaml:"sslcert"`
 	SSLKey                       string `yaml:"sslkey"`
+}
+
+// endpoint validates the YAML scalars before conversion. Decoding straight
+// into int truncates floating point values, and a bool also accepts YAML 1.1
+// strings such as "off". Neither coercion may change the connection.
+func (d customerDatabase) endpoint() (port int, tlsDisabled bool, err error) {
+	p := &d.Port
+	if p.Kind == yaml.AliasNode {
+		p = p.Alias
+	}
+	if p.Kind != 0 {
+		n, parseErr := strconv.ParseUint(p.Value, 10, 16)
+		if p.Kind != yaml.ScalarNode || p.ShortTag() != "!!int" || parseErr != nil {
+			return 0, false, fmt.Errorf("config.yaml line %d: database %q port must be a decimal integer in 1–65535 or 0 for the engine default", d.Port.Line, d.Name)
+		}
+		port = int(n)
+	}
+	f := &d.TLS
+	if f.Kind == yaml.AliasNode {
+		f = f.Alias
+	}
+	if f.Kind != 0 {
+		if f.Kind != yaml.ScalarNode || f.ShortTag() != "!!bool" || (!strings.EqualFold(f.Value, "true") && !strings.EqualFold(f.Value, "false")) {
+			return 0, false, fmt.Errorf("config.yaml line %d: database %q tls must be true or false", d.TLS.Line, d.Name)
+		}
+		tlsDisabled = strings.EqualFold(f.Value, "false")
+	}
+	return port, tlsDisabled, nil
 }
 
 // hasAdvancedAuth reports whether the target supplies an explicit credential
@@ -219,7 +247,10 @@ func loadCustomerConfig(data []byte) (Config, error) {
 		// on an unencrypted connection); a GLOBAL defaults.ca_file is not — it
 		// simply does not apply to the opted-out target, so mixed TLS and
 		// non-TLS targets coexist in one config.yaml.
-		tlsDisabled := d.TLS != nil && !*d.TLS
+		port, tlsDisabled, err := d.endpoint()
+		if err != nil {
+			return cfg, err
+		}
 		if tlsDisabled && strings.TrimSpace(d.CAFile) != "" {
 			return cfg, fmt.Errorf("config.yaml: database %q sets both tls: false and ca_file — contradictory: "+
 				"tls: false is an unencrypted connection, so a CA cannot apply; remove one of the two", d.Name)
@@ -237,7 +268,7 @@ func loadCustomerConfig(data []byte) (Config, error) {
 		t := TargetConfig{
 			Name:    d.Name,
 			Host:    d.Host,
-			Port:    d.Port,
+			Port:    port,
 			DBName:  d.Database,
 			User:    d.Username,
 			Engine:  d.Engine,
@@ -374,9 +405,6 @@ func validateCustomer(cc customerConfig) error {
 		seen[d.Name] = struct{}{}
 		if strings.TrimSpace(d.Engine) == "" {
 			return fmt.Errorf("config.yaml: database %q is missing the required field 'engine'", where)
-		}
-		if d.Port < 0 || d.Port > 65535 {
-			return fmt.Errorf("config.yaml: database %q port must be 1–65535 or 0 for the engine default", where)
 		}
 		if strings.TrimSpace(d.Host) == "" {
 			return fmt.Errorf("config.yaml: database %q is missing the required field 'host'", where)
