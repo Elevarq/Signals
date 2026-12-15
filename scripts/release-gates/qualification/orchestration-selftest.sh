@@ -119,12 +119,15 @@ fi
 
 # --- R3: promotion consumer is fail-closed -------------------------------------
 dq="${work}/prom"; mkdir -p "$dq"
-for g in G1 G2 G3 G4 G5 G6; do emit "$dq" "$g" success "$H2"; done
-agg "$dq" "$H2" --out "${work}/decision.ok.json" >/dev/null 2>&1
-# rejected decision artifact (G4 failure)
+required=G1,G2,G3,G4,G5,G6,G6_PVC,G_HELM_HET,G_CLEANROOM
 dr="${work}/promr"; mkdir -p "$dr"
-for g in G1 G2 G3 G5 G6; do emit "$dr" "$g" success "$H2"; done; emit "$dr" G4 failure "$H2"
-agg "$dr" "$H2" --out "${work}/decision.bad.json" >/dev/null 2>&1
+for g in G1 G2 G3 G4 G5 G6 G6_PVC G_HELM_HET G_CLEANROOM; do
+  emit "$dq" "$g" success "$H2" 2
+  if [ "$g" = G4 ]; then emit "$dr" "$g" failure "$H2" 2
+  else emit "$dr" "$g" success "$H2" 2; fi
+done
+agg "$dq" "$H2" --mandatory "$required" --out "${work}/decision.ok.json" >/dev/null 2>&1
+agg "$dr" "$H2" --mandatory "$required" --out "${work}/decision.bad.json" >/dev/null 2>&1
 
 con() { python3 "${CONSUME}" --decision "$1" --promote-image "$2" --promote-chart "$3" --authorization "$4" "${REL_OK[@]}"; }
 
@@ -153,13 +156,13 @@ fi
 # The decision records each gate's gate_contract_version (per-gate provenance);
 # the promotion consumer refuses unless the required contract versions match.
 conc() { python3 "${CONSUME}" --decision "$1" --promote-image "${IMG}" --promote-chart "${CHART}" --authorization "owner-approved-token" --require-contract "$2" "${REL_OK[@]}"; }
-if conc "${work}/decision.ok.json" "G3=1" >/dev/null 2>&1; then
-  ok "R4 promotion AUTHORIZED when the decision's gate contract versions match the required (G3=1)"
+if conc "${work}/decision.ok.json" "G3=2" >/dev/null 2>&1; then
+  ok "R4 promotion AUTHORIZED when the decision's gate contract versions match the required (G3=2)"
 else
   bad "R4 promotion refused a decision whose contract versions match"
 fi
-if ! conc "${work}/decision.ok.json" "G3=2" >/dev/null 2>&1; then
-  ok "R4 promotion REFUSED when a required gate contract version (G3=2) is not met by the decision (contract verification)"
+if ! conc "${work}/decision.ok.json" "G3=3" >/dev/null 2>&1; then
+  ok "R4 promotion REFUSED when a required gate contract version (G3=3) is not met by the decision (contract verification)"
 else
   bad "R4 promotion authorized despite a contract-version mismatch"
 fi
