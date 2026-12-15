@@ -199,6 +199,19 @@ func VerifyExportReconciliation(s QualSnapshot, z QualExport, expected []string,
 		}
 	}
 
+	// CHLQ-R004: the default qualification fixture disables high sensitivity.
+	// ClickHouse exports SQL as lowercase query, unlike the MySQL wire engines.
+	// Report only the offending collector, never the statement.
+	if s.Engine == config.EngineClickHouse {
+		for _, id := range []string{"clickhouse_query_log_v1", "clickhouse_query_thread_log_v1"} {
+			for _, row := range z.PayloadByQuery[id] {
+				if query := row["query"]; query != nil && query != "" {
+					errs = append(errs, fmt.Sprintf("redaction breach: %s exported query text", id))
+					break
+				}
+			}
+		}
+	}
 	if z.QueryTextPresent {
 		errs = append(errs, "redaction breach: MV_PLANCACHE QUERY_TEXT present in an exported payload")
 	}
