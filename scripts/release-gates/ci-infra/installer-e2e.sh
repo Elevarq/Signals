@@ -291,35 +291,42 @@ cleanup() {
   if [ -f "${COMPOSE}" ]; then
     docker compose -f "${COMPOSE}" down >/dev/null 2>&1 || true
   fi
-  if [ -f "${PLAIN_DIR}/docker-compose.yml" ]; then
+  if [ -f "${PLAIN_DIR}/docker-compose.yml" ] && [ -f "${PLAIN_DIR}/compose.bind.yaml" ]; then
     docker compose -p "${PLAIN_PROJECT}" --project-directory "${PLAIN_DIR}" \
-      -f "${PLAIN_DIR}/docker-compose.yml" down -v >/dev/null 2>&1 || true
+      -f "${PLAIN_DIR}/docker-compose.yml" -f "${PLAIN_DIR}/compose.bind.yaml" down -v >/dev/null 2>&1 || true
   fi
   docker rm -f "${PG1_C}" "${PG2_C}" "${PGL_C}" "${MYSQL_C}" >/dev/null 2>&1 || true
   docker volume rm "${CRED_VOLUME}" "${DATA_VOLUME}" >/dev/null 2>&1 || true
   docker volume rm "${PLAIN_PROJECT}_signals-data" "${PLAIN_PROJECT}_signals-exchange" >/dev/null 2>&1 || true
-  sudo rm -rf "${WORK}" >/dev/null 2>&1 || true
+  sudo rm -rf "${WORK:?}" >/dev/null 2>&1 || true
   if [ "${rc}" -ne 0 ]; then
     printf '\ninstaller-e2e.sh FAILED (rc=%s)\n' "${rc}" >&2
   fi
   exit "${rc}"
 }
-trap cleanup EXIT
 
 # ---------------------------------------------------------------------------
 # Pristine-environment guard: the installer uses FIXED named volumes; a
 # leftover from a previous run would contaminate the credential assertions.
 # ---------------------------------------------------------------------------
 assert_pristine() {
-  local v
-  for v in "${CRED_VOLUME}" "${DATA_VOLUME}"; do
-    if docker volume inspect "${v}" >/dev/null 2>&1; then
-      die "pre-existing Docker volume '${v}' — refusing to run on a non-pristine engine"
+  local v existing
+  # List once, fail on daemon errors and compare exact names. Include stopped
+  # containers and project labels so "down" cannot adopt unrelated projects.
+  unset COMPOSE_PROJECT_NAME COMPOSE_FILE
+  existing="$(docker volume ls -q)"
+  for v in "${CRED_VOLUME}" "${DATA_VOLUME}" "${PLAIN_PROJECT}_signals-data" "${PLAIN_PROJECT}_signals-exchange"; do
+    if grep -Fxq -- "$v" <<<"$existing"; then
+      die "pre-existing Docker volume $v — refusing to run on a non-pristine engine"
     fi
   done
-  if [ -n "$(docker ps -aq --filter "name=${PG1_C}")" ]; then
-    die "pre-existing fixture container ${PG1_C} — refusing to run on a non-pristine engine"
-  fi
+  existing="$(docker ps -a --format '{{.Names}}\n{{.Label "com.docker.compose.project"}}')"
+  existing+=$'\n'"$(docker network ls --format '{{.Name}}\n{{.Label "com.docker.compose.project"}}')"
+  for v in "${PG1_C}" "${PG2_C}" "${PGL_C}" "${MYSQL_C}" "${PLAIN_PROJECT}" signals signals_default "${PLAIN_PROJECT}_default"; do
+    if grep -Fxq -- "$v" <<<"$existing"; then
+      die "pre-existing Docker resource $v — refusing to run on a non-pristine engine"
+    fi
+  done
 }
 
 # ---------------------------------------------------------------------------
@@ -1205,7 +1212,7 @@ wave2_teardown_default() {
 # name is fixed so cleanup can always find it.
 plain_compose() {
   docker compose -p "${PLAIN_PROJECT}" --project-directory "${PLAIN_DIR}" \
-    -f "${PLAIN_DIR}/docker-compose.yml" "$@"
+    -f "${PLAIN_DIR}/docker-compose.yml" -f "${PLAIN_DIR}/compose.bind.yaml" "$@"
 }
 
 # plain_provision_credential <ref> <password> — the DOCUMENTED no-host-root
@@ -1225,11 +1232,11 @@ tc_rid_plain_compose() {
   log "TC-RID-E2E-PlainCompose: shipped docker-compose.yml, no installer, documented commands only (RID-R008, #1038)"
   mkdir -p "${PLAIN_DIR}/credentials" "${PLAIN_DIR}/ca"
   cp "${REPO_ROOT}/deploy/standalone/docker-compose.yml" "${PLAIN_DIR}/docker-compose.yml"
+  sed "s|/srv/elevarq/exchange|${PLAIN_EXCHANGE}|g" "${REPO_ROOT}/deploy/standalone/compose.bind.yaml" > "${PLAIN_DIR}/compose.bind.yaml"
   cp "${TLS_DIR}/ca.crt" "${PLAIN_DIR}/ca/db-ca.pem"
   # The customer's .env: the shipped .env.example with the documented edits
   # (image under test; the exchange as a host directory the consumer reads).
   sed -e "s|^SIGNALS_IMAGE=.*|SIGNALS_IMAGE=${IMAGE}|" \
-      -e "s|^SIGNALS_EXCHANGE_SOURCE=.*|SIGNALS_EXCHANGE_SOURCE=${PLAIN_EXCHANGE}|" \
       "${REPO_ROOT}/deploy/standalone/.env.example" > "${PLAIN_DIR}/.env"
   # The customer config.yaml: same 4 fixture databases; the CA at its
   # container mount path; export_directory == SIGNALS_EXPORT_DIR (documented).
@@ -1316,7 +1323,7 @@ EOF
   # Start the daemon from the shipped file; observe via the plain project.
   plain_compose up -d signals >"${TSCRIPT_DIR}/tc-rid-plain-up.log" 2>&1 \
     || die "TC-RID-PLAIN: docker compose up -d signals failed"
-  SIGNALS_COMPOSE_ARGS=(-p "${PLAIN_PROJECT}" --project-directory "${PLAIN_DIR}" -f "${PLAIN_DIR}/docker-compose.yml")
+  SIGNALS_COMPOSE_ARGS=(-p "${PLAIN_PROJECT}" --project-directory "${PLAIN_DIR}" -f "${PLAIN_DIR}/docker-compose.yml" -f "${PLAIN_DIR}/compose.bind.yaml")
   ACTIVE_EXPORT_DIR="${PLAIN_EXCHANGE}"
   wait_ready
 
@@ -1637,6 +1644,7 @@ main() {
   docker image inspect "${IMAGE}" >/dev/null 2>&1 \
     || die "image ${IMAGE} not present locally — build it first (ci.yml does)"
   assert_pristine
+  trap cleanup EXIT
   make_tls_fixtures
   setup_install_dir
   # The TC-CIM-01 Given: an admin-prepared shared EXCHANGE directory per the

@@ -206,6 +206,15 @@
         "retain": { "type": "boolean", "description": "Keep the data PVC on `helm uninstall` via the helm.sh/resource-policy: keep annotation (default true). Prevents uninstall from deleting the SQLite snapshot store (and, on a Delete-reclaim StorageClass, destroying collection history). Set false only for a disposable store. See R-DUR-11 / #712." }
       }
     },
-    "securityContext": { "type": "object" }
+    "securityContext": {
+      "type": "object",
+      "required": ["runAsNonRoot", "runAsUser", "runAsGroup", "fsGroup"],
+      "properties": {
+        "runAsNonRoot": { "const": true },
+        "runAsUser": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+        "runAsGroup": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+        "fsGroup": { "type": "integer", "minimum": 1, "maximum": 2147483647 }
+      }
+    }
   }
 }
