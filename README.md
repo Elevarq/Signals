@@ -30,12 +30,19 @@ From [Elevarq](https://elevarq.com) — PostgreSQL tools for engineering teams.
 
 ---
 
+**Installing against your own databases?** Use the
+[standalone Docker Compose guide](deploy/standalone/INSTALL.md) with the
+matching release bundle. The example below starts a disposable demo database.
+
 ## Try it in 2 minutes
+
+Use a disposable host with free ports 5432 and 8081. Reserve the
+`signals-demo` project for this trial. It uses public development credentials.
 
 ```bash
 git clone https://github.com/elevarq/signals.git
 cd signals
-docker compose -f examples/docker-compose.yml up -d
+docker compose -p signals-demo -f examples/docker-compose.yml up -d
 ```
 
 This starts Elevarq Signals alongside PostgreSQL 16 with a pre-configured
@@ -336,43 +343,29 @@ Full operator checklist (provenance, Trivy re-scan, OCI labels, etc.):
 
 ## Installation
 
-### Docker Compose (recommended for trying)
+### Docker Compose for existing databases
+
+Follow the [standard installation guide](deploy/standalone/INSTALL.md) in
+your verified standalone bundle. It covers monitoring roles, verified TLS,
+private password files, volume provisioning and export checks. The shell
+installer is optional. Keep the guide, Compose file and image digest together.
+
+### Docker Compose for a local trial
+
+Use a disposable host and reserve the `signals-demo` project for this trial.
 
 ```bash
 git clone https://github.com/elevarq/signals.git
 cd signals
-docker compose -f examples/docker-compose.yml up -d
+docker compose -p signals-demo -f examples/docker-compose.yml up -d
 ```
 
-### Docker (bring your own PostgreSQL)
+### Image selection
 
-```bash
-docker run -d --name signals \
-  -e SIGNALS_TARGET_HOST=host.docker.internal \
-  -e SIGNALS_TARGET_USER=signals \
-  -e SIGNALS_TARGET_DBNAME=postgres \
-  -e SIGNALS_TARGET_PASSWORD_ENV=PG_PASSWORD \
-  -e PG_PASSWORD=your_password \
-  -e SIGNALS_ALLOW_INSECURE_PG_TLS=true \
-  -e SIGNALS_ENV=dev \
-  -v signals-data:/data \
-  -p 8081:8081 \
-  ghcr.io/elevarq/signals:<version>
-```
-
-The same image is published to Docker Hub under `elevarq/signals` with the
-identical manifest digest, so you can pull from either registry:
-
-```bash
-docker pull elevarq/signals:<version>   # pin this for production
-docker pull elevarq/signals:latest      # newest stable release only
-```
-
-`<version>` is a concrete released tag — for example `1.6.0`. **For
-production, pin the exact version you deploy** (see the
-[releases page](https://github.com/Elevarq/Signals/releases)). The `latest`
-tag tracks the newest *stable* release and is published by CI only;
-pre-releases (`-rc`, `-beta`) never move it.
+The standard bundle identifies the exact image by digest. Verify its origin
+before starting Signals. See [release verification](docs/release-verification.md)
+for the published artifacts. When using a registry mirror, confirm the image
+index digest matches the one approved for your bundle.
 
 ### Build from source
 

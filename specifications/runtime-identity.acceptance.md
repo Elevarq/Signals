@@ -133,3 +133,19 @@ For bind (022 and 077), a Docker named volume, NFS and SMB, run the C7
 diagnostic under the writer identity with the same umask and destination.
 Reject warnings, missing or duplicate results and the wrong check, path or
 identity. Verify each requested ZIP as a distinct consumer on that backend.
+
+### Compose entry points (#1031, RID-R008)
+
+TestStandaloneComposeEntryPoints checks the three repository entry points for
+the standalone guide, obsolete secret instructions and stale references.
+Render the two separate advanced examples with the existing published index
+and a qualification override. Preserve the independent G4 advanced Compose
+exercise. Run the unchanged customer guide on clean Linux with all three
+targets and verify fresh exports after recreation.
+
+TestComposeTrialIsolation protects the separate local trial. With a customer
+Compose project name in the environment, render the documented demo and
+confirm its project and data volume differ from the customer's. Check that
+both ports bind only to loopback. Use a mock Docker command to check teardown.
+Replace each advanced input with a directory and an empty file in isolation.
+Every substitution must fail the documented preflight.

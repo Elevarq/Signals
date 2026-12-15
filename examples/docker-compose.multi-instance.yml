@@ -18,7 +18,7 @@ services:
       SIGNALS_METRICS_PATH: "/metrics"
 
   signals2:
-    image: ghcr.io/elevarq/signals:2.0.0-beta.4   # pinned release image (never :latest, #901)
+    image: ${SIGNALS_IMAGE:-ghcr.io/elevarq/signals@sha256:2a53a42fed2432ef80dbc82d786e8d3a6326a80f70e9a0c79a38ca0b5688fbfe}
     environment:
       PG_PASSWORD: monitor_pass
       PG_PASSWORD_ANALYTICS: monitor_pass

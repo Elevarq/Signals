@@ -350,3 +350,86 @@ func TestStandaloneProjectIsolation(t *testing.T) {
 		}
 	}
 }
+
+// RID-R008 (#1031). The operational installation lives in the standalone
+// kit. Broken older entry points must not send customers to another recipe.
+func TestStandaloneComposeEntryPoints(t *testing.T) {
+	for _, file := range []string{"README.md", "examples/README.md", "docs/install/docker-compose.md"} {
+		b, err := os.ReadFile(filepath.Join("..", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := filepath.Dir(filepath.FromSlash(file))
+		link, err := filepath.Rel(dir, filepath.Join("deploy", "standalone", "INSTALL.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(b), "]("+filepath.ToSlash(link)+")") {
+			t.Errorf("%s must link to the standalone guide", file)
+		}
+		for _, stale := range []string{"v2.0.0-beta.4/examples/", "YOUR_MONITOR_PASSWORD", "pg_primary_password", "mysql_orders_password", "PG_PASSWORD=your_password"} {
+			if strings.Contains(string(b), stale) {
+				t.Errorf("%s has an obsolete installation step %q", file, stale)
+			}
+		}
+	}
+	for _, tc := range []struct{ file, service string }{
+		{"docker-compose.prod.yml", "signals"}, {"docker-compose.multi-instance.yml", "signals2"},
+	} {
+		b, err := os.ReadFile(filepath.Join("..", "examples", tc.file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cf composeFile
+		if err := yaml.Unmarshal(b, &cf); err != nil {
+			t.Fatal(err)
+		}
+		ref := cf.Services[tc.service].Image
+		// Published index verified against the existing Beta5 tag on 2026-12-14.
+		const published = "ghcr.io/elevarq/signals@sha256:2a53a42fed2432ef80dbc82d786e8d3a6326a80f70e9a0c79a38ca0b5688fbfe"
+		if ref != "${SIGNALS_IMAGE:-"+published+"}" {
+			t.Errorf("%s must accept the qualified image with a published digest as fallback, got %q", tc.file, ref)
+		}
+	}
+}
+
+// A local trial must never inherit the advanced example's project, its
+// SQLite volume or a caller-selected teardown target (#1031).
+func TestComposeTrialIsolation(t *testing.T) {
+	read := func(path string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join("..", path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	var demo struct {
+		Name     string                    `yaml:"name"`
+		Services map[string]composeService `yaml:"services"`
+	}
+	if err := yaml.Unmarshal([]byte(read("examples/docker-compose.yml")), &demo); err != nil {
+		t.Fatal(err)
+	}
+	if demo.Name != "signals-demo" || !strings.Contains(strings.Join(demo.Services["signals"].Volumes, " "), "demo-data:/data") {
+		t.Error("demo must have a dedicated project and store")
+	}
+	for _, service := range []string{"signals", "postgres"} {
+		ports := demo.Services[service].Ports
+		if len(ports) != 1 || !strings.HasPrefix(ports[0], "127.0.0.1:") {
+			t.Errorf("%s must only publish on loopback", service)
+		}
+	}
+	for _, file := range []string{"README.md", "examples/README.md", "examples/local-snapshot.sh", "examples/docker-compose.yml"} {
+		s := read(file)
+		if !strings.Contains(s, "docker compose -p signals-demo -f ") || strings.Contains(s, "docker compose -f examples/docker-compose.yml") {
+			t.Errorf("trial must override inherited project in %s", file)
+		}
+	}
+	doc := read("docs/install/docker-compose.md")
+	for _, path := range []string{"./signals.prod.yaml", "/etc/signals/signals.yaml", "/run/secrets/pg_password", "/run/secrets/api_token"} {
+		if !strings.Contains(doc, "test -f "+path) {
+			t.Errorf("missing regular-file check for %s", path)
+		}
+	}
+}

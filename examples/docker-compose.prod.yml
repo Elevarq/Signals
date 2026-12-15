@@ -1,50 +1,11 @@
-# Production-style Elevarq Signals deployment.
-#
-# Connects to an EXISTING PostgreSQL instance. The monitoring-role
-# password is delivered via a Docker secret — mounted at
-# /run/secrets/pg_password and re-read on every PG connection. It never
-# appears in this compose file, in the container environment, in process
-# listings, or in container logs.
-#
-# Rotation is supported: replace the contents of ./secrets/pg_password
-# and the next PG connection will pick up the new password. No restart
-# required.
-#
-# --- One-time setup ------------------------------------------------------
-#
-#   mkdir -p secrets
-#   echo -n 'YOUR_MONITOR_PASSWORD' > secrets/pg_password
-#   openssl rand -hex 32 > secrets/api_token
-#   chmod 600 secrets/pg_password secrets/api_token
-#   echo 'secrets/' >> .gitignore     # keep secrets out of version control
-#
-#   # Copy and edit the target block in signals.yaml to point at your DB:
-#   cp examples/signals.yaml examples/signals.prod.yaml
-#   # Leave the password source as:
-#   #   password_file: /run/secrets/pg_password
-#
-# --- Start ---------------------------------------------------------------
-#
-#   docker compose -f examples/docker-compose.prod.yml up -d
-#
-# --- Use -----------------------------------------------------------------
-#
-#   TOKEN=$(cat secrets/api_token)
-#
-#   # Trigger a collection cycle:
-#   curl -X POST http://127.0.0.1:8081/collect/now \
-#     -H "Authorization: Bearer $TOKEN"
-#
-#   # Export the latest snapshot as a zip:
-#   curl -o snapshot.zip http://127.0.0.1:8081/export \
-#     -H "Authorization: Bearer $TOKEN"
-
+# Advanced single-PostgreSQL example for existing raw configurations.
+# New installations use ../deploy/standalone/INSTALL.md and its matching kit.
+# See ../docs/install/docker-compose.md for the matching files, permissions,
+# private CA mount and digest check. Keep this project's volume on upgrade.
 services:
   signals:
-    # Canonical customer image: an immutable, published release tag. Never a
-    # floating tag (:latest) and never a local source build — a customer does
-    # not need the repository, a compiler, or any manual image modification.
-    image: ghcr.io/elevarq/signals:2.0.0-beta.4
+    # Override with the approved image digest during qualification.
+    image: ${SIGNALS_IMAGE:-ghcr.io/elevarq/signals@sha256:2a53a42fed2432ef80dbc82d786e8d3a6326a80f70e9a0c79a38ca0b5688fbfe}
     pull_policy: always
 
     environment:

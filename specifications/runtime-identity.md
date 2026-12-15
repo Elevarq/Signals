@@ -121,6 +121,15 @@ identity model defined here.
   the selected identity (dir `0700`, files `0600`). The daemon service never
   runs as root and never overrides the image entrypoint (INV-RID-03).
 
+The project README, examples index and Docker Compose
+installation page must point new deployments to the same standalone guide.
+Advanced Compose examples keep an explicit digest override for qualification
+and default to a verified published image index. Never pair an earlier
+single-database template with the kit's multi-target settings.
+Advanced preflight requires readable, nonempty regular inputs. Demo startup
+and teardown must use a separate project and store even under an inherited
+project name. Demo ports are restricted to loopback.
+
 ### Provisioning safeguards (#1037, #1038, #1048, #1049)
 
 Both Compose paths disable image copy-up for the initialized data volume.
