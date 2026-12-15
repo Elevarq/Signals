@@ -195,3 +195,42 @@ func mustReadInstaller(t *testing.T) []byte {
 	}
 	return b
 }
+
+func TestStandaloneInstallInputs(t *testing.T) {
+	dir := filepath.Dir(standaloneComposePath())
+	read := func(name string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	guide := read("INSTALL.md")
+	if lines := strings.Count(guide, "\n"); lines > 100 {
+		t.Errorf("standard installation has %d lines", lines)
+	}
+	for _, required := range []string{"pg_monitor", "SELECT, PROCESS", "docker compose --profile init run --rm exchange-init", "docker compose up -d", "docker compose --profile check run --rm reader", "collectors_success", "tls: false"} {
+		if !strings.Contains(guide, required) {
+			t.Errorf("missing %q", required)
+		}
+	}
+	var cfg struct {
+		Databases []struct{ Name, Engine, Host, Username string }
+	}
+	if err := yaml.Unmarshal([]byte(read("config.yaml")), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Databases) != 3 {
+		t.Fatal("standard example must exercise three targets")
+	}
+	for _, d := range cfg.Databases {
+		if d.Host == "" || d.Username == "" || !strings.Contains(guide, d.Name) {
+			t.Errorf("missing example or credential prompt for %s", d.Name)
+		}
+	}
+	reader := loadStandaloneCompose(t).Services["reader"]
+	if len(reader.Volumes) != 1 || !strings.HasSuffix(reader.Volumes[0], ":/in:ro") || len(reader.GroupAdd) != 1 || len(reader.Profiles) != 1 || reader.Profiles[0] != "check" || reader.User == "" || reader.User == "0:0" {
+		t.Fatalf("reader must be separate, unprivileged and have only the exchange mounted read-only: %+v", reader)
+	}
+}

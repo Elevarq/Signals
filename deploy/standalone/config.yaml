@@ -1,0 +1,26 @@
+# Replace the example hostnames and database names. Keep passwords out of YAML.
+defaults:
+  collection_interval: 1h
+  # ca_file: /etc/signals/ca/db-ca.pem
+export_directory: /srv/signals/exchange
+databases:
+  - name: pg-primary
+    engine: postgresql
+    host: pg1.example.com
+    port: 5432
+    database: appdb
+    username: signals_ro
+
+  - name: pg-reporting
+    engine: postgresql
+    host: pg2.example.com
+    port: 5432
+    database: reporting
+    username: signals_ro
+
+  - name: mysql-orders
+    engine: mysql
+    host: mysql.example.com
+    port: 3306
+    database: orders
+    username: signals_ro
