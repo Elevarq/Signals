@@ -136,7 +136,12 @@ set; otherwise it is a no-op (existing behaviour unchanged).
   MERC-R009). A missing or ambiguous identity, an empty scope, or a target
   with a changed connection and no matching latest snapshot must produce
   a delivery error for that target without publishing a file (#1041).
-  Other targets continue under SE-R015.
+  The daemon compares the captured host, port, database, user and engine to
+  the enabled configuration at delivery time, including before the first
+  successful collection at startup or after a reload. The persisted targets
+  table may still describe the previous configuration. Other targets continue
+  under SE-R015. Collection policy metadata aggregates every contributing
+  snapshot before collapse (CTP-R002), even if only one snapshot ID is emitted.
 
 ## Invariants
 
@@ -191,7 +196,10 @@ set; otherwise it is a no-op (existing behaviour unchanged).
   Only B's latest observations from both cadences may appear. A's explicit
   snapshot still identifies A. Before B has any evidence, a changed
   connection must fail delivery and leave no artifact. A scope without a
-  captured identity must also fail closed.
+  captured identity must also fail closed. Repeat at startup and after reload
+  before an upsert and after a failed first collection, including an engine-only
+  change. With mixed sensitivity and unsafe policy across two contributing
+  cycles, the signed archive must report both policies as mixed.
 
 ## S3 destination (#472)
 

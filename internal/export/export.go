@@ -201,6 +201,7 @@ type Builder struct {
 	highSensitivityCollectorsEnabled bool
 	collectNormalizedQueryText       bool // #647 structural-query opt-in state
 	perCollectorFiles                bool
+	scheduledTargets                 func() []config.TargetConfig
 	// sg resolves the Ed25519 export-signing key once, lazily (#864,
 	// SAR-R005). Set by SetSigningKeyDir; nil until then. The daemon wires
 	// it to the database directory so the signed-manifest public key is
@@ -223,10 +224,11 @@ type Builder struct {
 //   - runScope       — metadata.json label (R086): "latest-per-collector"
 //     for the default, "snapshot" for selectors.
 type exportScope struct {
-	snapshots   []db.Snapshot
-	snapshotIDs map[string]bool
-	runSet      []db.QueryRun
-	runScope    string
+	snapshots       []db.Snapshot
+	policySnapshots []db.Snapshot // contributing cycles before scheduled regrouping
+	snapshotIDs     map[string]bool
+	runSet          []db.QueryRun
+	runScope        string
 }
 
 // NewBuilder creates a new export Builder.
@@ -238,6 +240,13 @@ func NewBuilder(store *db.DB, instanceID string) *Builder {
 	// shared Builder's field is never mutated by a concurrent WriteTo
 	// (#864: the Builder is shared across concurrent GET /export requests).
 	return &Builder{store: store, instanceID: instanceID, sg: &lazySigner{ephemeral: true}}
+}
+
+// SetScheduledTargets binds daemon deliveries to the live configuration.
+// Use the collector's accessor so reloads are visible before any collection
+// updates the targets table. A standalone builder has only stored evidence.
+func (b *Builder) SetScheduledTargets(current func() []config.TargetConfig) {
+	b.scheduledTargets = current
 }
 
 // SetSigningKeyDir sets the directory from which the export-signing key is
@@ -637,6 +646,7 @@ func (b *Builder) resolveScope(opts Options) (*exportScope, error) {
 	// Check the original snapshots before any SE-R017 regrouping erases
 	// their individual identities. Even one target can change engine (#1041).
 	scope.snapshots = snaps
+	scope.policySnapshots = snaps
 	if err := scope.assertSingleEngine(); err != nil {
 		return nil, err
 	}
@@ -644,8 +654,12 @@ func (b *Builder) resolveScope(opts Options) (*exportScope, error) {
 		// Never infer an automatic delivery's source from the mutable
 		// targets row. A retarget in progress, an unbackfilled legacy
 		// snapshot or an unscoped request cannot identify one current DB.
-		if _, ok := scopeSourceIdentity(scope); !ok || opts.TargetID <= 0 {
+		source, ok := scopeSourceIdentity(scope)
+		if !ok || opts.TargetID <= 0 {
 			return nil, errors.New("cannot collapse export: expected one target with a known current source")
+		}
+		if err := b.checkScheduledSource(opts.TargetID, source, engineOf(scope)); err != nil {
+			return nil, err
 		}
 		if len(snaps) > 1 {
 			// Keep every cadence's latest run and its own collected_at.
@@ -678,6 +692,29 @@ func (b *Builder) resolveScope(opts Options) (*exportScope, error) {
 		scope.runSet = runs
 	}
 	return scope, nil
+}
+
+// Startup and reload reconcile enabled names only. Even an unchanged host,
+// port, database and user can refer to a different engine after a reload.
+func (b *Builder) checkScheduledSource(targetID int64, source db.TargetIdentity, engine string) error {
+	if b.scheduledTargets == nil {
+		return nil
+	}
+	name, err := b.store.GetTargetName(targetID)
+	if err != nil {
+		return fmt.Errorf("resolve scheduled target: %w", err)
+	}
+	for _, current := range b.scheduledTargets() {
+		if current.Name != name || !current.Enabled {
+			continue
+		}
+		want := db.TargetIdentity{Host: current.Host, Port: current.Port, DBName: current.DBName, Username: current.User}
+		if source == want && engine == current.EffectiveEngine() {
+			return nil
+		}
+		break
+	}
+	return errors.New("cannot deliver snapshot: source or engine does not match current enabled target")
 }
 
 // assertSingleEngine enforces #622 (MERC-R009/INV-MERC-04): the resolved scope's
@@ -768,8 +805,8 @@ func (b *Builder) writeMetadata(zw zipCreator, opts Options, scope *exportScope)
 		"unsafe_mode":                         b.unsafeMode,
 		"high_sensitivity_collectors_enabled": b.highSensitivityCollectorsEnabled,
 		"collection_policy": map[string]any{
-			"unsafe_mode":                         aggregateCollectionPolicy(scope.snapshots, func(s db.Snapshot) *bool { return s.CollectUnsafeMode }),
-			"high_sensitivity_collectors_enabled": aggregateCollectionPolicy(scope.snapshots, func(s db.Snapshot) *bool { return s.CollectHighSensitivity }),
+			"unsafe_mode":                         aggregateCollectionPolicy(scope.policySnapshots, func(s db.Snapshot) *bool { return s.CollectUnsafeMode }),
+			"high_sensitivity_collectors_enabled": aggregateCollectionPolicy(scope.policySnapshots, func(s db.Snapshot) *bool { return s.CollectHighSensitivity }),
 			// Opt-out semantics (documented contract): disabling high-sensitivity
 			// or unsafe collection suppresses FUTURE collection only; it does not
 			// retroactively scrub or filter already-collected history. Mixed/unknown

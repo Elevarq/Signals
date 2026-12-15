@@ -3,6 +3,7 @@ package tests
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -10,7 +11,10 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/elevarq/signals/internal/collector"
+	"github.com/elevarq/signals/internal/config"
 	"github.com/elevarq/signals/internal/db"
 	"github.com/elevarq/signals/internal/export"
 )
@@ -189,5 +193,99 @@ func assertSourceArchive(t *testing.T, zr *zip.Reader, src db.TargetIdentity, en
 	slices.Sort(observations)
 	if !slices.Equal(observations, want) {
 		t.Errorf("payloads=%v, want %v", observations, want)
+	}
+}
+
+// Startup delivery runs before any collection. A bad credential can leave
+// SQLite describing the old source indefinitely, including after a reload.
+func TestScheduledExportBeforeFirstUpsert(t *testing.T) {
+	for _, tc := range []struct{ name, oldEngine, nextDB string }{
+		{"database", "postgresql", "new"},
+		{"engineOnly", "mysql", "old"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := openTestDB(t)
+			id, err := store.UpsertTarget("app", "db", 5432, "old", "monitor", "verify-full", "FILE", "/etc/app", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			src := db.TargetIdentity{Host: "db", Port: 5432, DBName: "old", Username: "monitor"}
+			addSourceCycle(t, store, id, src, tc.oldEngine, "A", 1, "fast")
+			if err := store.ReconcileEnabledTargets([]string{"app"}); err != nil {
+				t.Fatal(err)
+			}
+			cfg := config.TargetConfig{Name: "app", Host: "db", Port: 5432, DBName: tc.nextDB, User: "monitor", SSLMode: "verify-full", PasswordFile: filepath.Join(t.TempDir(), "missing"), Enabled: true}
+			coll := collector.New(store, []config.TargetConfig{cfg}, time.Hour, 3650)
+			builder := export.NewBuilder(store, "inst")
+			builder.SetScheduledTargets(coll.Targets)
+			check := func(phase string, allow bool) {
+				t.Helper()
+				dest := t.TempDir()
+				files, err := export.NewScheduledExporter(builder, dest, "inst", nil, nil).ExportLatest(t.Context())
+				entries, readErr := os.ReadDir(dest)
+				if readErr != nil {
+					t.Fatal(readErr)
+				}
+				if allow {
+					if err != nil || len(files) != 1 || len(entries) != 1 {
+						t.Fatalf("%s: expected matching delivery, got %v err=%v", phase, files, err)
+					}
+				} else if err == nil || len(files) != 0 || len(entries) != 0 {
+					t.Errorf("%s: stale scheduled export files=%v err=%v", phase, files, err)
+				}
+			}
+			check("startup", false)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			coll.SetAfterCycle(func(context.Context) { cancel() })
+			coll.Run(ctx)
+			var failures int
+			if err := store.SQL().QueryRow("SELECT COUNT(*) FROM events WHERE event_type='collect_error'").Scan(&failures); err != nil || failures != 1 {
+				t.Fatalf("first collection did not fail: failures=%d err=%v", failures, err)
+			}
+			if got, err := store.GetTargetIdentity(id); err != nil || got != src {
+				t.Fatalf("expected untouched previous target, got %+v err=%v", got, err)
+			}
+			check("failed first collection", false)
+			restored := cfg
+			restored.DBName, restored.Engine = src.DBName, tc.oldEngine
+			if err := coll.Reload([]config.TargetConfig{restored}); err != nil {
+				t.Fatal(err)
+			}
+			check("restored", true)
+			if err := coll.Reload([]config.TargetConfig{cfg}); err != nil {
+				t.Fatal(err)
+			}
+			check("reload", false)
+		})
+	}
+}
+
+func TestScheduledExportMixedPolicy(t *testing.T) {
+	store := openTestDB(t)
+	id := ctpTarget(t, store)
+	src, err := store.GetTargetIdentity(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addSourceCycle(t, store, id, src, "postgresql", "A", 1, "slow", "fast")
+	addSourceCycle(t, store, id, src, "postgresql", "B", 2, "fast")
+	if _, err := store.SQL().Exec("UPDATE snapshots SET collect_high_sensitivity=(id='A'), collect_unsafe_mode=(id='A')"); err != nil {
+		t.Fatal(err)
+	}
+	files, err := export.NewScheduledExporter(export.NewBuilder(store, "inst"), t.TempDir(), "inst", nil, nil).ExportLatest(t.Context())
+	if err != nil || len(files) != 1 {
+		t.Fatalf("files=%v err=%v", files, err)
+	}
+	zr, err := zip.OpenReader(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = zr.Close() }()
+	verifySignedManifest(t, &zr.Reader)
+	assertSourceArchive(t, &zr.Reader, src, "postgresql", "B", []string{"A-slow", "B-fast"})
+	cp := ctpCollectionPolicy(t, readZipFileJSON(t, &zr.Reader, "metadata.json"))
+	if cp["unsafe_mode"] != "mixed" || cp["high_sensitivity_collectors_enabled"] != "mixed" {
+		t.Errorf("newest cycle hid mixed policy: %v", cp)
 	}
 }
