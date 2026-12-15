@@ -50,14 +50,14 @@ die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
 # (INV-CIM-01 / INV-RID-03) before any use.
 valid_id() {
 	case "$1" in
-		*[!0-9]* | "") return 1 ;;
-		*) return 0 ;;
+		*[!0-9]* | 0* | "") return 1 ;;
+		*) [ "${#1}" -le 10 ] && [ "$1" -le 2147483647 ] ;;
 	esac
 }
 validate_identity() {
-	valid_id "${SIGNALS_UID}" || die "SIGNALS_UID must be a decimal uid, got: ${SIGNALS_UID}"
-	valid_id "${SIGNALS_GID}" || die "SIGNALS_GID must be a decimal gid, got: ${SIGNALS_GID}"
-	valid_id "${ELEVARQ_SHARE_GID}" || die "ELEVARQ_SHARE_GID must be a decimal gid, got: ${ELEVARQ_SHARE_GID}"
+	valid_id "${SIGNALS_UID}" || die "SIGNALS_UID must be a positive decimal uid, got: ${SIGNALS_UID}"
+	valid_id "${SIGNALS_GID}" || die "SIGNALS_GID must be a positive decimal gid, got: ${SIGNALS_GID}"
+	valid_id "${ELEVARQ_SHARE_GID}" || die "ELEVARQ_SHARE_GID must be a positive decimal gid, got: ${ELEVARQ_SHARE_GID}"
 	[ "${SIGNALS_UID}" != "0" ] || die "SIGNALS_UID=0 is not supported: Signals never runs as root (runtime-identity.md INV-RID-03)."
 }
 
@@ -83,7 +83,7 @@ valid_ref() {
 # loader inside the image) into SIGNALS_PLAN_* variables — never parsing YAML in
 # shell. Values are single-quoted by the binary, so eval is injection-safe.
 read_plan() {
-	plan_sh=$(docker run --rm -v "${CONFIG}:/config.yaml:ro" "${IMAGE}" \
+	plan_sh=$(docker run --rm -u "${SIGNALS_UID}:${SIGNALS_GID}" --group-add "${ELEVARQ_SHARE_GID}" -v "${CONFIG}:/config.yaml:ro" "${IMAGE}" \
 		signalsctl print-install-plan --config /config.yaml --format sh) \
 		|| die "config.yaml is invalid (see the message above); nothing was started."
 	eval "${plan_sh}"
@@ -93,7 +93,7 @@ read_plan() {
 # no third-party helper image, no extra registry dependency, nothing unpinned.
 # The image's entrypoint is tini, so helpers set --entrypoint sh explicitly.
 cred_exists() {
-	docker run --rm --entrypoint sh -v "${CRED_VOLUME}:/creds:ro" "${IMAGE}" -c 'test -f "/creds/$1"' _ "$1" >/dev/null 2>&1
+	docker run --rm --entrypoint sh -u "${SIGNALS_UID}:${SIGNALS_GID}" --group-add "${ELEVARQ_SHARE_GID}" -v "${CRED_VOLUME}:/creds:ro" "${IMAGE}" -c 'test -f "/creds/$1" && test -r "/creds/$1"' _ "$1" >/dev/null 2>&1
 }
 
 # preflight_probes implements CIM-R005 (revised by #1036 / RID-R006): BEFORE
@@ -180,7 +180,7 @@ ensure_volumes() {
 # pinned image (Alpine userland sha256sum) so the installer needs no host
 # hashing tool beyond Docker itself. Used by write_compose for CIM-R006.
 config_fingerprint() {
-	docker run --rm --entrypoint sh -v "${CONFIG}:/config.yaml:ro" "${IMAGE}" \
+	docker run --rm --entrypoint sh -u "${SIGNALS_UID}:${SIGNALS_GID}" --group-add "${ELEVARQ_SHARE_GID}" -v "${CONFIG}:/config.yaml:ro" "${IMAGE}" \
 		-c 'sha256sum /config.yaml' | cut -d' ' -f1
 }
 
@@ -235,7 +235,7 @@ write_compose() {
 		printf '    volumes:\n'
 		printf '      - %s:/etc/signals/config.yaml:ro\n' "${CONFIG}"
 		printf '      - %s:%s:ro\n' "${CRED_VOLUME}" "${CRED_MOUNT}"
-		printf '      - %s:/data\n' "${DATA_VOLUME}"
+		printf '      - %s:/data:nocopy\n' "${DATA_VOLUME}"
 		# Shared storage: bind the customer's export_directory at the same path
 		# the daemon writes to. Writability as the SELECTED identity (with the
 		# share group) was proven by preflight_probes BEFORE start (CIM-R005);

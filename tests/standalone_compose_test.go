@@ -171,3 +171,27 @@ func TestStandaloneComposeMountsAndPorts(t *testing.T) {
 		t.Error("top-level volumes MUST declare signals-exchange (the named-volume exchange default)")
 	}
 }
+
+func TestStandaloneComposeVolumeInit(t *testing.T) {
+	cf := loadStandaloneCompose(t)
+	for _, item := range []struct{ name, contents string }{
+		{"compose", strings.Join(cf.Services["signals"].Volumes, " ")},
+		{"installer", string(mustReadInstaller(t))},
+	} {
+		if !strings.Contains(item.contents, ":/data:nocopy") {
+			t.Errorf("%s permits image copy-up to reset a provisioned empty volume", item.name)
+		}
+	}
+	if strings.Contains(strings.Join(cf.Services["exchange-init"].Command, " "), "${SIGNALS_UID:-") {
+		t.Error("compose must pass numeric identity inputs as data, outside shell source")
+	}
+}
+
+func mustReadInstaller(t *testing.T) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(standaloneComposePath()), "signals-install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}

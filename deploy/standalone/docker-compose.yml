@@ -5,9 +5,7 @@
 #   .env         — identity + image + exchange settings (copy .env.example)
 #   config.yaml  — your databases (the one customer configuration file)
 #
-# Layout expected next to this file (INSTALL.md walks through every step):
-# INSTALL.md (shipped in the customer kit at freeze time; not in-repo) walks
-# through every step.
+# See INSTALL.md for the customer setup and verification commands.
 #   .env, config.yaml, ca/ (your CA bundle(s)), credentials/ (one 0600 file
 #   per database name, provisioned per INSTALL.md — never world/group readable)
 #
@@ -22,7 +20,7 @@
 # SAME pinned image as root ONCE to provision storage for the identity you
 # selected, idempotently and non-destructively (test-before-set: a re-run
 # changes nothing that is already correct and never touches your data):
-#   exchange dir  -> group ${ELEVARQ_SHARE_GID}, mode 2770 (setgid)
+#   exchange volume (never an existing bind directory) -> group ${ELEVARQ_SHARE_GID}, mode 2770 (setgid)
 #   /data volume  -> group ${ELEVARQ_SHARE_GID}, mode 2770 (setgid, RID-R005)
 #   credentials/  -> owner ${SIGNALS_UID}:${SIGNALS_GID}, dir 0700, files 0600
 # Run it:  docker compose --profile init run --rm exchange-init
@@ -51,7 +49,7 @@ services:
       # (INV-RID-04): the share group carries snapshot exchange, not secrets.
       - ./credentials:/run/signals/credentials:ro
       # Internal store — named volume under the share-group model (RID-R005).
-      - signals-data:/data
+      - signals-data:/data:nocopy
       # The exchange: a host directory (absolute path in .env) OR the named
       # volume `signals-exchange`, mounted at the config.yaml
       # export_directory path. Both are supported; keep SIGNALS_EXPORT_DIR
@@ -74,6 +72,11 @@ services:
     user: "0:0"
     # The init needs no network at all.
     network_mode: none
+    environment:
+      uid: "${SIGNALS_UID:-10001}"
+      gid: "${SIGNALS_GID:-10001}"
+      share: "${ELEVARQ_SHARE_GID:-2000}"
+      source: "${SIGNALS_EXCHANGE_SOURCE:-signals-exchange}"
     entrypoint: ["/bin/sh", "-euc"]
     command:
       # Idempotent + non-destructive: every change is test-before-set, so a
@@ -81,16 +84,17 @@ services:
       # churn on your data, no ownership flips). It only ever touches the
       # three mounts below — never file contents, never archives.
       - |
-        uid='${SIGNALS_UID:-10001}'
-        gid='${SIGNALS_GID:-10001}'
-        share='${ELEVARQ_SHARE_GID:-2000}'
-        # Guard: ids must be plain decimals — a malformed/crafted .env value
-        # aborts here before any ownership or permission change runs (defense
-        # in depth; the values are compose-interpolated, so refuse non-numerics).
         for v in "$$uid" "$$gid" "$$share"; do
-          case "$$v" in *[!0-9]*|'') echo "exchange-init: invalid id '$$v' (decimal uid/gid required)" >&2; exit 1;; esac
+          case "$$v" in *[!0-9]*|0*|'') echo "exchange-init: positive decimal IDs required" >&2; exit 1;; esac
+          [ "$${#v}" -le 10 ] && [ "$$v" -le 2147483647 ] || { echo "exchange-init: ID out of range" >&2; exit 1; }
         done
-        for d in /provision/exchange /provision/data; do
+        # Only provision the project-owned volume. The administrator grants
+        # access on existing bind mounts. Never change their ownership or mode.
+        set -- /provision/data
+        if [ "$$source" = signals-exchange ]; then
+          set -- "$$@" /provision/exchange
+        fi
+        for d in "$$@"; do
           [ -d "$$d" ] || { echo "exchange-init: missing directory $$d" >&2; exit 1; }
           [ "$$(stat -c %g "$$d")" = "$$share" ] || chgrp "$$share" "$$d"
           [ "$$(stat -c %a "$$d")" = "2770" ] || chmod 2770 "$$d"
@@ -99,9 +103,10 @@ services:
         [ -d "$$c" ] || { echo "exchange-init: missing directory $$c" >&2; exit 1; }
         [ "$$(stat -c %u:%g "$$c")" = "$$uid:$$gid" ] || chown "$$uid:$$gid" "$$c"
         [ "$$(stat -c %a "$$c")" = "700" ] || chmod 0700 "$$c"
-        for f in "$$c"/*; do
+        for f in "$$c"/* "$$c"/.[!.]* "$$c"/..?*; do
           if [ -L "$$f" ]; then echo "exchange-init: symlink refused in credentials/: $$f" >&2; exit 1; fi
-          [ -f "$$f" ] || continue
+          [ -e "$$f" ] || continue
+          [ -f "$$f" ] && [ "$$(stat -c %h "$$f")" = 1 ] || { echo "exchange-init: expected a regular, single-link credential" >&2; exit 1; }
           [ "$$(stat -c %u:%g "$$f")" = "$$uid:$$gid" ] || chown "$$uid:$$gid" "$$f"
           [ "$$(stat -c %a "$$f")" = "600" ] || chmod 0600 "$$f"
         done

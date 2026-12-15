@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"github.com/elevarq/signals/internal/db"
 )
 
 // CheckExportDestWritable (C7) diagnoses the scheduled-export destination under
@@ -68,16 +70,8 @@ func CheckExportDestWritable(dest string, isS3 bool) CheckResult {
 		os.Getuid(), os.Getgid(), os.Getuid(), os.Getuid(), dest)
 
 	// Traverse / self-provision.
-	_, statErr := os.Stat(dest)
-	selfProvisioned := os.IsNotExist(statErr)
-	if err := os.MkdirAll(dest, 0o770); err != nil {
+	if err := db.EnsureExportDir(dest); err != nil {
 		return fail("export_dest %s could not be created by %s: %v — %s", dest, ident, err, remedy)
-	}
-	if selfProvisioned {
-		// Only a dir we created — never widen an operator-provisioned mount.
-		// Setgid group-writable 2770 (RID-R004): share-group access, no world
-		// bits, group inheritance for handoff ZIPs.
-		_ = os.Chmod(dest, 0o770|os.ModeSetgid)
 	}
 
 	// Create + write a probe.

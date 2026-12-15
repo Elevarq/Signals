@@ -74,7 +74,7 @@ identity model defined here.
   files), which requires directory write, not file write.
 - **RID-R004** — Artifacts written into the exchange directory are mode
   `0640` with the group inherited from the setgid directory (SAR-R002).
-  Writers chmod the final artifact EXPLICITLY after the atomic rename, so a
+  Writers chmod the open temporary file EXPLICITLY before atomic rename, so a
   restrictive umask (022/077) can never strip the group-read bit; temp files
   are created inside the destination directory so setgid inheritance covers
   the temp→rename path. A directory the exporter must self-provision
@@ -121,6 +121,17 @@ identity model defined here.
   the selected identity (dir `0700`, files `0600`). The daemon service never
   runs as root and never overrides the image entrypoint (INV-RID-03).
 
+### Provisioning safeguards (#1037, #1038, #1048, #1049)
+
+Both Compose paths disable image copy-up for the initialized data volume.
+An empty provisioned volume must keep its group and mode on first mount.
+The installer uses the selected identity for config and credential probes.
+Init validates IDs as data before mutations. Existing customer bind mounts
+retain their UID, GID and mode. Only a dedicated exchange volume is
+automatically provisioned. For nested destinations every component created
+by Signals must be 2770 even under umask 077. Pre-existing parents retain
+their modes. Mode errors abort delivery before publication.
+
 ## Invariants
 
 - **INV-RID-01** — Signals never chowns or chmods customer-owned storage
@@ -159,7 +170,7 @@ identity model defined here.
 |---|---|
 | `/data` not writable by the selected identity | startup aborts at the DDW preflight with the actual uid/gid + share-group remedy (never a silent chown, never a root fixup). |
 | exchange dir not writable by the selected identity | startup aborts at the EDW preflight (or the installer stops pre-start, CIM-R005) with the same identity-aware remedy. |
-| container started as uid 0 | unsupported: the image never selects root itself; the non-root contract (INV-RID-03) stands — documentation and the installer only ever produce non-root identities. |
+| container started as uid 0 | the daemon refuses effective uid 0 before loading configuration or opening storage. Only the explicit administrative init runs as root. |
 
 ## Constraints
 

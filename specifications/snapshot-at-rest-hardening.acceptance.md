@@ -25,7 +25,7 @@ Spec: `snapshot-at-rest-hardening.md`. Tests:
   ref: [SAR-R002, B2]
   given: a scheduled filesystem export of one target
   when: the final ZIP is written and renamed
-  then: the final file is mode 0640 (group-read for share-group pickup, explicit post-rename chmod) and no temp file remains
+  then: the final file is mode 0640 (group-read for share-group pickup, explicit pre-rename descriptor chmod) and no temp file remains
   test: TestScheduledExport_FinalFileIs0640
 
 - id: AC-SAR-10            # boundary — hostile umask cannot weaken the handoff contract

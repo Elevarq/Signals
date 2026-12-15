@@ -57,7 +57,7 @@
 #     export_dest set and export_on_collect != false; writes one ZIP per target
 #     per cycle named <instance>-t<id>-<ts>.zip into export_dest
 #     (internal/export/scheduled.go), handoff file forced 0640 (explicit
-#     post-rename chmod in scheduled.go exportOne) — group-read via the share
+#     pre-rename chmod in scheduled.go exportOne) — group-read via the share
 #     group inherited from the setgid exchange dir (revised SAR-R002, #1036).
 #   - API: /status + /export require the bearer token; /readyz + /livez +
 #     /health are auth-exempt (internal/api/server.go). CLI verbs status /
@@ -178,6 +178,9 @@ file_mode() {
 }
 
 IMAGE_REF=""
+# The frozen pre-merge artifact predates RID. Its published contract applies
+# only to the exact baseline in CI. All candidate invocations require 0640.
+handoff_mode=640
 
 # ---------------------------------------------------------------------------
 # Shared fixtures: 2 PostgreSQL + 1 MySQL, each with a least-privilege
@@ -541,7 +544,7 @@ run_docker() {
 
   log "(a) Documented install: run the published image, mount config + volume"
   info "entrypoint tini -- signals; config at /etc/signals/signals.yaml; /data volume"
-  docker run -d --name cr947-signals --network "$NET" \
+  docker run -d --name cr947-signals --network "$NET" --group-add "$SHARE_GID" \
     -p "127.0.0.1:${HOST_API_PORT}:8081" \
     -e SIGNALS_API_TOKEN="$API_TOKEN" \
     -e SIGNALS_ALLOW_INSECURE_PG_TLS=true \
@@ -610,10 +613,10 @@ sys.exit(0 if ok>=3 else 1)'; then
     # Desktop-for-Mac, which maps ownership, masking this). Verify the PK\x03\x04
     # magic + non-zero size as the OWNING uid via a throwaway reader, not the host.
     local magic bytes
-    magic="$(docker run --rm --user 10001:10001 -v "${EXPORT_DIR}:/x:ro" busybox:1.37 \
+    magic="$(docker run --rm --user 10001:10001 --group-add "$SHARE_GID" -v "${EXPORT_DIR}:/x:ro" busybox:1.37 \
       sh -c "head -c 4 '/x/manual-export-${tgt}.zip' | od -An -tx1 | tr -d ' '" 2>/dev/null)"
     assert_eq "$magic" "504b0304" "manual export '${tgt}' is a valid ZIP (PK magic, read as owning uid 10001)"
-    bytes="$(docker run --rm --user 10001:10001 -v "${EXPORT_DIR}:/x:ro" busybox:1.37 \
+    bytes="$(docker run --rm --user 10001:10001 --group-add "$SHARE_GID" -v "${EXPORT_DIR}:/x:ro" busybox:1.37 \
       sh -c "wc -c < '/x/manual-export-${tgt}.zip'" 2>/dev/null | tr -d '[:space:]')"
     assert_ge "$bytes" "1" "manual export '${tgt}' is non-empty (${bytes} bytes)"
     info "OK: scoped manual export present at exports/manual-export-${tgt}.zip (${bytes} bytes)"
@@ -644,7 +647,7 @@ sys.exit(0 if ok>=3 else 1)'; then
   fi
   info "OK: scheduled export produced new ZIP(s) unattended (${sched_before} -> ${sched_after})"
 
-  log "(d) Share-group 0640 handoff: a DIFFERENT-UID consumer in the share group reads the ZIP"
+  log "(d) Mode 0${handoff_mode} handoff: a DIFFERENT-UID consumer in the share group reads the ZIP"
   # Pick a scheduled handoff ZIP and verify (1) it is mode 0640 with the share
   # group inherited from the setgid exchange dir (revised SAR-R002 / RID-R003,
   # #1036) and (2) a separate container running as a DIFFERENT non-root uid
@@ -655,7 +658,7 @@ sys.exit(0 if ok>=3 else 1)'; then
   zip_rel="$(list_scheduled_zips "$EXPORT_DIR" | head -n1)"
   [ -n "$zip_rel" ] || die "no scheduled handoff ZIP to verify for cross-UID read"
   zip_mode="$(file_mode "$zip_rel")"
-  assert_eq "$zip_mode" "640" "scheduled handoff ZIP is group-read 0640 (revised SAR-R002, never world-read)"
+  assert_eq "$zip_mode" "$handoff_mode" "scheduled handoff ZIP matches the exact artifact contract"
   zip_grp="$(stat -c '%g' "$zip_rel" 2>/dev/null || stat -f '%g' "$zip_rel")"
   assert_eq "$zip_grp" "${SHARE_GID}" "handoff ZIP group inherited from the setgid exchange dir (share group ${SHARE_GID})"
   docker run --rm --user 12345:12345 --group-add "${SHARE_GID}" -v "${EXPORT_DIR}:/in:ro" \
@@ -664,10 +667,12 @@ sys.exit(0 if ok>=3 else 1)'; then
       id
       f="$(find /in -maxdepth 1 -type f -name "*.zip" ! -name "manual-export-*.zip" | sort | head -n1)"
       [ -n "$f" ] || { echo "consumer found no handoff ZIP"; exit 1; }
-      head -c 4 "$f" | od -An -tx1
+      cp "$f" /tmp/consumer.zip
+      unzip -p /tmp/consumer.zip manifest.json >/tmp/manifest.json
+      test -s /tmp/manifest.json
       echo "consumer (uid $(id -u)) read $(wc -c < "$f") bytes from $f"
     '
-  info "OK: different-uid (12345) share-group consumer read the 0640 handoff with no chown"
+  info "OK: different-uid (12345) share-group consumer read the 0${handoff_mode} handoff with no chown"
 
   log "(e) Persistence across restart on the same /data volume"
   local id_before id_after status_after n_after
@@ -903,14 +908,14 @@ sys.exit(0 if ok>=3 else 1)'; then
   done
   assert_ge "${sched_after:-0}" "$(( sched_before + 1 ))" "scheduled export produced a new ZIP in-pod (Helm)"
 
-  log "(d) 0640 share-group handoff (Helm): assert mode 0640 on the handoff ZIP"
+  log "(d) Helm scheduled handoff 0${handoff_mode}"
   local mode
   # Revised SAR-R002 (#1036): the handoff ZIP is group-read 0640, never
   # world-read; in-cluster the pod's fsGroup/volume group carries access.
   # SC2016: the $f / $() are intentionally evaluated by the pod's shell, not the host.
   # shellcheck disable=SC2016
   mode="$(kubectl -n "$ns" exec "$pod" -- sh -c 'f=$(find /data/exports -maxdepth 1 -type f -name "*.zip" | sort | head -n1); stat -c %a "$f"')"
-  assert_eq "$mode" "640" "Helm scheduled handoff ZIP is group-read 0640 (revised SAR-R002)"
+  assert_eq "$mode" "$handoff_mode" "Helm scheduled handoff ZIP matches the exact artifact contract"
 
   log "HELM clean-room PASS"
 }
@@ -1141,7 +1146,7 @@ sys.exit(0 if ok>=3 else 1)'; then
   fi
   info "OK: scheduled export produced new ZIP(s) unattended (${sched_before} -> ${sched_after})"
 
-  log "(d) Share-group 0640 handoff: a DIFFERENT-UID consumer in the ZIP's group reads it"
+  log "(d) Mode 0${handoff_mode} handoff: a DIFFERENT-UID consumer in the ZIP's group reads it"
   # The native daemon runs as the runner's user; the handoff ZIP is forced 0640
   # (revised SAR-R002, #1036) with the group it inherited from the export dir /
   # the daemon's identity. A separate NON-ROOT consumer at a DIFFERENT uid,
@@ -1153,7 +1158,7 @@ sys.exit(0 if ok>=3 else 1)'; then
   zip_rel="$(list_scheduled_zips "$EXPORT_DIR" | head -n1)"
   [ -n "$zip_rel" ] || die "no scheduled handoff ZIP to verify for cross-UID read"
   zip_mode="$(file_mode "$zip_rel")"
-  assert_eq "$zip_mode" "640" "scheduled handoff ZIP is group-read 0640 (revised SAR-R002, never world-read)"
+  assert_eq "$zip_mode" "$handoff_mode" "scheduled handoff ZIP matches the exact artifact contract"
   zip_grp="$(stat -c '%g' "$zip_rel" 2>/dev/null || stat -f '%g' "$zip_rel")"
   docker run --rm --user "12345:12345" --group-add "${zip_grp}" -v "${EXPORT_DIR}:/in:ro" \
     busybox:1.37 sh -c '
@@ -1161,10 +1166,12 @@ sys.exit(0 if ok>=3 else 1)'; then
       id
       f="$(find /in -maxdepth 1 -type f -name "*.zip" ! -name "manual-export-*.zip" | sort | head -n1)"
       [ -n "$f" ] || { echo "consumer found no handoff ZIP"; exit 1; }
-      head -c 4 "$f" | od -An -tx1
+      cp "$f" /tmp/consumer.zip
+      unzip -p /tmp/consumer.zip manifest.json >/tmp/manifest.json
+      test -s /tmp/manifest.json
       echo "consumer (uid $(id -u)) read $(wc -c < "$f") bytes from $f"
     '
-  info "OK: different-uid (12345) share-group consumer read the 0640 handoff with no chown"
+  info "OK: different-uid (12345) share-group consumer read the 0${handoff_mode} handoff with no chown"
 
   log "(e) Persistence across a NATIVE restart on the same local data dir"
   # "restart" = SIGTERM the native process (graceful) + relaunch on the SAME
@@ -1260,6 +1267,25 @@ resolve_image() {
 
 main() {
   local mode="${1:-docker}"
+  if [ "${1:-}" = "--approved-baseline" ]; then
+    shift
+    mode="${1:?missing baseline mode}"
+    # Read fixed fields as data, never source a file from the checkout.
+    local config
+    config="$(dirname "${BASH_SOURCE[0]}")/../../../.github/pre-merge-test-image.env"
+    case "$mode" in
+      docker|helm)
+        grep -Fxq "PRE_MERGE_IMAGE_REF=${2:?missing image}" "$config" || die "unexpected baseline image" ;;
+      native)
+        grep -Fxq "PRE_MERGE_BUILD_RUN_ID=${2:?missing run}" "$config" || die "unexpected baseline build"
+        grep -Fxq "PRE_MERGE_VERSION=${3:?missing version}" "$config" || die "unexpected baseline version" ;;
+      *) die "invalid baseline mode" ;;
+    esac
+    if grep -Fxq 'PRE_MERGE_VERSION=2.0.0-beta.4' "$config"; then
+      handoff_mode=644
+      info "Historical Beta4 compatibility check only. Current handoff acceptance requires the built image."
+    fi
+  fi
   trap cleanup EXIT
   case "$mode" in
     docker|helm)

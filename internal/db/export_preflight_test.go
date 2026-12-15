@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -86,5 +87,30 @@ func TestPreflightExportDirWritable_NotWritable(t *testing.T) {
 		if strings.HasPrefix(e.Name(), ".signals-export-writecheck-") {
 			t.Fatalf("probe file left behind: %s", e.Name())
 		}
+	}
+}
+
+func TestPreflightNestedUmask(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Chmod(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	old := syscall.Umask(0077)
+	defer syscall.Umask(old)
+	dest := filepath.Join(root, "one", "two", "out")
+	if err := PreflightExportDirWritable(dest); err != nil {
+		t.Fatal(err)
+	}
+	for dir := dest; dir != root; dir = filepath.Dir(dir) {
+		info, err := os.Stat(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode()&(os.ModeSetgid|os.ModePerm) != os.ModeSetgid|0770 {
+			t.Errorf("%s: %v, want setgid 0770", dir, info.Mode())
+		}
+	}
+	if info, err := os.Stat(root); err != nil || info.Mode()&(os.ModeSetgid|os.ModePerm) != 0700 {
+		t.Fatalf("existing parent changed: %v %v", info, err)
 	}
 }

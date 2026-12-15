@@ -86,4 +86,11 @@ and the shipped no-installer compose artifact with its contract tests.
   when: the container is force-recreated and the Docker engine is restarted
   then: the deployment returns unattended as the same identity, collections resume cleanly, the instance identity and prior exports persist, and no credential is re-prompted
   test: installer-e2e.sh TC-RID-E2E-PersistenceCustom
+
+- id: AC-RID-12
+  ref: [RID-R004, RID-R005, INV-RID-03]
+  given: a fresh volume and a restrictive umask
+  when: first starting a selected identity and publishing under a nested destination
+  then: empty volume ownership survives mounting, each new parent is 2770, existing parents are untouched and running the daemon as root fails before loading config
+  test: TestStandaloneComposeVolumeInit, TestPreflightNestedUmask, TestScheduledExport_DirAndFileSurviveRestrictiveUmask, installer-e2e.sh
 ```

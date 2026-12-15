@@ -19,7 +19,7 @@ import (
 // HANDOFF artifact, created mode 0640 — GROUP-read via the one configurable
 // share group, inherited from the setgid exchange directory (revised SAR-R002,
 // #1036 / epic #1014; supersedes #871's world-read 0644) — and no temp file
-// remains. The explicit post-rename chmod makes the mode umask-proof.
+// remains. The explicit pre-rename chmod makes the mode umask-proof.
 func TestScheduledExport_FinalFileIs0640(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("running as root defeats file permission checks")
@@ -73,7 +73,7 @@ func TestScheduledExport_DirAndFileSurviveRestrictiveUmask(t *testing.T) {
 	old := syscall.Umask(0o077)
 	defer syscall.Umask(old)
 
-	dest := filepath.Join(t.TempDir(), "exports") // not pre-created: exporter mkdirs it
+	dest := filepath.Join(t.TempDir(), "nested", "exports") // not pre-created: exporter mkdirs it
 	now := time.Date(2026, 8, 13, 9, 30, 0, 0, time.UTC)
 	fw := &fakeWriter{targetIDs: []int64{1}, payload: []byte("zip-bytes")}
 	e := NewScheduledExporter(fw, dest, "inst", fixedClock(now), nil)
@@ -86,6 +86,10 @@ func TestScheduledExport_DirAndFileSurviveRestrictiveUmask(t *testing.T) {
 		t.Fatalf("want 1 written path, got %d", len(paths))
 	}
 
+	parent, err := os.Stat(filepath.Dir(dest))
+	if err != nil || parent.Mode()&(os.ModePerm|os.ModeSetgid) != os.ModeSetgid|0770 {
+		t.Errorf("nested parent lacks exchange access: %v %v", parent, err)
+	}
 	di, err := os.Stat(dest)
 	if err != nil {
 		t.Fatalf("stat dest dir: %v", err)

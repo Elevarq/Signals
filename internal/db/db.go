@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -66,6 +67,53 @@ func PreflightWritable(path string) error {
 	return nil
 }
 
+// EnsureExportDir creates only missing path components. Existing customer
+// directories (including a parent won by a concurrent mkdir) are left alone.
+// Set each new component before descending so nested paths inherit its group.
+func EnsureExportDir(dest string) error {
+	dest = filepath.Clean(dest)
+	if info, err := os.Stat(dest); err == nil {
+		if !info.IsDir() {
+			return fmt.Errorf("%s is not a directory", dest)
+		}
+		return nil
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	parent := filepath.Dir(dest)
+	if parent != dest {
+		if err := EnsureExportDir(parent); err != nil {
+			return err
+		}
+	}
+	if err := os.Mkdir(dest, 0o700); err != nil {
+		if os.IsExist(err) {
+			if info, statErr := os.Stat(dest); statErr == nil && info.IsDir() {
+				return nil
+			}
+		}
+		return err
+	}
+	// Avoid following a symlink substituted on a shared mount.
+	dir, err := os.OpenFile(dest, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_DIRECTORY, 0)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	const want = os.ModeSetgid | 0o770
+	if err := dir.Chmod(want); err != nil {
+		return err
+	}
+	info, err := dir.Stat()
+	if err != nil {
+		return err
+	}
+	if info.Mode()&(os.ModeSetgid|os.ModePerm) != want {
+		return fmt.Errorf("%s does not support required setgid mode 2770", dest)
+	}
+	return nil
+}
+
 // PreflightExportDirWritable ensures the scheduled-export destination directory
 // exists and is writable by the current process user, returning an actionable
 // error if not (Elevarq/Signals#882).
@@ -88,30 +136,11 @@ func PreflightWritable(path string) error {
 // convenience (#882). It still probes ACTUAL writability by creating and
 // removing a temp file (mode-bit inspection is unreliable under mounts/ACLs).
 func PreflightExportDirWritable(dest string) error {
-	// Whether Signals is self-provisioning the directory (it did not exist) vs.
-	// using an operator-provisioned one. This gates the #882 chmod below so we
-	// never silently widen the permissions of a directory the operator created.
-	_, statErr := os.Stat(dest)
-	selfProvisioned := os.IsNotExist(statErr)
-
-	if err := os.MkdirAll(dest, 0o770); err != nil {
+	if err := EnsureExportDir(dest); err != nil {
 		return fmt.Errorf("export_dest directory %s could not be created by the Signals runtime "+
 			"identity (uid %d): %w — grant access via the share group (`chgrp <share-gid> %s && "+
 			"chmod 2770 %s` + run Signals with group_add <share-gid>), or chown it to uid %d, or "+
 			"use a named volume; K8s: securityContext.fsGroup", dest, os.Getuid(), err, dest, dest, os.Getuid())
-	}
-	if selfProvisioned {
-		// #882 + #1036 (RID-R004): MkdirAll's mode is masked by the process
-		// umask, so a restrictive umask (e.g. 0077) would leave a
-		// self-provisioned dir 0700 and block the share-group consumer. Chmod
-		// is not umask-masked. The dir becomes setgid group-writable 2770 —
-		// group access for the share group, NO world bits, and setgid so
-		// handoff ZIPs inherit the dir's group (os.Chmod cannot set the group
-		// itself; a specific share group is the admin init's job). Only for a
-		// dir WE created: a pre-existing operator dir keeps its mode (the
-		// writability probe below is the real gate, so a genuinely
-		// non-writable dir still fails loud with the remedy).
-		_ = os.Chmod(dest, 0o770|os.ModeSetgid)
 	}
 
 	info, err := os.Stat(dest)

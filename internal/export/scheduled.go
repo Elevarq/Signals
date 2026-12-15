@@ -23,6 +23,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/elevarq/signals/internal/db"
 )
 
 // snapshotSource is the narrow slice of *Builder the scheduled exporter
@@ -279,23 +281,8 @@ func (e *ScheduledExporter) ExportLatest(ctx context.Context) ([]string, error) 
 	}
 	// Filesystem mode ensures the directory exists; S3 has no directories.
 	if e.s3 == nil {
-		_, statErr := os.Stat(e.dest)
-		if err := os.MkdirAll(e.dest, 0o770); err != nil {
+		if err := db.EnsureExportDir(e.dest); err != nil {
 			return nil, fmt.Errorf("scheduled export: mkdir %s: %w", e.dest, err)
-		}
-		if os.IsNotExist(statErr) {
-			// #1036 (RID-R004): a dir we SELF-PROVISION becomes setgid
-			// group-writable 2770 — share-group consumers get access via group
-			// membership (never world bits), and setgid makes every handoff
-			// ZIP inherit the dir's group. Chmod (not MkdirAll's mode) so a
-			// restrictive umask (#882) cannot strip the group bits. Under the
-			// #1014 contract the exchange dir normally PRE-EXISTS
-			// (admin/one-shot provisioned); self-provision only covers a
-			// missing destination, and a pre-existing dir keeps its mode.
-			// Note os.Chmod cannot CHANGE the group — the dir's group is the
-			// process egid (or the parent's group if the parent is setgid);
-			// provisioning a specific share group is the admin init's job.
-			_ = os.Chmod(e.dest, 0o770|os.ModeSetgid)
 		}
 	}
 	ids, err := e.builder.LatestTargetIDs()
@@ -363,7 +350,6 @@ func (e *ScheduledExporter) exportOne(ctx context.Context, targetID int64) (stri
 		return e.s3.put(ctx, objectName, buf.Bytes())
 	}
 	final := filepath.Join(e.dest, name)
-	tmp := filepath.Join(e.dest, "."+name+".tmp")
 
 	// SAR-R002 (revised by #1036, epic #1014; supersedes #871's world-read
 	// 0644): the scheduled export is a HANDOFF artifact a consumer (e.g. the
@@ -377,32 +363,23 @@ func (e *ScheduledExporter) exportOne(ctx context.Context, targetID int64) (stri
 	// manifest (SAR-R003/R004), but its moderately-sensitive metadata is no
 	// longer exposed to every uid on a shared volume. The private at-rest
 	// files (db + sidecars + signing key + manual CLI `-o` output) stay 0600.
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o640)
+	f, err := os.CreateTemp(e.dest, "."+name+"-*.tmp")
 	if err != nil {
 		return "", fmt.Errorf("create temp: %w", err)
 	}
+	tmp := f.Name()
+	// Never follow a final path after publication. A consumer can rename
+	// the ZIP as soon as it appears. Keep incomplete bytes private.
 	werr := e.builder.WriteTo(f, opts)
-	cerr := f.Close()
-	if werr != nil {
-		_ = os.Remove(tmp)
-		return "", fmt.Errorf("write: %w", werr)
+	if werr == nil {
+		werr = f.Chmod(0o640)
 	}
-	if cerr != nil {
-		_ = os.Remove(tmp)
-		return "", fmt.Errorf("close: %w", cerr)
+	cerr := f.Close()
+	if err := errors.Join(werr, cerr); err != nil {
+		return "", errors.Join(fmt.Errorf("write handoff: %w", err), os.Remove(tmp))
 	}
 	if err := os.Rename(tmp, final); err != nil {
-		_ = os.Remove(tmp)
-		return "", fmt.Errorf("rename: %w", err)
-	}
-	// SAR-R002 (revised, #1036): force 0640 with an EXPLICIT post-rename
-	// chmod. os.OpenFile's create mode is masked by the process umask, so a
-	// restrictive umask (e.g. 0077) would strip the group-read bit and break
-	// share-group pickup of the handoff ZIP. Chmod is not umask-masked, so
-	// the handoff is reliably group-readable for the share group the setgid
-	// exchange dir stamped on it.
-	if err := os.Chmod(final, 0o640); err != nil {
-		return "", fmt.Errorf("chmod handoff 0640: %w", err)
+		return "", errors.Join(fmt.Errorf("rename: %w", err), os.Remove(tmp))
 	}
 	return final, nil
 }

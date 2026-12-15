@@ -68,11 +68,7 @@
 #     AND a Docker ENGINE restart under the CUSTOM identity: unattended
 #     return, anchored clean collections, same instance identity, exports +
 #     credentials persisted (empty-stdin re-up, no re-prompt).
-# umask leg note (#1039 (c)): the daemon's umask cannot be overridden from
-# outside, so umask-independence is proven by the unit tests
-# (TestScheduledExport_DirAndFileSurviveRestrictiveUmask, umask 077) and by
-# the EXACT final-mode asserts here (ZIP exactly 0640, exchange exactly 2770)
-# — explicit-chmod-driven modes ARE the umask-proof observable.
+# Check the actual daemon umask in /proc and verify published modes.
 #
 # Usage: installer-e2e.sh [IMAGE_REF]     (or SIGNALS_IMAGE=<ref>)
 # The image is the locally built, source-traceable candidate (ci.yml builds it
@@ -731,8 +727,8 @@ assert_collections_clean() {
   # collectors_failed=0 (observed in the first CI run), so checking
   # collectors_failed alone would pass a dead connection. Require
   # status == "success" (cycleStatus's only clean value — "partial" means a
-  # collector failed or the budget ran out) AND collectors_total > 0 AND
-  # collectors_failed == 0.
+  # collector failed or the budget ran out), at least one success, zero
+  # failures and a complete accounting of successes and skips (#1042).
   #
   # ANCHORING: an optional second arg is a UTC instant; only events at/after
   # it count (docker logs --since). REQUIRED after a restart: `docker compose
@@ -765,15 +761,18 @@ if missing:
     print("missing collection_completed for: %s" % ", ".join(missing))
     sys.exit(1)
 def clean(d):
+    total, success, failed, skipped = (d.get("collectors_" + k)
+                                      for k in ("total", "success", "failed", "skipped"))
     return (d.get("status") == "success"
-            and d.get("collectors_total", 0) > 0
-            and d.get("collectors_failed", -1) == 0)
+            and all(type(n) is int and n >= 0 for n in (total, success, failed, skipped))
+            and success > 0 and failed == 0 and success + skipped == total)
 bad = [t for t in want if not clean(last[t])]
 if bad:
     for t in bad:
-        print("target %s: status=%s collectors_total=%s collectors_failed=%s" % (
+        print("target %s: status=%s collectors_total=%s collectors_success=%s collectors_failed=%s collectors_skipped=%s" % (
             t, last[t].get("status"), last[t].get("collectors_total"),
-            last[t].get("collectors_failed")))
+            last[t].get("collectors_success"), last[t].get("collectors_failed"),
+            last[t].get("collectors_skipped")))
     sys.exit(1)
 print("all 4 targets: latest cycle clean (status ok, collectors ran, 0 failed)")
 ')"; then
@@ -1015,10 +1014,8 @@ tc_cim_06() {
     -c 'sha256sum /creds/pg-primary' | cut -d' ' -f1)"
   t="${TSCRIPT_DIR}/tc-cim-06c.log"
   rc=0
-  # Anchor BEFORE set-credential (it restarts the service): only collection
-  # events at/after this instant count toward the rotation proof.
+  # Use the new process start time. A pre-restart event in the same second must never count.
   local rot_anchor
-  rot_anchor="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   printf '%s\n' "${PW_PG1_ROTATED}" | run_installer "${t}" set-credential pg-primary || rc=$?
   sed 's/^/  | /' "${t}"
   assert_eq "${rc}" "0" "TC-CIM-06c: set-credential pg-primary succeeds"
@@ -1039,6 +1036,8 @@ tc_cim_06() {
   # after every cycle, even a failed one) and unanchored logs include
   # pre-restart history; the anchored clean assert below is the real gate.
   wait_all_ids_grow "TC-CIM-06c"
+  rot_anchor="$(docker inspect --format '{{.State.StartedAt}}' "$(signals_cid)")"
+  [ -n "${rot_anchor}" ] || die "missing post-restart process start time"
   assert_collections_clean "TC-CIM-06c" "${rot_anchor}"
 
   log "TC-CIM-06 (d): DOCKER ENGINE restart recovery — unattended return, same config/store/credentials"
@@ -1046,7 +1045,6 @@ tc_cim_06() {
   inst_before="$(instance_token_of_zips)"
   assert_eq "$(printf '%s\n' "${inst_before}" | grep -c .)" "1" "TC-CIM-06d: a single instance identity in the export dir before restart"
   zips_before="$(count_zips)"
-  eng_anchor="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   # Restart the Docker ENGINE itself (the acceptance's host/engine-restart
   # semantics): the signals service must come back UNATTENDED via its
   # restart: unless-stopped policy — the customer runs nothing.
@@ -1074,6 +1072,8 @@ tc_cim_06() {
   # Post-engine-restart proof: anchored clean collections for all 4 targets
   # (same credentials, same config — nothing re-run by the customer), the same
   # instance identity (same internal store), and prior exports persisted.
+  eng_anchor="$(docker inspect --format '{{.State.StartedAt}}' "$(signals_cid)")"
+  [ -n "${eng_anchor}" ] || die "missing post-restart process start time"
   assert_collections_clean "TC-CIM-06d" "${eng_anchor}"
   inst_after="$(instance_token_of_zips)"
   assert_eq "${inst_after}" "${inst_before}" "TC-CIM-06d: instance identity survived the engine restart (same internal store)"
@@ -1122,7 +1122,7 @@ wait_all_ids_grow() {
 tc_ccf_no_downgrade() {
   log "TC-CCF-11: verify-full vs plaintext server fails loud (no silent downgrade)"
   local t rc=0 anchor prompt_seq
-  anchor="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  anchor="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
   write_config "${EXPORT_DIR}" "${CA_FILE}" "45s" probe
   t="${TSCRIPT_DIR}/tc-ccf-no-downgrade-up.log"
   # One NEW credential prompt (pg-downgrade-probe); the other four are
@@ -1218,8 +1218,7 @@ plain_provision_credential() {
 # ---------------------------------------------------------------------------
 # TC-RID-E2E-PlainCompose (#1038, RID-R008): the shipped no-installer compose
 # path, driven with the DOCUMENTED customer commands ONLY. The exchange starts
-# UNPREPARED (a plain customer mkdir) — the documented `--profile init`
-# one-shot IS the storage setup.
+# UNPREPARED. The admin creates a dedicated bind. Init only manages project volumes.
 # ---------------------------------------------------------------------------
 tc_rid_plain_compose() {
   log "TC-RID-E2E-PlainCompose: shipped docker-compose.yml, no installer, documented commands only (RID-R008, #1038)"
@@ -1268,9 +1267,16 @@ databases:
     username: signals
     tls: false
 EOF
-  # UNPREPARED exchange: the customer's plain mkdir, nothing else.
-  mkdir "${PLAIN_EXCHANGE}"
+  # The admin creates this NEW bind directory. Init never modifies binds.
+  sudo install -d -m 2770 -o "$(id -u)" -g "${SHARE_GID}" "${PLAIN_EXCHANGE}"
+  local bind_before
+  bind_before="$(stat -c '%u:%g:%a' "${PLAIN_EXCHANGE}")"
 
+  local root_log="${TSCRIPT_DIR}/tc-rid-root.log"
+  if docker run --rm -u 0:0 -e SIGNALS_ENV=prod "${IMAGE}" signals --config /missing >"${root_log}" 2>&1; then
+    die "TC-RID: root daemon accepted"
+  fi
+  assert_grep "refusing to run as root" "${root_log}" "TC-RID: root refused before reading config"
   # The shipped file must render (the cheapest artifact validation).
   plain_compose config -q || die "TC-RID-PLAIN: shipped docker-compose.yml does not render (docker compose config)"
   info "OK: TC-RID-PLAIN: shipped compose file renders"
@@ -1287,8 +1293,9 @@ EOF
   plain_compose --profile init run --rm exchange-init >"${t}" 2>&1 \
     || { sed 's/^/  | /' "${t}"; die "TC-RID-PLAIN: exchange-init one-shot failed"; }
   assert_grep "EXCHANGE-READY" "${t}" "TC-RID-PLAIN: exchange-init reports EXCHANGE-READY"
+  assert_eq "$(stat -c '%u:%g:%a' "${PLAIN_EXCHANGE}")" "${bind_before}" "TC-RID-PLAIN: init preserved bind ownership and mode"
   assert_eq "$(stat -c '%g:%a' "${PLAIN_EXCHANGE}")" "${SHARE_GID}:2770" \
-    "TC-RID-PLAIN: init provisioned the exchange setgid 2770, group ${SHARE_GID}"
+    "TC-RID-PLAIN: admin provisioned the exchange setgid 2770, group ${SHARE_GID}"
 
   # Idempotence + non-destructiveness: a marker file placed by the customer
   # must be owner/mode/mtime/size-identical after a SECOND init run.
@@ -1310,6 +1317,7 @@ EOF
   ACTIVE_EXPORT_DIR="${PLAIN_EXCHANGE}"
   wait_ready
 
+  assert_eq "$(plain_compose exec -T signals grep '^Umask:' "/proc/$(plain_compose exec -T signals pidof signals | tr -d '\r' )/status" | cut -f2 | tr -d '\r')" "0077" "TC-RID: actual daemon umask"
   # Identity posture: default non-root uid, share group carried, image
   # entrypoint not overridden (no root path).
   local cid uid groups centry ientry
@@ -1406,6 +1414,11 @@ tc_rid_custom_identity() {
   assert_grep "- \"${CUSTOM_SHARE_GID}\"" "${COMPOSE}" \
     "TC-RID-E2E-CustomIdentity: generated compose group_add carries the share group"
 
+  # Catch first-mount copy-up even if the daemon exits before exec.
+  local provisioned
+  provisioned="$(docker run --rm -u 0 --entrypoint sh -v "${DATA_VOLUME}:/d:ro" "${IMAGE}" \
+    -c 'stat -c "%g:%a" /d')"
+  assert_eq "${provisioned}" "${CUSTOM_SHARE_GID}:2770" "TC-RID: initialized group survives first mount"
   # The process IS the selected identity, carrying the share group.
   local uid groups
   uid="$(docker compose -f "${COMPOSE}" exec -T signals id -u | tr -d '[:space:]')"
@@ -1485,7 +1498,7 @@ tc_rid_existing_dir() {
   # The customer repoints export_directory and re-runs up (no re-prompt).
   write_config "${EXISTING_DIR}" "${CA_FILE}" "30s"
   local t="${TSCRIPT_DIR}/tc-rid-existing-up.log" rc=0 anchor
-  anchor="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  anchor="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
   run_installer "${t}" up </dev/null || rc=$?
   sed 's/^/  | /' "${t}"
   assert_eq "${rc}" "0" "TC-RID-E2E-ExistingDir: up against the ACL-granted existing dir succeeds with EMPTY stdin"
@@ -1525,7 +1538,7 @@ tc_rid_persistence_custom() {
   local cid_before cid_after anchor zips_before
   cid_before="$(signals_cid)"
   zips_before="$(count_zips)"
-  anchor="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  anchor="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
   docker compose -f "${COMPOSE}" up -d --force-recreate signals >/dev/null 2>&1 \
     || die "TC-RID-E2E-PersistenceCustom: force-recreate failed"
   cid_after="$(signals_cid)"
@@ -1545,7 +1558,6 @@ tc_rid_persistence_custom() {
   assert_eq "$(printf '%s\n' "${inst_before}" | grep -c .)" "1" \
     "TC-RID-E2E-PersistenceCustom: a single instance identity before the engine restart"
   zips_before="$(count_zips)"
-  eng_anchor="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   sudo systemctl restart docker \
     || die "TC-RID-E2E-PersistenceCustom: test infra could not restart the Docker engine"
   # TEST INFRA: the fixture databases have no restart policy — bring them back
@@ -1565,6 +1577,8 @@ tc_rid_persistence_custom() {
   wait_ready
   assert_eq "$(docker compose -f "${COMPOSE}" exec -T signals id -u | tr -d '[:space:]')" "${CUSTOM_UID}" \
     "TC-RID-E2E-PersistenceCustom: returned container still runs as uid ${CUSTOM_UID}"
+  eng_anchor="$(docker inspect --format '{{.State.StartedAt}}' "$(signals_cid)")"
+  [ -n "${eng_anchor}" ] || die "missing post-restart process start time"
   assert_collections_clean "TC-RID-E2E-PersistenceCustom(engine)" "${eng_anchor}"
   inst_after="$(instance_token_of_zips)"
   assert_eq "${inst_after}" "${inst_before}" \

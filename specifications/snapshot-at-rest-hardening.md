@@ -55,7 +55,7 @@ land in `elevarq-docs`; the in-repo operator docs state it too).
 |---|---|
 | db + sidecar files | mode `0600` after `Open`. |
 | CLI `-o` export output | mode `0600` (private at-rest). |
-| scheduled export temp + final ZIP (handoff artifact) | final ZIP mode `0640` — group-read via the ONE configurable share group (default GID 2000, `runtime-identity.md` RID-R003), inherited from the setgid exchange directory; consumers join that group (`group_add`), never rely on world-read. The exporter applies an explicit post-rename `chmod 0640` so a restrictive umask can never strip the group-read bit. |
+| scheduled export temp + final ZIP (handoff artifact) | final ZIP mode `0640` — group-read via the ONE configurable share group (default GID 2000, `runtime-identity.md` RID-R003), inherited from the setgid exchange directory; consumers join that group (`group_add`), never rely on world-read. The exporter applies an explicit pre-rename descriptor `chmod 0640` so a restrictive umask can never strip the group-read bit. |
 | `manifest.json` (ZIP entry) | a JSON object: `manifest_version`, `signals_version`, `generated_at`, `public_key` (hex Ed25519 public key), and `files` — a map of every other ZIP entry name to its lowercase-hex SHA-256 digest. |
 | `manifest.json.sig` (ZIP entry) | the detached Ed25519 signature (lowercase hex) over the exact bytes of `manifest.json`. |
 
@@ -99,7 +99,7 @@ land in `elevarq-docs`; the in-repo operator docs state it too).
   consumed ZIPs (proven in its inbox runner) — directory write comes from the
   setgid 2770 exchange dir, not from the file mode. Because `os.OpenFile`'s
   create mode is umask-masked, the exporter MUST apply an explicit
-  `chmod 0640` to the final file after the atomic rename (umask 022/077
+  `chmod 0640` on the open temporary file before the atomic rename (umask 022/077
   proof); the temp file is created inside the destination directory
   (temp-file + rename, SE-R012) so setgid group inheritance covers the
   temp→rename path. Rationale for superseding #871's world-read
