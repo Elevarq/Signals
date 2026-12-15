@@ -15,6 +15,28 @@ source = dict(host="g5-pg", port=5432, dbname="postgres", username="signals_ro")
 
 
 class G5(unittest.TestCase):
+    def test_doctor(self):
+        validate = check["doctor"]
+        c7 = dict(id="C7", name="export_dest_writable", status="ok",
+                  detail="/inbox writable (uid=10001 gid=10001) dev=9 — traverse/create/write/rename/remove OK")
+        validate({"checks": [c7]}, "10001")
+        for changes in (dict(id="C2"), dict(name="store_writable"), dict(status="warn"),
+                        dict(status="fail"), dict(detail="other destination"),
+                        dict(detail=c7["detail"].replace("10001", "0"))):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                validate({"checks": [{**c7, **changes}]}, "10001")
+        for entries in ([], [c7, c7]):
+            with self.assertRaises(ValueError):
+                validate({"checks": entries}, "10001")
+
+    def test_storage_legs(self):
+        script = Path(__file__).with_name("provision-storage.sh").read_text()
+        self.assertIn("signalsctl doctor --check C7 --json", script)
+        self.assertIn("docker volume create", script)
+        self.assertIn('signals_export_onto "$volume_view" volume 077 "$volume_name"', script)
+        self.assertIn("--backends bind-022,bind-077,volume,nfs,smb", script)
+        self.assertIn("doctor_c7_ok", script)
+
     def test_completion(self):
         complete = check["completion"]
         self.assertIsNone(complete(io.StringIO(json.dumps(event)), "other"))

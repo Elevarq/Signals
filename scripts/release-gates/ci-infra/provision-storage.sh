@@ -15,7 +15,7 @@
 # nfs-ganesha. NFS is never silently skipped — if neither works it fails loud.
 #
 # Env: CANDIDATE_IMAGE_DIGEST (required), SIGNALS_UID (10001), CONSUMER_UID (1001).
-# Exit 0 = bind + NFS + SMB all exercised a real Signals export with passing
+# Exit 0 = bind + named volume + NFS + SMB all exercised a real Signals export with passing
 #          assertions; non-zero otherwise.
 
 set -euo pipefail
@@ -67,7 +67,14 @@ CONSUMER_UID="$(id -u g5consumer)"
   || { echo "G5: FAIL — consumer uid ${CONSUMER_UID} equals the signals uid; not a cross-uid test" >&2; exit 1; }
 echo "G5: cross-uid consumer g5consumer uid=${CONSUMER_UID} primary-group=signalsshare(${SHARED_GID})"
 
+volume_name=""
+volume_view=""
 cleanup() {
+  if [ -n "$volume_name" ]; then
+    docker rm -f g5sig-volume >/dev/null 2>&1 || true
+    if mountpoint -q "$volume_view"; then sudo umount "$volume_view"; fi
+    docker volume rm "$volume_name" >/dev/null
+  fi
   docker rm -f g5-pg >/dev/null 2>&1 || true
   docker rm -f g5-ganesha >/dev/null 2>&1 || true
   sudo umount /mnt/g5-nfs /mnt/g5-smb 2>/dev/null || true
@@ -89,6 +96,7 @@ trap on_exit EXIT
 # $3 = umask to impose.
 signals_export_onto() {
   local dir="$1" name="$2" umsk="$3" cname="g5sig-${2}"
+  local source="${4:-$dir}"
   sudo chown "${SIGNALS_UID}:${SHARED_GID}" "${dir}"
   sudo chmod 2770 "${dir}"                     # pre-existing, NOT world-writable, not 777
   docker rm -f "${cname}" >/dev/null 2>&1 || true
@@ -102,7 +110,7 @@ signals_export_onto() {
       -e SIGNALS_EXPORT_DEST="/inbox" -e SIGNALS_EXPORT_ON_COLLECT=true \
       -e PGPW=pw \
       -v "${CFG}:/etc/signals/signals.yaml:ro" \
-      -v "${dir}:/inbox" "${CANDIDATE_IMAGE_DIGEST}" \
+      -v "${source}:/inbox" "${CANDIDATE_IMAGE_DIGEST}" \
       sh -ec 'umask "$1"; exec signals' _ "${umsk}" >/tmp/g5-run.log 2>&1; then
     echo "G5[${name}]: FAIL — candidate container did not start:" >&2
     sed 's/^/  docker-run: /' /tmp/g5-run.log >&2 || true
@@ -123,6 +131,14 @@ signals_export_onto() {
     docker rm -f "${cname}" >/dev/null 2>&1 || true
     return 1
   fi
+  # A zero CLI exit can also mean WARN (e.g. no destination). Require C7
+  # to report OK for the actual runtime identity and exchange on each leg.
+  if ! docker exec "$cname" sh -ec 'umask "$1"; exec signalsctl doctor --check C7 --json' _ "$umsk" |
+       python3 "$(dirname "$0")/g5-current.py" --doctor "$SIGNALS_UID"; then
+    echo "G5[$name]: export_dest_writable failed" >&2
+    return 1
+  fi
+  echo "G5[$name]: C7 PASS /inbox uid=$SIGNALS_UID umask=$umsk"
   # API readiness can precede initial delivery. Wait for its completion
   # callback before forcing another cycle. In-flight deliveries coalesce.
   local baseline=""
@@ -222,6 +238,19 @@ echo "=== G5.bind (umask 022 and 077) ==="
 b="$(mktemp -d)"; signals_export_onto "${b}" bind 022
 b2="$(mktemp -d)"; signals_export_onto "${b2}" bind 077
 
+# The writer uses a real Docker-managed local volume. Project its mount
+# onto a disposable host path for the same non-root consumer and ACL checks.
+# Only this isolated Linux runner provisions mounts. Signals stays non-root.
+volume_view="$(mktemp -d)"
+volume_name="$(docker volume create "signals-g5-$(cat /proc/sys/kernel/random/uuid)")"
+volume_dir="$(docker volume inspect --format '{{.Mountpoint}}' "$volume_name")"
+sudo mount --bind "$volume_dir" "$volume_view"
+signals_export_onto "$volume_view" volume 077 "$volume_name"
+sudo umount "$volume_view"
+docker volume rm "$volume_name" >/dev/null
+volume_name=""
+rmdir "$volume_view"
+
 echo "=== G5.nfs (kernel nfsd, else userspace nfs-ganesha; #4) ==="
 sudo apt-get install -y -qq nfs-kernel-server >/dev/null || true
 nfs_root="$(mktemp -d)"; sudo chown "${SIGNALS_UID}:${SHARED_GID}" "${nfs_root}"; sudo mkdir -p /mnt/g5-nfs
@@ -275,16 +304,16 @@ sudo mount -t cifs //localhost/g5share /mnt/g5-smb \
   -o "username=root,password=smbpass,uid=${SIGNALS_UID},gid=${SHARED_GID},file_mode=0640,dir_mode=0770"
 signals_export_onto /mnt/g5-smb smb 077
 
-echo "G5: PASS — real Signals exports on bind + NFS + SMB, umask 022/077, different local UID read via the share group (server identity isolation untested), no 0777/root/privileged-container-for-signals"
+echo "G5: PASS — real Signals exports on bind + named volume + NFS + SMB, umask 022/077, different local UID read via the share group (server identity isolation untested), no 0777/root/privileged-container-for-signals"
 
 # #944: record REAL-execution evidence (digest-bound), replacing the bare
 # G5_NFS_SMB_WIRED env flag. Reaching this line means signals_export_onto
-# succeeded fail-loud for EVERY backend (bind umask 022/077 + NFS + SMB), each
+# succeeded fail-loud for EVERY backend (bind umask 022/077 + named volume + NFS + SMB), each
 # with a real Signals export (0640, share-group read — revised SAR-R002) read
 # by a different consumer uid in the shared group. The
 # reviewer entrypoint verifies this file (digest + nfs/smb backends present).
 python3 "$(dirname "$0")/emit-provision-evidence.py" \
   --out "${GATE_DIAG_DIR:-$(pwd)/gate-diagnostics}/g5-storage/g5-storage-evidence.json" \
   --digest "${CANDIDATE_IMAGE_DIGEST}" --gate G5.storage \
-  --assertions real_export_written,mode_0640,consumer_read_ok,no_root_no_0777 \
-  --backends bind-022,bind-077,nfs,smb
+  --assertions real_export_written,mode_0640,consumer_read_ok,no_root_no_0777,doctor_c7_ok \
+  --backends bind-022,bind-077,volume,nfs,smb
