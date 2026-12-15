@@ -335,19 +335,19 @@ func CheckCollectorPrerequisites(ctx context.Context, tgt config.TargetConfig, r
 	start := time.Now()
 	result := CheckResult{ID: "C5", Name: "collector_prerequisites", Target: tgt.Name}
 
-	if !reachable {
-		result.Status = StatusWarn
-		result.Detail = "skipped (target_reachable / role_safe failed)"
-		result.Duration = time.Since(start)
-		return result
-	}
-
 	// #722 / F16 (POC): collector-prerequisite classification is PostgreSQL
 	// version/extension specific. A non-PostgreSQL engine target is explicitly
 	// unsupported by this check.
 	if engine := tgt.EffectiveEngine(); engine != config.EnginePostgreSQL {
 		result.Status = StatusWarn
 		result.Detail = fmt.Sprintf("skipped (collector_prerequisites is PostgreSQL-only; engine %q is not supported by this check)", engine)
+		result.Duration = time.Since(start)
+		return result
+	}
+
+	if !reachable {
+		result.Status = StatusWarn
+		result.Detail = "skipped (target_reachable / role_safe failed)"
 		result.Duration = time.Since(start)
 		return result
 	}
