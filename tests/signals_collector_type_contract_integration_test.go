@@ -204,6 +204,44 @@ var notExercisedTypeClasses = map[string]string{
 		"collectors run, and OC-R008 accounts for their absence here",
 }
 
+// PostgreSQL 14 can still serve table statistics from before ANALYZE.
+// Observe the committed fixture from a new monitoring connection, as the
+// collector does. Each query runs in its own transaction so it can see a
+// newer statistics snapshot. Never retry the collection or its assertions.
+func waitForContractAnalyzeStats(t *testing.T, dsn string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatalf("ANALYZE fixture: connect as monitor: %v", err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+
+	start := time.Now()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		var visible int
+		err := conn.QueryRow(ctx, `SELECT count(last_analyze)
+			FROM pg_catalog.pg_stat_user_tables
+			WHERE schemaname = 'signals_oc_test'
+			  AND relname IN ('parent', 'child', 'identity_demo')`).Scan(&visible)
+		if err != nil {
+			t.Fatalf("ANALYZE fixture: read pg_stat_user_tables: %v", err)
+		}
+		if visible == 3 {
+			t.Logf("ANALYZE fixture: all three last_analyze timestamps visible after %s", time.Since(start))
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("ANALYZE fixture: monitor sees %d/3 last_analyze timestamps: %v", visible, ctx.Err())
+		case <-tick.C:
+		}
+	}
+}
+
 func TestIntegration_CollectorTypeContractAgainstRealPG(t *testing.T) {
 	dsn := os.Getenv("SIGNALS_TEST_PG_DSN")
 	if dsn == "" {
@@ -221,6 +259,7 @@ func TestIntegration_CollectorTypeContractAgainstRealPG(t *testing.T) {
 	// exercise identical representative schema. fdwSeeded gates the FDW
 	// option-object combinations (OC-R009 capability-gated leg).
 	fdwSeeded := seedRepresentativeSchema(t, dsn)
+	waitForContractAnalyzeStats(t, dsn)
 
 	connCfg, err := pgx.ParseConfig(dsn)
 	if err != nil {

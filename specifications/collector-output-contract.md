@@ -310,8 +310,12 @@ and §"Collector output-contract verification (#314)"
   - `bool` → JSON **`true`/`false`**, never the `"t"`/`"f"` text form.
 
   Each asserted type×collector combination shall be exercised by a
-  seeded, non-null value so the assertion is never vacuous. A value in
-  the wrong shape fails the harness. This is a regression lock: it goes
+  seeded, non-null value so the assertion is never vacuous. Before
+  collection the fixture must verify that the monitoring role can see
+  completed ANALYZE timestamps for the three seeded tables, even when
+  PostgreSQL has cached statistics from before ANALYZE. An unavailable
+  or late sample must fail fixture setup within a bounded deadline.
+  A value in the wrong shape fails the harness. This is a regression lock: it goes
   RED if a collector's type ever regresses to a form the Analyzer
   misreads — the general case of the #312 `contype` bug. (#320.)
 - **OC-R010 — No silent type-class gap.** The harness shall carry an

@@ -741,6 +741,10 @@ func seedRepresentativeSchema(t *testing.T, dsn string) (fdwSeeded bool) {
 			VALUES (10, 1, 'x', 9.99), (11, 2, 'y', 1.00)`,
 		`INSERT INTO signals_oc_test.identity_demo (key, label)
 			VALUES (gen_random_uuid(), 'r1'), (gen_random_uuid(), 'r2')`,
+		// TC-OC-10: exercise the case where a statistics reader has already
+		// observed the tables before ANALYZE publishes their timestamps.
+		`SELECT count(last_analyze) FROM pg_catalog.pg_stat_user_tables
+			WHERE schemaname = 'signals_oc_test'`,
 		// ANALYZE so pg_stat_user_tables / n_live_tup are populated.
 		`ANALYZE signals_oc_test.parent`,
 		`ANALYZE signals_oc_test.child`,
