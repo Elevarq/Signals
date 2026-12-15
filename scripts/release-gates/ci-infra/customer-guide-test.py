@@ -96,15 +96,17 @@ def verify_archive(blob, since):
 
 
 def exercise(uid, gid, share):
-    project = "guide-" + uid + "-" + os.urandom(6).hex()
-    directory = Path(work) / project
+    directory = Path(work) / uid / "signals"
     shutil.copytree(source, directory)
     os.chdir(directory)
-    env = Path(".env.example")
-    require(not run("docker", "volume", "ls", "-q", "--filter", "name=" + project), "pre-existing storage")
     print(run("bash", "-ec", setup), flush=True)
-    Path(".env").write_text(env.read_text().replace("UID=10001", "UID=" + uid)
-                            .replace("GID=10001", "GID=" + gid).replace("GID=2000", "GID=" + share))
+    env = Path(".env")
+    project = re.search(r"^COMPOSE_PROJECT_NAME=(signals-[a-f0-9]{32})$", env.read_text(), re.M)
+    require(project and json.loads(run("docker", "compose", "config", "--format", "json"))["name"] == project[1],
+            "project isolation failed")
+    require(not run("docker", "volume", "ls", "-q", "--filter", "name=" + project[1]), "pre-existing storage")
+    env.write_text(env.read_text().replace("UID=10001", "UID=" + uid)
+                   .replace("GID=10001", "GID=" + gid).replace("GID=2000", "GID=" + share))
     cfg = Path("config.yaml")
     content = cfg.read_text().replace("# ca_file:", "ca_file:").replace("collection_interval: 1h", "collection_interval: 1m")
     for label, (_, port, db) in inputs.items():

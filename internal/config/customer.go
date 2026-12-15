@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -43,6 +44,7 @@ const CredentialMountDir = "/run/signals/credentials"
 type customerConfig struct {
 	Defaults        customerDefaults   `yaml:"defaults"`
 	ExportDirectory string             `yaml:"export_directory"`
+	ExportMaxFiles  yaml.Node          `yaml:"export_max_files"`
 	Databases       []customerDatabase `yaml:"databases"`
 }
 
@@ -200,6 +202,15 @@ func loadCustomerConfig(data []byte) (Config, error) {
 	// export_directory -> scheduled export destination. A non-empty dest enables
 	// the per-cycle push (ScheduledExportEnabled), the customer-facing intent.
 	cfg.Signals.ExportDest = cc.ExportDirectory
+	// CCF-R010. Decoding directly into int silently truncates YAML floats.
+	// A fractional count must never select a more aggressive pruning policy.
+	if field := cc.ExportMaxFiles; field.Kind != 0 {
+		n, err := strconv.Atoi(field.Value)
+		if field.ShortTag() != "!!int" || err != nil || n < 0 {
+			return cfg, fmt.Errorf("config.yaml: export_max_files must be a nonnegative integer (0 keeps all ZIPs)")
+		}
+		cfg.Signals.ExportMaxFiles = n
+	}
 
 	cfg.Targets = make([]TargetConfig, 0, len(cc.Databases))
 	for _, d := range cc.Databases {

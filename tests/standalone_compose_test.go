@@ -294,3 +294,53 @@ readonly PG1_PORT=`
 		})
 	}
 }
+
+// TC-RID-Guide. Different folders with the same basename would otherwise
+// share Compose volumes. An interrupted installation must not lose its .env.
+func TestStandaloneProjectIsolation(t *testing.T) {
+	guide, err := os.ReadFile(filepath.Join(filepath.Dir(standaloneComposePath()), "INSTALL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, tail, ok := strings.Cut(string(guide), "```bash\n")
+	if !ok {
+		t.Fatal("setup missing")
+	}
+	setup, _, _ := strings.Cut(tail, "\n```")
+	projects := map[string]bool{}
+	for _, parent := range []string{"a", "b"} {
+		dir := filepath.Join(t.TempDir(), parent, "signals")
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".env.example"), []byte("SIGNALS_UID=10001\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		execute := func() ([]byte, error) {
+			cmd := exec.Command("bash", "-c", "sha256sum() { return 0; }\n"+setup+"\nprintf '%s' \"${COMPOSE_PROJECT_NAME:-}\"")
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(), "COMPOSE_PROJECT_NAME=existing-installation")
+			return cmd.CombinedOutput()
+		}
+		out, err := execute()
+		if err != nil {
+			t.Fatalf("%s: %v", out, err)
+		}
+		current := func() string {
+			b, err := os.ReadFile(filepath.Join(dir, ".env"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(b)
+		}
+		env := current()
+		_, project, found := strings.Cut(env, "COMPOSE_PROJECT_NAME=signals-")
+		if len(out) > 0 || !found || len(strings.TrimSpace(project)) != 32 || projects[project] {
+			t.Errorf("missing or reused project, inherited %q", out)
+		}
+		projects[project] = true
+		if _, err := execute(); err == nil || current() != env {
+			t.Error("repeat setup overwrote existing installation")
+		}
+	}
+}

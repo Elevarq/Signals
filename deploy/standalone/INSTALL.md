@@ -5,30 +5,30 @@ and local storage. Allow access to both PostgreSQL servers and MySQL 8.0.18+ or 
 Have database admin access and the issuing CA if your servers use private TLS.
 
 ## 1. Prepare a new installation
-
 Extract the trusted standalone bundle into a new private directory. Use a fresh
 Bash session there. Stop on any error or unexpected image or project setting.
 
 ```bash
-set -eo pipefail
+set -eC -o pipefail
+unset COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES SIGNALS_UID SIGNALS_GID ELEVARQ_SHARE_GID
 sha256sum -c CHECKSUMS.txt
 umask 077
-cp .env.example .env
 mkdir ca credentials
+project=$(od -An -N16 -tx1 /dev/urandom | tr -d ' ')
+{ cat .env.example; echo "COMPOSE_PROJECT_NAME=signals-$project"; } > .env
 ```
 
 Check that `.env` names the approved public image by digest. Stop if the image
 is missing or differs from your build. Use the default UID and GID 10001 or
 set `SIGNALS_UID` and `SIGNALS_GID` to your non-root numeric IDs before init.
 Choose a dedicated `ELEVARQ_SHARE_GID` (default 2000) for exchange access.
-The example retains the newest 168 ZIPs per target in a new Docker volume.
-For bind mounts or retention settings see [optional storage](STORAGE.md).
+In `config.yaml`, `export_max_files: 168` keeps the newest 168 ZIPs per target.
+Use 0 to keep all files. For bind mounts see [optional storage](STORAGE.md).
 
 ## 2. Create monitoring logins
 In an admin **psql** session on each new PostgreSQL cluster, run the following.
-Use a different generated password for each login. If both databases share a
-cluster, create the role once and use its password for both. The role needs
-CONNECT on the monitored database if the default grant has been revoked.
+Use a unique generated password per cluster. Reuse the role within a cluster.
+If revoked, grant CONNECT on each monitored database to this role.
 
 ```sql
 CREATE ROLE signals_ro LOGIN;
@@ -62,8 +62,7 @@ test "$(docker compose --profile init --profile check config --images | sort -u)
 docker compose run --rm --no-deps signals signalsctl print-install-plan --config /etc/signals/config.yaml
 ```
 
-Check that the plan lists all three targets. Enter the passwords when prompted.
-Stop on any error. Keep reader UID 23001 distinct from the writer.
+Require all three targets in the plan. Keep reader UID 23001 distinct from the writer.
 
 ```bash
 set +x; unset secret
@@ -93,8 +92,8 @@ docker compose logs --since "$started" signals 2>&1 | grep collection_completed
 docker compose --profile check run --rm reader
 ```
 
-For **each** target, match the latest successful log `snapshot_id` with the ZIP
-`id`, time, name and engine. Require positive `collectors_success`, zero failures
-and `collection_status` of `ok`. Optional skips are normal. Missing or stale
-results fail the check. Inspect `docker compose logs signals` on failure.
+For **each** target, require `success` on its **latest** completion, positive
+`collectors_success` and zero failures. Match its `snapshot_id` to the ZIP `id`,
+time, name and engine. Require `collection_status` of `ok`. Optional skips are
+normal. Missing or stale results fail. Inspect `docker compose logs signals`.
 After edits run `docker compose up -d --force-recreate signals`. Keep both volumes.

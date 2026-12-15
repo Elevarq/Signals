@@ -435,7 +435,11 @@ directory after each collection cycle.
 
 ### Scheduled export to a directory (opt-in)
 
-The **destination is the switch**: set `export_dest` (env `SIGNALS_EXPORT_DEST`)
+In standalone `config.yaml`, set `export_max_files` beside `export_directory`
+to limit the newest ZIPs per target. The sample sets 168. Omitting the setting
+or using zero keeps all files. Repeat deliveries count toward the limit.
+
+In advanced `signals.yaml`, set `export_dest` (env `SIGNALS_EXPORT_DEST`)
 to a directory and Signals writes the latest snapshot for each database there
 after every collection cycle — and once immediately when it starts. No
 `export_dest` ⇒ pull-only (the default).

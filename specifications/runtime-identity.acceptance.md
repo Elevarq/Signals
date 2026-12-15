@@ -106,3 +106,8 @@ successful collection and a readable signed archive. Verify the identities,
 credential and store modes, consumer read access, restart, recreation and
 bounded export history. Never change an existing installation's retention
 unless its operator explicitly chooses a limit.
+
+TestStandaloneProjectIsolation exercises the documented new-install setup
+under an inherited Compose project name. Fresh directories with the same
+basename must never select the same volumes. Repeating the setup must
+preserve the first project's settings.

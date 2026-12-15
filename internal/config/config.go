@@ -957,6 +957,9 @@ func applyEnvOverrides(cfg *Config) error {
 	if n, ok, err := parseEnvInt("SIGNALS_EXPORT_MAX_FILES"); err != nil {
 		return err
 	} else if ok {
+		if n < 0 {
+			return fmt.Errorf("SIGNALS_EXPORT_MAX_FILES must be a nonnegative integer")
+		}
 		cfg.Signals.ExportMaxFiles = n
 	}
 	// File takes precedence over the raw env var when both are set —
