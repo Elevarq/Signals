@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: Release version the candidate was built as (e.g. v2.0.0-beta.4)
+        description: Exact build artifact version (no leading v), e.g. 2.0.0-beta.4
         required: true
       image_digest:
         description: Candidate image digest (sha256:... or name@sha256:...)

@@ -86,7 +86,15 @@ gate's own contract or the aggregate.
   signature (cosign). It never rebuilds, recompiles, regenerates the SBOM, or
   repackages the chart; every published artifact is verified to resolve to the
   exact qualified digest, and the build run distributed is bound to the decision's
-  candidate (`build_run_id`).
+  candidate (`build_run_id`). Qualification dispatch describes the exact
+  unprefixed version used by the build artifact. Generate release notes only
+  after the chart and GHCR verification steps succeed. Docker Hub is required
+  unless explicitly disabled (#499). Advertise its release tag only after a
+  successful mirror, signing and verification. Before rendering, independently
+  resolve each advertised container tag to its top-level registry digest and
+  compare with the qualified digest. A child digest match cannot satisfy this
+  check. Missing evidence, mismatches and registry errors stop publication of
+  the release notes.
 - **RQ-R009** — No alternative production publication path. Across ALL workflows,
   the qualification decision is the single authoritative release-acceptance
   contract: `release.yml` production publish is retired (fail-closed
