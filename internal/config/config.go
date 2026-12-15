@@ -731,6 +731,15 @@ func Load(path string) (Config, error) {
 		return cfg, err
 	}
 
+	if err := resolveDefaultsAndDurations(&cfg); err != nil {
+		return cfg, err
+	}
+	return cfg, nil
+}
+
+// resolveDefaultsAndDurations is the file-only part of the Load tail. Planning
+// shares it without loading ambient overrides or reading token files.
+func resolveDefaultsAndDurations(cfg *Config) error {
 	// ECONN-R001: fill an unset port with the engine-aware default for EVERY
 	// target (YAML and env), so the resolved target carries a truthful port and
 	// YAML/env produce equivalent connection settings for equivalent values. An
@@ -741,11 +750,7 @@ func Load(path string) (Config, error) {
 		}
 	}
 
-	if err := parseDurations(&cfg); err != nil {
-		return cfg, err
-	}
-
-	return cfg, nil
+	return parseDurations(cfg)
 }
 
 // parseEnvInt returns the parsed integer for the given SIGNALS_* env

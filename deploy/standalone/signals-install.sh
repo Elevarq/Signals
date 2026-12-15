@@ -24,7 +24,14 @@
 set -eu
 
 CDPATH=''  # guard against an exported CDPATH altering `cd`
-INSTALL_DIR=$(cd -- "$(dirname -- "$0")" && pwd)
+# Keep trailing newlines visible to the mount path check. Command substitution
+# would otherwise strip them and could select a different configuration.
+case "$0" in
+	*/*) script_dir=${0%/*}/ ;;
+	*) script_dir=. ;;
+esac
+INSTALL_DIR=$(cd -- "${script_dir}" && printf '%s/' "$PWD")
+INSTALL_DIR=${INSTALL_DIR%/}
 CONFIG="${INSTALL_DIR}/config.yaml"
 STATE_DIR="${INSTALL_DIR}/.signals"
 COMPOSE="${STATE_DIR}/docker-compose.yml"
@@ -63,6 +70,9 @@ validate_identity() {
 }
 
 require_tooling() {
+	case "${INSTALL_DIR}" in
+		*[!A-Za-z0-9._/-]* | *..*) die "Unsafe install directory. Use only letters, digits, dot, underscore, slash and hyphen, without .." ;;
+	esac
 	command -v docker >/dev/null 2>&1 || die "Docker is required but not found on PATH."
 	if ! docker compose version >/dev/null 2>&1; then
 		die "The Docker Compose plugin is required (docker compose). Install it and retry."
@@ -96,7 +106,7 @@ require_tooling() {
 # crafted name can never escape the credentials volume or the helper container.
 valid_ref() {
 	case "$1" in
-		*[!A-Za-z0-9._-]* | "" | . | ..) return 1 ;;
+		*[!A-Za-z0-9._-]* | "" | . | *..*) return 1 ;;
 		*) return 0 ;;
 	esac
 }
@@ -128,10 +138,10 @@ cred_exists() {
 # ever modified (INV-CIM-02).
 preflight_probes() {
 	for ca in ${SIGNALS_PLAN_CA_FILES}; do
-		[ -e "${ca}" ] || die "CA file ${ca} does not exist on this host. Fix the path in config.yaml (defaults.ca_file / ca_file). Nothing was started."
+		[ -f "${ca}" ] || die "CA file ${ca} must be a regular file on this host. Fix the path in config.yaml (defaults.ca_file / ca_file). Nothing was started."
 		if ! docker run --rm --entrypoint sh -u "${SIGNALS_UID}:${SIGNALS_GID}" --group-add "${ELEVARQ_SHARE_GID}" \
 			-v "${ca}:${ca}:ro" "${IMAGE}" \
-			-c 'test -r "$1"' _ "${ca}" >/dev/null 2>&1; then
+			-c 'test -f "$1" && test -r "$1"' _ "${ca}" >/dev/null 2>&1; then
 			die "CA file ${ca} is not readable by the Signals runtime identity (uid ${SIGNALS_UID}).
 Fix (an administrator adjusts YOUR file; Signals never changes it): grant read, e.g. chmod o+r '${ca}'.
 Nothing was started."
@@ -342,6 +352,8 @@ cmd_set_credential() {
 	ref="${1:-}"
 	[ -n "${ref}" ] || die "usage: ./signals-install.sh set-credential <reference>"
 	require_tooling
+	valid_ref "${ref}" || die "unsafe credential reference"
+	read_plan
 	ensure_volumes
 	provision_credential "${ref}"
 	if [ -f "${COMPOSE}" ]; then

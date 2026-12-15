@@ -2,8 +2,10 @@ package config
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -52,12 +54,12 @@ type customerDefaults struct {
 }
 
 type customerDatabase struct {
-	Name     string `yaml:"name"`
-	Engine   string `yaml:"engine"`
-	Host     string `yaml:"host"`
-	Port     int    `yaml:"port"`
-	Database string `yaml:"database"`
-	Username string `yaml:"username"`
+	Name     string    `yaml:"name"`
+	Engine   string    `yaml:"engine"`
+	Host     string    `yaml:"host"`
+	Port     yaml.Node `yaml:"port"`
+	Database string    `yaml:"database"`
+	Username string    `yaml:"username"`
 	// Credential names an installer-provisioned credential; defaults to Name
 	// (CCF-R004). Never a secret value (INV-CCF-02).
 	Credential string `yaml:"credential"`
@@ -66,10 +68,10 @@ type customerDatabase struct {
 	// TLS opts this target out of TLS when EXPLICITLY false (CCF-R009, #1028):
 	// the connection is UNENCRYPTED (sslmode=disable, never negotiating TLS),
 	// permitted in every environment including prod, and always accompanied by
-	// a non-blocking security warning. A pointer so that omitted (nil) and an
+	// a non-blocking security warning. An omitted value and an
 	// explicit `tls: true` are both the secure verify-full default; nothing in
 	// between is expressible. Contradicts a per-target ca_file (hard error).
-	TLS *bool `yaml:"tls"`
+	TLS yaml.Node `yaml:"tls"`
 
 	// Advanced authentication passthrough (optional). When any of these is set,
 	// that auth method is used and the `credential:` default does not apply
@@ -84,6 +86,34 @@ type customerDatabase struct {
 	GCPImpersonateServiceAccount string `yaml:"gcp_impersonate_service_account"`
 	SSLCert                      string `yaml:"sslcert"`
 	SSLKey                       string `yaml:"sslkey"`
+}
+
+// endpoint validates the YAML scalars before conversion. Decoding straight
+// into int truncates floating point values, and a bool also accepts YAML 1.1
+// strings such as "off". Neither coercion may change the connection.
+func (d customerDatabase) endpoint() (port int, tlsDisabled bool, err error) {
+	p := &d.Port
+	if p.Kind == yaml.AliasNode {
+		p = p.Alias
+	}
+	if p.Kind != 0 {
+		n, parseErr := strconv.ParseUint(p.Value, 10, 16)
+		if p.Kind != yaml.ScalarNode || p.ShortTag() != "!!int" || parseErr != nil {
+			return 0, false, fmt.Errorf("config.yaml line %d: database %q port must be a decimal integer in 1–65535 or 0 for the engine default", d.Port.Line, d.Name)
+		}
+		port = int(n)
+	}
+	f := &d.TLS
+	if f.Kind == yaml.AliasNode {
+		f = f.Alias
+	}
+	if f.Kind != 0 {
+		if f.Kind != yaml.ScalarNode || f.ShortTag() != "!!bool" || (!strings.EqualFold(f.Value, "true") && !strings.EqualFold(f.Value, "false")) {
+			return 0, false, fmt.Errorf("config.yaml line %d: database %q tls must be true or false", d.TLS.Line, d.Name)
+		}
+		tlsDisabled = strings.EqualFold(f.Value, "false")
+	}
+	return port, tlsDisabled, nil
 }
 
 // hasAdvancedAuth reports whether the target supplies an explicit credential
@@ -153,6 +183,21 @@ func isFacadeContent(data []byte) bool {
 	return hasDatabases
 }
 
+// The YAML decoder can quote a supplied scalar in an error. Report only the
+// location and unknown field, since the same errors reach stderr and logs.
+var yamlLocation = regexp.MustCompile(`(?m)^(?:yaml: |  )?line ([0-9]+): (?:field ([A-Za-z0-9_.-]+) not found in type )?`)
+
+func customerYAMLError(err error) error {
+	m := yamlLocation.FindStringSubmatch(err.Error())
+	if m == nil {
+		return fmt.Errorf("config.yaml: invalid YAML, expected one customer configuration document")
+	}
+	if m[2] != "" {
+		return fmt.Errorf("config.yaml line %s: unknown field %q", m[1], m[2])
+	}
+	return fmt.Errorf("config.yaml line %s: check YAML syntax, field types and duplicate keys", m[1])
+}
+
 // loadCustomerConfig parses a customer config.yaml into the in-memory Config
 // (CCF-R002). It strict-decodes (fail-loud on unknown/misspelled fields,
 // CCF-R006), validates required fields naming the offending target (CCF-R006),
@@ -166,8 +211,10 @@ func loadCustomerConfig(data []byte) (Config, error) {
 	dec := yaml.NewDecoder(strings.NewReader(string(data)))
 	dec.KnownFields(true)
 	if err := dec.Decode(&cc); err != nil {
-		return cfg, fmt.Errorf("parse config.yaml: %w — reject unknown/misspelled fields; "+
-			"the customer schema is specifications/customer-config-facade.md", err)
+		return cfg, customerYAMLError(err)
+	}
+	if err := dec.Decode(&yaml.Node{}); err != io.EOF {
+		return cfg, fmt.Errorf("config.yaml: expected exactly one YAML document, remove trailing documents or invalid YAML")
 	}
 
 	if err := validateCustomer(cc); err != nil {
@@ -200,7 +247,10 @@ func loadCustomerConfig(data []byte) (Config, error) {
 		// on an unencrypted connection); a GLOBAL defaults.ca_file is not — it
 		// simply does not apply to the opted-out target, so mixed TLS and
 		// non-TLS targets coexist in one config.yaml.
-		tlsDisabled := d.TLS != nil && !*d.TLS
+		port, tlsDisabled, err := d.endpoint()
+		if err != nil {
+			return cfg, err
+		}
 		if tlsDisabled && strings.TrimSpace(d.CAFile) != "" {
 			return cfg, fmt.Errorf("config.yaml: database %q sets both tls: false and ca_file — contradictory: "+
 				"tls: false is an unencrypted connection, so a CA cannot apply; remove one of the two", d.Name)
@@ -218,7 +268,7 @@ func loadCustomerConfig(data []byte) (Config, error) {
 		t := TargetConfig{
 			Name:    d.Name,
 			Host:    d.Host,
-			Port:    d.Port,
+			Port:    port,
 			DBName:  d.Database,
 			User:    d.Username,
 			Engine:  d.Engine,
@@ -260,7 +310,7 @@ func loadCustomerConfig(data []byte) (Config, error) {
 		// target name and resolves to the installer-provisioned password file. The
 		// facade stores only the reference path, never a secret value (INV-CCF-02).
 		if !d.hasAdvancedAuth() {
-			ref := strings.TrimSpace(d.Credential)
+			ref := d.Credential
 			if ref == "" {
 				ref = d.Name
 			}
@@ -270,7 +320,57 @@ func loadCustomerConfig(data []byte) (Config, error) {
 		cfg.Targets = append(cfg.Targets, t)
 	}
 
+	if err := validateCustomerMounts(cfg); err != nil {
+		return DefaultConfig(), err
+	}
 	return cfg, nil
+}
+
+// CCF-R007. Compose can silently replace a mount at an identical target.
+// Nested mounts can also expose private files in a writable exchange.
+// Compare container paths, without following symlinks on the planning host.
+func validateCustomerMounts(cfg Config) error {
+	const configDir = "/etc/signals"
+	store := filepath.Dir(cfg.Database.Path)
+	exchange := customerMountPath(cfg.Signals.ExportDest)
+	if overlapsMount(exchange, store, CredentialMountDir, configDir) {
+		return fmt.Errorf("config.yaml: export_directory overlaps private storage, credentials or configuration, choose a separate directory such as /srv/signals/exchange")
+	}
+	for _, t := range cfg.Targets {
+		if t.SSLRootCertFile == "" {
+			continue
+		}
+		ca := customerMountPath(t.SSLRootCertFile)
+		if overlapsMount(ca, store, CredentialMountDir, configDir+"/"+CustomerConfigBasename, configDir+"/"+AdvancedConfigBasename, exchange) {
+			return fmt.Errorf("config.yaml: database %q ca_file overlaps private storage, credentials, configuration files or export_directory, choose a separate CA file", t.Name)
+		}
+	}
+	return nil
+}
+
+func customerMountPath(p string) string {
+	p = filepath.Clean(p)
+	// The image links /var/run to /run.
+	if p == "/var/run" || strings.HasPrefix(p, "/var/run/") {
+		return strings.TrimPrefix(p, "/var")
+	}
+	return p
+}
+
+func overlapsMount(p string, mounts ...string) bool {
+	for _, m := range mounts {
+		if p == m || p == "/" || m == "/" || strings.HasPrefix(p, m+"/") || strings.HasPrefix(m, p+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// Validate the original filename before filepath.Join can collapse it.
+var credRefPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+
+func validCredentialRef(ref string) bool {
+	return ref != "." && !strings.Contains(ref, "..") && credRefPattern.MatchString(ref)
 }
 
 // validateCustomer enforces the facade's required-field rules, naming the
@@ -292,6 +392,12 @@ func validateCustomer(cc customerConfig) error {
 		}
 		if strings.TrimSpace(d.Name) == "" {
 			return fmt.Errorf("config.yaml: %s is missing the required field 'name'", where)
+		}
+		if !validCredentialRef(d.Name) {
+			return fmt.Errorf("config.yaml: databases[%d].name must match [A-Za-z0-9._-]+ and must not be . or contain two consecutive dots", i)
+		}
+		if d.Credential != "" && !validCredentialRef(d.Credential) {
+			return fmt.Errorf("config.yaml: database %q credential must match [A-Za-z0-9._-]+ and must not be . or contain two consecutive dots", d.Name)
 		}
 		if _, dup := seen[d.Name]; dup {
 			return fmt.Errorf("config.yaml: duplicate database name %q", d.Name)
