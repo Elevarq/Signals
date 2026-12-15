@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -159,6 +160,11 @@ func NewScheduledExporter(b snapshotSource, dest, instanceID string, now func() 
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
+	// Match EnsureExportDir and filepath.Join when opening, listing, and
+	// removing entries, including a symlink followed by a parent component.
+	if dest != "" {
+		dest = filepath.Clean(dest)
+	}
 	return &ScheduledExporter{builder: b, dest: dest, instanceID: instanceID, now: now, logf: logf}
 }
 
@@ -215,8 +221,13 @@ func (e *ScheduledExporter) pruneTarget(targetID int64) {
 	}
 	prefix := e.exportPrefix(targetID)
 	var cutoff time.Time
-	if e.retentionDays > 0 {
+	// A day count too large for a duration must never wrap the cutoff
+	// into the future and erase the just-published export.
+	ageLimit := e.retentionDays > 0 && e.retentionDays <= int(math.MaxInt64/(24*time.Hour))
+	if ageLimit {
 		cutoff = e.now().Add(-time.Duration(e.retentionDays) * 24 * time.Hour)
+	} else if e.retentionDays > 0 {
+		e.logf("scheduled export: retention age exceeds duration range, applying count limit only", "days", e.retentionDays)
 	}
 	// ReadDir sorts by name, so walk backwards from the newest archive.
 	count := 0
@@ -244,7 +255,7 @@ func (e *ScheduledExporter) pruneTarget(targetID int64) {
 		}
 		count++
 		overCount := e.maxFiles > 0 && count > e.maxFiles
-		expired := e.retentionDays > 0 && info.ModTime().Before(cutoff)
+		expired := ageLimit && info.ModTime().Before(cutoff)
 		if !overCount && !expired {
 			continue
 		}
