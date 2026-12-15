@@ -279,13 +279,22 @@ carries snapshot data, the metadata shall additionally include the
 ### Export Scope
 
 **SIGNALS-R084**: The default export scope is the **latest run of
-each collector per active target**. An `signalsctl export` invocation with
+each collector per active target and source**. A `signalsctl export` invocation with
 no selector flags shall package, for each target with at least one
 recorded collector run, the most recent run of every collector that
-has ever run against that target — the row in `query_runs` with the
+has run against that source — the row in `query_runs` with the
 largest `collected_at` for each distinct `(target_id, query_id)` pair —
 together with the snapshots those runs belong to. Targets that have
 never produced a recorded run are omitted from the default export.
+
+Before ranking runs, determine each enabled target's source from the
+newest stored snapshot by `collected_at`, then snapshot ID. Include only
+runs joined to that target's snapshots with the same captured host, port,
+database, username (R094.1) and engine (MERC-R009). An empty legacy engine
+means PostgreSQL. A changed target row cannot reactivate history from an
+earlier source before its next collection. A legacy snapshot with no source
+fields may match only other such snapshots for the manual default. Explicit
+historical selectors keep their original scope (#1041).
 
 This rule replaces both the v0.3.x default that aggregated every
 snapshot into a single ZIP and the interim "latest completed snapshot

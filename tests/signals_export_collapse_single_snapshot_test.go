@@ -31,8 +31,12 @@ func seedMixedCadenceOneTarget(t *testing.T, store *db.DB) {
 		t.Fatalf("first UpsertTarget returned id=%d, want 1", id)
 	}
 
-	snapOld := db.Snapshot{ID: "snap-O", TargetID: 1, CollectedAt: "2026-04-25T10:00:00Z", PGVersion: "PostgreSQL 19.0", Payload: json.RawMessage(`{}`)}
-	snapNew := db.Snapshot{ID: "snap-N", TargetID: 1, CollectedAt: "2026-04-25T12:00:00Z", PGVersion: "PostgreSQL 19.0", Payload: json.RawMessage(`{}`)}
+	snapOld := db.Snapshot{ID: "snap-O", TargetID: 1,
+		SourceHost: "host-a", SourcePort: 5432, SourceDB: "postgres", SourceUser: "elevarq",
+		CollectedAt: "2026-04-25T10:00:00Z", PGVersion: "PostgreSQL 19.0", Payload: json.RawMessage(`{}`)}
+	snapNew := db.Snapshot{ID: "snap-N", TargetID: 1,
+		SourceHost: "host-a", SourcePort: 5432, SourceDB: "postgres", SourceUser: "elevarq",
+		CollectedAt: "2026-04-25T12:00:00Z", PGVersion: "PostgreSQL 19.0", Payload: json.RawMessage(`{}`)}
 
 	mkRun := func(snap db.Snapshot, queryID string) (db.QueryRun, db.QueryResult) {
 		run := db.QueryRun{

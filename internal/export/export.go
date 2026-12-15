@@ -632,39 +632,36 @@ func (b *Builder) resolveScope(opts Options) (*exportScope, error) {
 		if err != nil {
 			return nil, fmt.Errorf("snapshots for latest runs: %w", err)
 		}
+	}
 
-		// SE-R017 (#865): collapse the latest-per-collector run set under a
-		// single snapshot so the auto-delivered artifact is single-snapshot
-		// (one distinct snapshot_id in query_runs.ndjson) and the Analyzer
-		// analyzes it instead of classifying it history_only. Full collector
-		// coverage is preserved — only the snapshot_id the runs are grouped
-		// under changes, to the newest snapshot. No-op when the run set
-		// already spans at most one snapshot.
-		if opts.CollapseToLatestSnapshot && len(snaps) > 1 {
+	// Check the original snapshots before any SE-R017 regrouping erases
+	// their individual identities. Even one target can change engine (#1041).
+	scope.snapshots = snaps
+	if err := scope.assertSingleEngine(); err != nil {
+		return nil, err
+	}
+	if opts.CollapseToLatestSnapshot && scope.runScope == "latest-per-collector" {
+		// Never infer an automatic delivery's source from the mutable
+		// targets row. A retarget in progress, an unbackfilled legacy
+		// snapshot or an unscoped request cannot identify one current DB.
+		if _, ok := scopeSourceIdentity(scope); !ok || opts.TargetID <= 0 {
+			return nil, errors.New("cannot collapse export: expected one target with a known current source")
+		}
+		if len(snaps) > 1 {
+			// Keep every cadence's latest run and its own collected_at.
+			// Only regroup the runs under the newest snapshot for analysis.
 			newest := newestSnapshot(snaps)
 			for i := range scope.runSet {
 				scope.runSet[i].SnapshotID = newest.ID
 			}
-			snaps = []db.Snapshot{newest}
+			scope.snapshots = []db.Snapshot{newest}
 			scope.runScope = "latest-per-collector-collapsed"
 		}
 	}
 
-	scope.snapshots = snaps
-	scope.snapshotIDs = make(map[string]bool, len(snaps))
-	for _, s := range snaps {
+	scope.snapshotIDs = make(map[string]bool, len(scope.snapshots))
+	for _, s := range scope.snapshots {
 		scope.snapshotIDs[s.ID] = true
-	}
-
-	// #622 (MERC-R009/INV-MERC-04): a report must truthfully represent ONE
-	// engine. Explicit TargetID/SnapshotID scopes are inherently single-target
-	// (one engine), but an unscoped default/--all scope can aggregate snapshots
-	// from multiple targets. If the resolved scope spans >1 engine, reject it —
-	// metadata/catalog identity is derived from the first snapshot (engineOf),
-	// so emitting a mixed scope would make a false single-engine claim. A
-	// homogeneous scope (incl legacy PostgreSQL / single-target) passes.
-	if err := scope.assertSingleEngine(); err != nil {
-		return nil, err
 	}
 
 	// Selector scopes draw their run set from the resolved snapshots;
