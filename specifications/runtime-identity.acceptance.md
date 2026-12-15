@@ -111,3 +111,13 @@ TestStandaloneProjectIsolation exercises the documented new-install setup
 under an inherited Compose project name. Fresh directories with the same
 basename must never select the same volumes. Repeating the setup must
 preserve the first project's settings.
+
+### TC-RID-G5 (#1039, #1042)
+
+With a real target and an existing autonomous delivery, explicitly request
+a collection in the disposable storage fixture. Require a successful event
+with a positive collector count for that exact request. A different UID
+must read the published ZIP containing that snapshot and joined results.
+Reject a command that prints usage, dropped requests, only skipped queries,
+a previous archive and mismatched payloads. The local cross-UID check alone
+does not qualify NFS or SMB server-side identity isolation.
