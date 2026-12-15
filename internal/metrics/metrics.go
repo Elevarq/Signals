@@ -338,6 +338,7 @@ func (m *Registry) SetCircuitState(target, activeState string, allStates []strin
 // — a constant slice here so the metrics consumer guide and the
 // code reference one source (issue #93).
 var CollectionFailureReasons = []string{
+	"no_successful_collectors",
 	"connect_error",
 	"version_unsupported",
 	"timeout_setup",
@@ -373,6 +374,8 @@ var CollectorFailedReasons = []string{
 // the docs previously omitted the three privilege runtime reasons, so alerts on
 // them saw empty series.
 var CollectorSkippedReasons = []string{
+	"permission_denied",
+	"connection_lost",
 	"version_unsupported",
 	"extension_missing",
 	"config_disabled",

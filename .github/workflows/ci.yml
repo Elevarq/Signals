@@ -203,6 +203,12 @@ jobs:
           -run TestIntegration_BudgetExhaustionMidQuery
           ./internal/collector/
 
+      - name: Verify permission-only failures and recovery with pg_monitor
+        run: >
+          go test -tags integration -race -count=1 -v
+          -run TestIntegration_CyclePermissionSkips
+          ./internal/collector/
+
   # TimescaleDB live qualification (#895): the PostgreSQL collectors + the
   # timescaledb extension gate (R114/R115) run against a pinned TimescaleDB
   # service container. SIGNALS_REQUIRE_TSDB=1 makes a missing DSN a hard failure

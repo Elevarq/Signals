@@ -634,8 +634,8 @@ assert_collections_clean() {
   # collectors_failed=0 (observed in the first CI run), so checking
   # collectors_failed alone would pass a dead connection. Require
   # status == "success" (cycleStatus's only clean value — "partial" means a
-  # collector failed or the budget ran out) AND collectors_total > 0 AND
-  # collectors_failed == 0.
+  # collector failed or the budget ran out), at least one success, zero
+  # failures and a complete accounting of successes and skips (#1042).
   #
   # ANCHORING: an optional second arg is a UTC instant; only events at/after
   # it count (docker logs --since). REQUIRED after a restart: `docker compose
@@ -668,15 +668,18 @@ if missing:
     print("missing collection_completed for: %s" % ", ".join(missing))
     sys.exit(1)
 def clean(d):
+    total, success, failed, skipped = (d.get("collectors_" + k)
+                                      for k in ("total", "success", "failed", "skipped"))
     return (d.get("status") == "success"
-            and d.get("collectors_total", 0) > 0
-            and d.get("collectors_failed", -1) == 0)
+            and all(type(n) is int and n >= 0 for n in (total, success, failed, skipped))
+            and success > 0 and failed == 0 and success + skipped == total)
 bad = [t for t in want if not clean(last[t])]
 if bad:
     for t in bad:
-        print("target %s: status=%s collectors_total=%s collectors_failed=%s" % (
+        print("target %s: status=%s collectors_total=%s collectors_success=%s collectors_failed=%s collectors_skipped=%s" % (
             t, last[t].get("status"), last[t].get("collectors_total"),
-            last[t].get("collectors_failed")))
+            last[t].get("collectors_success"), last[t].get("collectors_failed"),
+            last[t].get("collectors_skipped")))
     sys.exit(1)
 print("all 4 targets: latest cycle clean (status ok, collectors ran, 0 failed)")
 ')"; then
