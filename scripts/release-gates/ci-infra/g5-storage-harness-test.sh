@@ -39,7 +39,8 @@ fi
 
 # TC-RID-G5. Bare "collect" prints help and returns zero. Require a real
 # command and match successful evidence with the actual delivered snapshot.
-if grep -q 'signalsctl .*collect now --force' <<<"$code" && grep -q 'g5-current.py' <<<"$code"; then
+if grep -q 'signalsctl .*collect now --force' <<<"$code" && grep -q 'g5-current.py' <<<"$code" &&
+   grep -q 'scheduled export written' <<<"$code"; then
   ok "G5 checks the requested collection against its delivered ZIP"
 else
   bad "G5 accepts help output or a previous delivery"

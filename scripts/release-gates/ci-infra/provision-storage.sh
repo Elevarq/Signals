@@ -123,6 +123,18 @@ signals_export_onto() {
     docker rm -f "${cname}" >/dev/null 2>&1 || true
     return 1
   fi
+  # API readiness can precede initial delivery. Wait for its completion
+  # callback before forcing another cycle. In-flight deliveries coalesce.
+  local baseline=""
+  for _ in $(seq 1 20); do
+    if docker logs "${cname}" 2>&1 | grep -F '"msg":"scheduled export written"' >/dev/null &&
+       sudo -u g5consumer sh -ec 'set -- "$1"/*.zip; test -r "$1"' _ "$dir"; then
+      baseline=1
+      break
+    fi
+    sleep 2
+  done
+  [ -n "$baseline" ] || { echo "G5[$name]: no completed initial delivery" >&2; return 1; }
   # #950: the LEAST-PRIV signals_ro target is declared in the MOUNTED config with
   # password_env=PGPW — the product-supported credential source. candidate
   # add-target REJECTS a DSN-embedded password (CONNECT-FC006), so registration is

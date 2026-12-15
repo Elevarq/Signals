@@ -40,9 +40,13 @@ def find_export(directory, snapshot):
             runs = [json.loads(row) for row in archive.read("query_runs.ndjson").splitlines()]
             results = [json.loads(row) for row in archive.read("query_results.ndjson").splitlines()]
             succeeded = {r["id"] for r in runs if r["status"] == "success"}
-            if (not succeeded or {r["snapshot_id"] for r in runs} != {snapshot} or
+            current = {r["id"] for r in runs if r["status"] == "success" and
+                       r["collected_at"] == snap["collected_at"]}
+            if (not current or len({r["id"] for r in runs}) != len(runs) or
+                    {r["target_id"] for r in runs} != {snap["target_id"]} or
+                    {r["snapshot_id"] for r in runs} != {snapshot} or
                     {r["run_id"] for r in results} != succeeded or len(results) != len(succeeded) or
-                    not any(r["payload"] for r in results)):
+                    not any(r["payload"] for r in results if r["run_id"] in current)):
                 raise ValueError("G5 archive is empty or has inconsistent run and result IDs")
             return file
     return None
