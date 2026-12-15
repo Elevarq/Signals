@@ -21,7 +21,7 @@ TOKEN="dev-local-only-replace-in-prod-32chars"   # matches examples/docker-compo
 BASE="http://localhost:8081"
 OUT="${OUT:-$HERE/signals-snapshot.zip}"
 
-dc() { docker compose -f "$COMPOSE" "$@"; }
+dc() { docker compose -p signals-demo -f "$COMPOSE" "$@"; }
 
 if [ "${1:-}" = "--down" ]; then dc down -v; echo "stack down."; exit 0; fi
 

@@ -9,7 +9,7 @@
 # docs/security/access-control.md.
 #
 # Start Elevarq Signals alongside a PostgreSQL 16 instance:
-#   docker compose -f examples/docker-compose.yml up -d
+#   docker compose -p signals-demo -f examples/docker-compose.yml up -d
 #
 # Trigger a collection (dev-only token shown):
 #   curl -X POST http://localhost:8081/collect/now \
@@ -18,6 +18,8 @@
 # Export snapshots:
 #   curl -o snapshot.zip http://localhost:8081/export \
 #     -H "Authorization: Bearer dev-local-only-replace-in-prod-32chars"
+
+name: signals-demo
 
 services:
   signals:
@@ -42,9 +44,9 @@ services:
       SIGNALS_ALLOW_INSECURE_PG_TLS: "true"
       SIGNALS_ENV: dev
     ports:
-      - "8081:8081"
+      - "127.0.0.1:8081:8081"
     volumes:
-      - signals-data:/data
+      - demo-data:/data
     depends_on:
       postgres:
         condition: service_healthy
@@ -59,7 +61,7 @@ services:
       POSTGRES_PASSWORD: postgres_pass
       POSTGRES_DB: postgres
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - ./init.sql:/docker-entrypoint-initdb.d/init.sql
     healthcheck:
@@ -69,4 +71,4 @@ services:
       retries: 5
 
 volumes:
-  signals-data:
+  demo-data:

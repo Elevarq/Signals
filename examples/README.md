@@ -13,6 +13,12 @@ Deployment templates and reference configurations.
 
 ---
 
+Keep trials on a disposable host. Reserve the `signals-demo` project for
+these examples. They use public development credentials and local ports
+5432 and 8081. Teardown removes the demo volumes. An older trial may still
+share the `examples` project with a real deployment. Protect that project
+and its volumes before migrating anything.
+
 ## One-command snapshot (repeatable)
 
 The fastest way to get a real snapshot from the current code and eyeball
@@ -37,7 +43,7 @@ inspect it with [`snapshot-inspection/`](snapshot-inspection/README.md).
 Self-contained. PG password is in the compose file, database lives in a
 volume. Good for "does it work on my machine" validation.
 
-    docker compose -f examples/docker-compose.yml up -d
+    docker compose -p signals-demo -f examples/docker-compose.yml up -d
 
     # Trigger a collection:
     curl -X POST http://localhost:8081/collect/now \
@@ -49,7 +55,7 @@ volume. Good for "does it work on my machine" validation.
 
 Teardown and wipe:
 
-    docker compose -f examples/docker-compose.yml down -v
+    docker compose -p signals-demo -f examples/docker-compose.yml down -v
 
 ---
 
