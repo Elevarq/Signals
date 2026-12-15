@@ -22,7 +22,7 @@ is missing or differs from your build. Use the default UID and GID 10001 or
 set `SIGNALS_UID` and `SIGNALS_GID` to your non-root numeric IDs before init.
 Choose a dedicated `ELEVARQ_SHARE_GID` (default 2000) for exchange access.
 The example retains the newest 168 ZIPs per target in a new Docker volume.
-Adjust `SIGNALS_EXPORT_MAX_FILES` before startup if you need longer history.
+For bind mounts or retention settings see [optional storage](STORAGE.md).
 
 ## 2. Create monitoring logins
 In an admin **psql** session on each new PostgreSQL cluster, run the following.
@@ -66,7 +66,7 @@ Check that the plan lists all three targets. Enter the passwords when prompted.
 Stop on any error. Keep reader UID 23001 distinct from the writer.
 
 ```bash
-set +x
+set +x; unset secret
 for name in pg-primary pg-reporting mysql-orders; do
   IFS= read -rs -p "Password for $name: " secret && echo && test -n "$secret" &&
     printf '%s' "$secret" > "credentials/$name" || { unset secret; echo "Password required" >&2; false; }

@@ -1,6 +1,7 @@
 """Linux CI only. Execute the customer fences, then independently inspect evidence."""
 import datetime
 import hashlib
+import ipaddress
 import io
 import json
 import os
@@ -24,11 +25,12 @@ def require(value, message):
         raise RuntimeError(message)
 
 
-source = Path(__file__).resolve().parents[3] / "deploy/standalone"
+source = Path(os.environ["SIGNALS_TEST_KIT"]).resolve(strict=True)
 work, image, host, pg1, pg2, mysql, p1, p2, myport, ca = sys.argv[1:]
 inputs = {"pg-primary": ("postgresql", p1, "postgres"),
           "pg-reporting": ("postgresql", p2, "postgres"),
           "mysql-orders": ("mysql", myport, "mysql")}
+expected_image = run("docker", "image", "inspect", "--format", "{{.Id}}", image).strip()
 start = time.monotonic()
 os.umask(0o077)
 guide = (source / "INSTALL.md").read_text()
@@ -44,10 +46,13 @@ for container in (pg1, pg2):
         args += ["-c", line]
     run(*args, data=secret + "\n" + secret + "\n")
     secrets.append(secret)
-# Disposable, isolated CI server only. NAT addresses vary per Compose project.
+# Native Linux forwards the published port to the fixture through its
+# default bridge. Grant only the address the database sees, never a wildcard.
+client = str(ipaddress.ip_address(run("docker", "inspect", "--format",
+    "{{.NetworkSettings.Networks.bridge.Gateway}}", mysql).strip()))
 row = run("docker", "exec", "-i", mysql, "sh", "-ec",
           'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot -NBr',
-          data=mysql_sql.replace("192.0.2.10", "%"))
+          data=mysql_sql.replace("192.0.2.10", client))
 secrets.append(row.splitlines()[0].split("\t")[2])
 require(all(secrets), "role password generation failed")
 
@@ -93,14 +98,9 @@ def verify_archive(blob, since):
 def exercise(uid, gid, share):
     project = "guide-" + uid + "-" + os.urandom(6).hex()
     directory = Path(work) / project
-    directory.mkdir()
+    shutil.copytree(source, directory)
     os.chdir(directory)
-    for name in ("INSTALL.md", "config.yaml", "docker-compose.yml", ".env.example"):
-        shutil.copyfile(source / name, name)
-    # Stand in for offline bundle assembly. Same local image for every service.
     env = Path(".env.example")
-    env.write_text(env.read_text().replace("SIGNALS_IMAGE=\n", "SIGNALS_IMAGE=" + image + "\n"))
-    Path("CHECKSUMS.txt").write_text(run("sha256sum", "INSTALL.md", "config.yaml", "docker-compose.yml", ".env.example"))
     require(not run("docker", "volume", "ls", "-q", "--filter", "name=" + project), "pre-existing storage")
     print(run("bash", "-ec", setup), flush=True)
     Path(".env").write_text(env.read_text().replace("UID=10001", "UID=" + uid)
@@ -131,6 +131,8 @@ def exercise(uid, gid, share):
         deadline = time.monotonic() + 190
         cid = run("docker", "compose", "ps", "-q", "signals").strip()
         require(cid, "Signals failed to start")
+        require(run("docker", "inspect", "--format", "{{.Image}}", cid).strip() == expected_image,
+                "running image differs from the built image")
         anchor = run("docker", "inspect", "--format", "{{.State.StartedAt}}", cid).strip()
         require(anchor and anchor != prior_start and (phase != "recreate" or cid != prior_cid), "no new process")
         prior_start, prior_cid = anchor, cid
@@ -208,3 +210,7 @@ def exercise(uid, gid, share):
 
 exercise("10001", "10001", "2000")
 exercise("4242", "4243", "7700")
+# The optional installer has its own isolated credentials later in this job.
+run("docker", "exec", "-i", mysql, "sh", "-ec",
+    'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot -NBr',
+    data=f"DROP USER 'signals_ro'@'{client}';")
