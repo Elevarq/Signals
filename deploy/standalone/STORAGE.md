@@ -65,7 +65,7 @@ COMPOSE_FILE=docker-compose.yml:compose.bind.yaml
 Run `docker compose --profile init --profile check config`. Expect that exact
 path on Signals and a read-only mount on the reader. The admin helper has
 no customer exchange bind. For existing storage, set
-`SIGNALS_EXPORT_MAX_FILES=0` unless the owner has chosen a pruning policy.
+`export_max_files: 0` in `config.yaml` unless the owner has chosen a pruning policy.
 
 ## Verify both identities before collecting
 
@@ -102,9 +102,12 @@ interval. Require a new ID per target each time, persistent history and an
 unchanged checksum for any retained archive. Keep the volumes and credential
 files on shutdown. Avoid `down -v`.
 
-The example limit applies per target to exports owned by this Signals instance.
-It counts files, including re-deliveries. Leave space for the local database,
-a staged archive and an in-progress transfer. Set retention before collecting.
+The sample `export_max_files: 168` applies per target to this instance's ZIPs.
+Omitting it or setting zero disables count-based pruning. A positive limit
+includes repeat deliveries. Reserve the `<instance>-t<target>-*.zip` names
+for Signals. Set retention before collecting and recreate the container
+after a change. Leave space for the local database, a staged archive and
+an in-progress transfer.
 
 ## Remote filesystems
 

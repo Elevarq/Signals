@@ -46,6 +46,7 @@ defaults:                       # optional block of cross-target defaults
   collection_interval: 1h       # optional; default 1h
 
 export_directory: /srv/shared/signals   # required; customer shared storage for snapshots
+export_max_files: 168                  # optional; per target, 0 or omitted keeps all ZIPs
 
 databases:                      # required; 1..N targets
   - name: pg-primary            # required; unique; the customer label (reports/exports)
@@ -161,6 +162,13 @@ never silently downgrades to plaintext.
   (TLS) target pointed at a plaintext-only server FAILS loud — and no
   encrypted-but-unverified mode is expressible in `config.yaml` (`tls` is
   true → verify-full or false → plaintext; nothing in between exists).
+- **CCF-R010** | Optional top-level `export_max_files` is a nonnegative decimal
+  integer. Reject malformed or negative counts during planning and loading.
+  Zero or omission leaves existing installations unlimited. The standalone
+  sample selects 168 files. After each successful delivery keep the newest N
+  ZIPs per target for this instance, counting repeat deliveries (#385).
+  The standalone Compose file leaves this choice to the customer file.
+  Explicit daemon environment overrides still take precedence (#1034).
 - **CCF-R006** | Strict, fail-loud parsing (extends CFG-R001): any unknown or
   misspelled field at any level of `config.yaml` is a hard error naming the
   offending key, and a missing required field (`export_directory`, or a

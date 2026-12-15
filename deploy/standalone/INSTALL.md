@@ -21,8 +21,8 @@ Check that `.env` names the approved public image by digest. Stop if the image
 is missing or differs from your build. Use the default UID and GID 10001 or
 set `SIGNALS_UID` and `SIGNALS_GID` to your non-root numeric IDs before init.
 Choose a dedicated `ELEVARQ_SHARE_GID` (default 2000) for exchange access.
-The example retains the newest 168 ZIPs per target in a new Docker volume.
-For bind mounts or retention settings see [optional storage](STORAGE.md).
+In `config.yaml`, `export_max_files: 168` keeps the newest 168 ZIPs per target.
+Use 0 to keep all files. For bind mounts see [optional storage](STORAGE.md).
 
 ## 2. Create monitoring logins
 In an admin **psql** session on each new PostgreSQL cluster, run the following.

@@ -178,6 +178,21 @@ the advanced path loads unchanged. **Expected:** Pass.
 
 ---
 
+### TC-CCF-13 — Per-target export count
+
+**Rule:** CCF-R010
+
+**Given** the supplied sample, both load and plan accept its explicit 168-file
+limit. **When** the limit is set to two and each target delivers three times,
+**then** retain the newest two ZIPs per target, counting repeat deliveries.
+Preserve unrelated files and another instance's exports. Check omitted, zero
+and explicit environment overrides. Reject negative and noninteger file
+counts before provisioning.
+
+test: TestCustomerExportMaxFiles, TestCustomerExportRetention
+
+---
+
 ### TC-CCF-09: no customer field names a container internal (invariant)
 
 **Rule:** CCF-R007, INV-CCF-01
