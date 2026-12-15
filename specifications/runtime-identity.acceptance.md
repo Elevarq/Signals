@@ -128,3 +128,12 @@ must read the published ZIP containing that snapshot and joined results.
 Reject a command that prints usage, dropped requests, only skipped queries,
 a previous archive and mismatched payloads. The local cross-UID check alone
 does not qualify NFS or SMB server-side identity isolation.
+
+### Compose entry points (#1031, RID-R008)
+
+TestStandaloneComposeEntryPoints checks the three repository entry points for
+the standalone guide, obsolete secret instructions and stale references.
+Render the two separate advanced examples with the existing published index
+and a qualification override. Preserve the independent G4 advanced Compose
+exercise. Run the unchanged customer guide on clean Linux with all three
+targets and verify fresh exports after recreation.

@@ -350,3 +350,45 @@ func TestStandaloneProjectIsolation(t *testing.T) {
 		}
 	}
 }
+
+// RID-R008 (#1031). The operational installation lives in the standalone
+// kit. Broken older entry points must not send customers to another recipe.
+func TestStandaloneComposeEntryPoints(t *testing.T) {
+	for _, file := range []string{"README.md", "examples/README.md", "docs/install/docker-compose.md"} {
+		b, err := os.ReadFile(filepath.Join("..", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := filepath.Dir(filepath.FromSlash(file))
+		link, err := filepath.Rel(dir, filepath.Join("deploy", "standalone", "INSTALL.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(b), "]("+filepath.ToSlash(link)+")") {
+			t.Errorf("%s must link to the standalone guide", file)
+		}
+		for _, stale := range []string{"v2.0.0-beta.4/examples/", "YOUR_MONITOR_PASSWORD", "pg_primary_password", "mysql_orders_password", "PG_PASSWORD=your_password"} {
+			if strings.Contains(string(b), stale) {
+				t.Errorf("%s has an obsolete installation step %q", file, stale)
+			}
+		}
+	}
+	for _, tc := range []struct{ file, service string }{
+		{"docker-compose.prod.yml", "signals"}, {"docker-compose.multi-instance.yml", "signals2"},
+	} {
+		b, err := os.ReadFile(filepath.Join("..", "examples", tc.file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cf composeFile
+		if err := yaml.Unmarshal(b, &cf); err != nil {
+			t.Fatal(err)
+		}
+		ref := cf.Services[tc.service].Image
+		// Published index verified against the existing Beta5 tag on 2026-12-14.
+		const published = "ghcr.io/elevarq/signals@sha256:2a53a42fed2432ef80dbc82d786e8d3a6326a80f70e9a0c79a38ca0b5688fbfe"
+		if ref != "${SIGNALS_IMAGE:-"+published+"}" {
+			t.Errorf("%s must accept the qualified image with a published digest as fallback, got %q", tc.file, ref)
+		}
+	}
+}
