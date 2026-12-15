@@ -176,3 +176,13 @@ may be produced. Check that qualification asks for the build artifact version
 without the leading v.
 
 test: TestPromoteReleaseNotes, TestQualifyVersionDescription
+
+### TC-RQ-10 — Verify each destination signature
+
+Use a local fake signer and verifier with the real signing wrapper. Fresh
+signing and a confirmed duplicate both require a valid signature at the exact
+destination digest. Reject a denied registry operation with 409 inside a
+digest, an unrelated HTTP conflict, a bare duplicate code and a missing or
+untrusted signature. No live signing or registry operations are involved.
+
+test: TestCosignIdempotent_DestinationVerification
