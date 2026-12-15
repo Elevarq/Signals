@@ -48,6 +48,21 @@ after requalifying G3 at v2 the set is `qualified`.
 
 ---
 
+### TC-RQ-03a — Mandatory evidence at promotion (#931)
+
+**Rule** RQ-R003 and RQ-R006
+
+Run the production consumer on a complete nine-gate decision. Verify it
+accepts the decision and allows a separately requalified gate. Keep the
+positive summary unchanged and independently drop each gate, change a
+result to skipped, neutral or failure, drop a declaration or duplicate one.
+Remove the evidence reference, provenance or inventory proof. Reject
+malformed and duplicate contract overrides. Attempt
+to replace the current contract version with an older one. Each invalid
+case must exit 2 with a reason specific to that check, including with no
+optional contract supplied. The trusted minimum must match the live
+qualification workflow. Exercise these cases in `promote-authz-negatives.sh`.
+
 ### TC-RQ-03: promotion consumes a qualified decision (normal)
 
 **Rule:** RQ-R003, RQ-R004, RQ-R005
@@ -91,12 +106,12 @@ and when explicit owner authorization is absent (promotion is never automatic).
 **Rule:** RQ-R006
 
 **Given:** a `qualified` decision whose per-gate provenance records
-`gate_contract_version` (e.g. G3=1).
+`gate_contract_version` (e.g. G3=2).
 
 **When:** `consume-decision.py --require-contract` runs.
 
 **Then:** promotion is authorized when the required contract versions match
-(G3=1) and REFUSED when a required version is not met (G3=2) — promotion is
+(G3=2) and REFUSED when a required version is not met (G3=3) — promotion is
 bound to evidence produced under the current gate contracts, not merely to a
 `qualified` verdict.
 

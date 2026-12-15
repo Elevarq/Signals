@@ -38,11 +38,55 @@ cat > "${work}/decision.ok.json" <<JSON
   "all_mandatory_satisfied": true,
   "candidate": {"image_digest": "ghcr.io/elevarq/signals@${IMG}", "chart_digest": "${CHART}",
                 "build_source_sha": "${SRC}", "build_run_id": "48664000000"},
-  "gates": {"G1": {"gate_contract_version": "1"}, "G2": {"gate_contract_version": "1"},
-            "G3": {"gate_contract_version": "1"}, "G4": {"gate_contract_version": "1"},
-            "G5": {"gate_contract_version": "1"}, "G6": {"gate_contract_version": "1"}}
+  "inventory_verified": true, "rejected_reasons": [],
+  "artifact_inventory_sha256": "$(printf 'f%.0s' {1..64})"
 }
 JSON
+# Use complete records, including a separately requalified G4. Exercise
+# the real CLI below with each contradiction in isolation (#931).
+python3 - "$work" "$here/../../../.github/workflows/qualify-candidate.yml" <<'PY' || exit 1
+import copy, json, pathlib, re, sys
+root = pathlib.Path(sys.argv[1])
+workflow = pathlib.Path(sys.argv[2]).read_text()
+doc = json.loads((root / "decision.ok.json").read_text())
+required = "G1 G2 G3 G4 G5 G6 G6_PVC G_HELM_HET G_CLEANROOM".split()
+if (re.findall(r'^  MANDATORY_GATES: (\S+)$', workflow, re.M) != [",".join(required)]
+        or re.findall(r'^  GATE_CONTRACT_VERSION: "(\d+)"$', workflow, re.M) != ["2"]):
+    sys.exit("Reconcile promotion tests and consumer with the mandatory qualification contract")
+doc["mandatory_gates"] = required
+doc["gates"] = {g: dict(result="success", evidence=f"gate-evidence-{g}.json",
+                        qualification_harness_sha="a"*40, run_id="123-1",
+                        gate_contract_version="2") for g in required}
+doc["qualification"] = dict(harness_sha="a"*40, run_id="123-1")
+doc["gates"]["G4"].update(qualification_harness_sha="b"*40, run_id="124-1")
+
+def write(name, obj):
+    (root / f"decision.{name}.json").write_text(json.dumps(obj))
+
+write("ok", doc)
+for g in required:
+    d = copy.deepcopy(doc)
+    del d["gates"][g]
+    write("missing-"+g, d)
+for status in ["failure", "neutral", "skipped", None]:
+    d = copy.deepcopy(doc)
+    d["gates"]["G5"]["result"] = status
+    write(str(status), d)
+for key in ("evidence", "qualification_harness_sha", "run_id", "gate_contract_version"):
+    d = copy.deepcopy(doc)
+    del d["gates"]["G5"][key]
+    write(key, d)
+d = copy.deepcopy(doc)
+d["gates"]["G5"]["gate_contract_version"] = "1"
+write("stale", d)
+write("omitted", dict(doc, mandatory_gates=required[:-1]))
+write("duplicate", dict(doc, mandatory_gates=required+["G5"]))
+write("malformed", dict(doc, gates={"G5":"success"}))
+write("harness", dict(doc, qualification={}))
+write("inventory", dict(doc, inventory_verified=False))
+write("hash", dict(doc, artifact_inventory_sha256=""))
+write("reasons", dict(doc, rejected_reasons=["failure"]))
+PY
 # A decision that did NOT qualify (G4 failed) — incomplete qualification.
 cat > "${work}/decision.rejected.json" <<JSON
 {
@@ -86,6 +130,24 @@ if python3 "${CONSUME}" --decision "${work}/decision.ok.json" "${BASE[@]}" >/dev
 else
   bad "POSITIVE CONTROL: a fully-satisfied promotion was REFUSED ($(python3 "${CONSUME}" --decision "${work}/decision.ok.json" "${BASE[@]}" 2>&1 | tail -1))"
 fi
+
+# A positive summary cannot replace any gate record.
+for gate in G1 G2 G3 G4 G5 G6 G6_PVC G_HELM_HET G_CLEANROOM; do
+  neg "missing gate $gate" "$gate:" --decision "$work/decision.missing-$gate.json"
+done
+for kind in failure neutral skipped None evidence qualification_harness_sha run_id gate_contract_version malformed; do
+  neg "invalid G5 $kind" "G5:" --decision "$work/decision.$kind.json"
+done
+neg "downgrade" "G5:" --decision "$work/decision.stale.json" --require-contract G5=1
+for kind in omitted duplicate; do
+  neg "$kind declaration" "mandatory_gates" --decision "$work/decision.$kind.json"
+done
+neg "missing qualification" "qualification provenance" --decision "$work/decision.harness.json"
+neg "malformed contract" "invalid contract" --require-contract G3
+neg "duplicate contract" "invalid contract" --require-contract G3=3,G3=2
+neg "inventory unverified" "inventory_verified" --decision "$work/decision.inventory.json"
+neg "invalid inventory hash" "artifact_inventory_sha256" --decision "$work/decision.hash.json"
+neg "contradictory summary" "rejected_reasons" --decision "$work/decision.reasons.json"
 
 # The nine canonical BLOCK conditions.
 neg "1. missing CI evidence"          "CI evidence"                     --ci-status "" --ci-source-sha ""

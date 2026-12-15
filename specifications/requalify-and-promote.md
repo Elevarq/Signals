@@ -53,7 +53,13 @@ gate's own contract or the aggregate.
 - **RQ-R003** — Promotion consumes the decision; it does not re-decide.
   `consume-decision.py` refuses promotion unless the `qualification-decision` is
   `qualified` with `all_mandatory_satisfied` true. A missing, rejected, or
-  schema-unsupported decision fails closed.
+  schema-unsupported decision fails closed. Under #931, the decision must
+  declare every mandatory gate exactly once and supply a matching record
+  for each gate. Promotion requires success, the evidence filename, harness
+  commit, run ID and current contract version for each record. It also
+  requires verified inventory, its SHA-256 and an empty rejection list.
+  Neither the summary nor an optional contract input can lower the current
+  gate requirements. A requalified gate can have its own harness and run.
 - **RQ-R004** — Promotion binds to the SAME immutable artifacts. The image and
   chart digests being promoted MUST equal the decision's candidate digests; a
   mismatch is refused. Promotion distributes the exact qualified digests and

@@ -38,7 +38,53 @@ Exit 0 = may promote; 2 = refused (fail closed); 3 = usage/IO error.
 """
 import argparse
 import json
+import re
 import sys
+
+
+# The decision cannot select its own minimum. The mandatory CI regression
+# checks these expectations against qualify-candidate.yml and the real CLI.
+MANDATORY = ("G1", "G2", "G3", "G4", "G5", "G6", "G6_PVC", "G_HELM_HET", "G_CLEANROOM")
+CONTRACT = "2"
+
+
+def _gate_problems(decision):
+    declared = decision.get("mandatory_gates")
+    if (not isinstance(declared, list) or len(declared) != len(MANDATORY)
+            or any(g not in declared for g in MANDATORY)):
+        yield "mandatory_gates must declare each required gate exactly once"
+    if decision.get("inventory_verified") is not True:
+        yield "inventory_verified must be true"
+    digest = decision.get("artifact_inventory_sha256")
+    if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
+        yield "invalid artifact_inventory_sha256"
+    if decision.get("rejected_reasons") != []:
+        yield "missing or nonempty rejected_reasons"
+    qualification = decision.get("qualification")
+    if (not isinstance(qualification, dict)
+            or not re.fullmatch("[0-9a-f]{40}", str(qualification.get("harness_sha")))
+            or not re.fullmatch("[1-9][0-9]*-[1-9][0-9]*", str(qualification.get("run_id")))):
+        yield "missing or invalid qualification provenance"
+    gates = decision.get("gates")
+    if not isinstance(gates, dict) or set(gates) != set(MANDATORY):
+        yield "gate records do not match the mandatory set"
+    # Different successful gates may legitimately come from different runs
+    # or harness commits after selective requalification (RQ-R001).
+    for gate in MANDATORY:
+        record = gates.get(gate) if isinstance(gates, dict) else None
+        if not isinstance(record, dict) or record.get("result") != "success":
+            yield f"{gate}: missing or unsuccessful gate result"
+            continue
+        if record.get("evidence") != f"gate-evidence-{gate}.json":
+            yield f"{gate}: missing or mismatched evidence reference"
+        if record.get("gate_contract_version") != CONTRACT:
+            yield f"{gate}: expected gate_contract_version {CONTRACT}"
+        harness = record.get("qualification_harness_sha")
+        run = record.get("run_id")
+        if not isinstance(harness, str) or not re.fullmatch("[0-9a-f]{40}", harness):
+            yield f"{gate}: invalid qualification_harness_sha"
+        if not isinstance(run, str) or not re.fullmatch("[1-9][0-9]*-[1-9][0-9]*", run):
+            yield f"{gate}: invalid run_id"
 
 
 def _norm(ref):
@@ -56,7 +102,9 @@ def evaluate(decision, promote_image, promote_chart, authorization,
     only satisfied by explicit, matching, verified evidence."""
     require_contract = require_contract or {}
     release_evidence = release_evidence or {}
-    reasons = []
+    if not isinstance(decision, dict):
+        return False, ["invalid decision object"]
+    reasons = list(_gate_problems(decision))
     cand = decision.get("candidate", {}) if isinstance(decision.get("candidate"), dict) else {}
     want_sha = str(cand.get("build_source_sha", ""))
     want_image = _norm(str(cand.get("image_digest", "")))
@@ -126,7 +174,8 @@ def evaluate(decision, promote_image, promote_chart, authorization,
     # currently-required gate-contract versions (stale/obsolete evidence).
     gates = decision.get("gates", {}) if isinstance(decision.get("gates"), dict) else {}
     for g, want in require_contract.items():
-        got = str((gates.get(g) or {}).get("gate_contract_version", ""))
+        record = gates.get(g)
+        got = record.get("gate_contract_version") if isinstance(record, dict) else None
         if got != str(want):
             reasons.append("%s: decision gate_contract_version %r != required %r (contract verification)"
                            % (g, got, want))
@@ -135,11 +184,14 @@ def evaluate(decision, promote_image, promote_chart, authorization,
 
 def _parse_contract(spec):
     out = {}
-    for item in (spec or "").split(","):
-        item = item.strip()
-        if "=" in item:
-            g, v = item.split("=", 1)
-            out[g.strip()] = v.strip()
+    if not spec:
+        return out
+    for item in spec.split(","):
+        gate, _, version = item.partition("=")
+        gate, version = gate.strip(), version.strip()
+        if gate not in MANDATORY or gate in out or not version.isdecimal():
+            raise ValueError("invalid contract requirement")
+        out[gate] = version
     return out
 
 
@@ -193,8 +245,14 @@ def main(argv=None):
         print("consume-decision: cannot read inputs: %s" % exc, file=sys.stderr)
         return 3
 
+    try:
+        requirements = _parse_contract(args.require_contract)
+    except ValueError as exc:
+        print("consume-decision: REFUSED", exc, file=sys.stderr)
+        return 2
+
     ok, reasons = evaluate(decision, args.promote_image, args.promote_chart,
-                           args.authorization, _parse_contract(args.require_contract),
+                           args.authorization, requirements,
                            args.promote_source_sha, release_evidence)
     if ok:
         print("consume-decision: AUTHORIZED — qualified decision binds the exact artifacts to promote "
