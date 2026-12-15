@@ -70,7 +70,7 @@
 #     credentials persisted (empty-stdin re-up, no re-prompt).
 # Check the actual daemon umask in /proc and verify published modes.
 #
-# Usage: installer-e2e.sh [IMAGE_REF]     (or SIGNALS_IMAGE=<ref>)
+# Usage on a disposable Linux VM only: SIGNALS_DISPOSABLE_HOST=true installer-e2e.sh [IMAGE_REF]     (or SIGNALS_IMAGE=<ref>)
 # The image is the locally built, source-traceable candidate (ci.yml builds it
 # with `docker build` exactly like built-image-smoke). Fail-closed if missing.
 #
@@ -114,6 +114,11 @@ set -euo pipefail
 # ---------------------------------------------------------------------------
 # Environment guards — native Linux + passwordless sudo (test infra only).
 # ---------------------------------------------------------------------------
+# This test restarts the Docker daemon. Never run on a shared workstation.
+if [ "${SIGNALS_DISPOSABLE_HOST:-}" != true ]; then
+  printf 'FAIL: installer-e2e restarts Docker and requires a dedicated disposable host (SIGNALS_DISPOSABLE_HOST=true).\n' >&2
+  exit 1
+fi
 if [ "$(uname -s)" != "Linux" ]; then
   printf 'FAIL: installer-e2e requires a native-Linux Docker Engine (got %s).\n' "$(uname -s)" >&2
   printf 'macOS Docker Desktop masks the bind-mount ownership semantics under test.\n' >&2

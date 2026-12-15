@@ -1231,6 +1231,8 @@ jobs:
             -t signals:installer-e2e .
 
       - name: Installer e2e against the built image
+        env:
+          SIGNALS_DISPOSABLE_HOST: "true" # Hosted VM. The test restarts Docker.
         run: bash scripts/release-gates/ci-infra/installer-e2e.sh signals:installer-e2e
 
   ci-gate:

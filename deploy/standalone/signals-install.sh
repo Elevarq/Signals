@@ -204,9 +204,30 @@ provision_credential() {
 #   - credentials volume: owned <uid>:<gid>, mode 0700 — never share-group
 #     accessible (CIM-R003).
 # Idempotent: re-running converges to the same ownership (CIM-R006).
+# Fixed volume names are global to the Docker daemon. Bind new volumes
+# to the installation and selected IDs so a second kit cannot adopt them.
+# A pre-label installation must have its own matching generated Compose.
+verify_owner() {
+	owner=$(docker volume inspect --format '{{with .Labels}}{{with index . "com.elevarq.signals.install"}}{{.}}{{end}}{{end}}' "$1") ||
+		die "could not verify ownership of $1"
+	if [ "$owner" = "$install_owner" ]; then return 0; fi
+	if [ -z "$owner" ] && [ -f "${COMPOSE}" ] && [ "$2" = legacy ]; then return 0; fi
+	die "Refusing existing volume $1 without matching installation state. Run from the original installation directory with its original identity. No credentials changed."
+}
 ensure_volumes() {
-	docker volume inspect "${CRED_VOLUME}" >/dev/null 2>&1 || docker volume create "${CRED_VOLUME}" >/dev/null
-	docker volume inspect "${DATA_VOLUME}" >/dev/null 2>&1 || docker volume create "${DATA_VOLUME}" >/dev/null
+	install_owner="${INSTALL_DIR}:${SIGNALS_UID}:${SIGNALS_GID}:${ELEVARQ_SHARE_GID}"
+	volumes=$(docker volume ls -q) || die "could not list Docker volumes"
+	for v in "${CRED_VOLUME}" "${DATA_VOLUME}"; do
+		if printf '%s\n' "$volumes" | grep -Fxq "$v"; then
+			verify_owner "$v" legacy
+		fi
+	done
+	for v in "${CRED_VOLUME}" "${DATA_VOLUME}"; do
+		if ! printf '%s\n' "$volumes" | grep -Fxq "$v"; then
+			docker volume create --label "com.elevarq.signals.install=$install_owner" "$v" >/dev/null
+			verify_owner "$v" new
+		fi
+	done
 	docker run --rm -u 0 --entrypoint sh \
 		-v "${DATA_VOLUME}:/provision/data" -v "${CRED_VOLUME}:/provision/creds" "${IMAGE}" \
 		-c 'chown "$1:$2" /provision/data && chmod 2770 /provision/data && chown "$1:$3" /provision/creds && chmod 700 /provision/creds' \
