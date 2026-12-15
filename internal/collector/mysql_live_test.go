@@ -85,6 +85,9 @@ func TestMySQLLiveCadenceQualification(t *testing.T) {
 			t.Errorf("restart did not append: before=%d after=%d", before, len(snaps))
 		}
 	}
+	if t.Failed() {
+		return
+	}
 	t.Logf("cadence qualification OK: %d independent snapshots, all collectors status=success", len(snaps))
 }
 

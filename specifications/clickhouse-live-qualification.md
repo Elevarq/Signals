@@ -55,17 +55,17 @@ runnable locally.
 ## Behaviors
 
 - **Given** the seeded live ClickHouse and a `SELECT ON system.*` role, **when** the
-  daemon runs a cycle, **then** all nine ClickHouse collectors persist
-  `status='success'` — `mariadb_replication_status_v1` is a legitimate zero-row
+  daemon runs a cycle, **then** all 14 ClickHouse collectors persist
+  `status='success'` — `clickhouse_replicas_v1` is a legitimate zero-row
   success on a standalone server — each reconciled to a `query_results` row whose
   decoded row count equals `query_runs.row_count`.
 - **Given** two cycles + a daemon restart, **when** snapshots are enumerated,
   **then** each is a distinct ULID (no overwrite), `engine=clickhouse`, version
-  `8.x`, and the restart appends.
+  `24.x`, and the restart appends.
 - **Given** one exact snapshot exported through the production exporter, **then**
   `metadata.json` declares `engine=clickhouse` + `engine_version`;
   `collector_status.json` / `query_catalog.json` contain only ClickHouse collectors;
-  per successful collector collected == persisted == exported; `INFO` is redacted;
+  per successful collector collected == persisted == exported; `query` is redacted;
   the manifest covers every member.
 
 ## Rules
@@ -77,7 +77,12 @@ runnable locally.
   with `engine="clickhouse"`, `expected=ExpectedCollectorsFor("clickhouse")`,
   `versionPrefix="24."`: engine/version, exactly the expected collector set, every
   collector `status='success'`, reconciled result evidence, snapshot_id match.
-- **CHLQ-R003** — A legitimate zero-row success (`mariadb_replication_status_v1` on a
+  The live cadence driver shared with MySQL, MariaDB and SingleStore keeps the
+  full 16 s and 8 s observation windows. Before each shutdown it waits a
+  bounded time for another atomic snapshot commit. This avoids interrupting a
+  collection on the polling boundary. The verifier checks every snapshot,
+  including the last. A failed check must never produce a cadence success log.
+- **CHLQ-R003** — A legitimate zero-row success (`clickhouse_replicas_v1` on a
   standalone server) passes; it is never a failure.
 - **CHLQ-R004** — One exact snapshot passes `VerifyExportReconciliation`:
   metadata engine/version, no foreign PostgreSQL collector, collected == persisted
