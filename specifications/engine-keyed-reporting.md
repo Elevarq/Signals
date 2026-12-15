@@ -109,7 +109,17 @@ without changing PostgreSQL output — see MKR-R008.
   recorded **zero** successful collectors is classified `failed`. A cycle that
   attempted no collectors (nothing due) is unaffected and stays `success`. A
   cycle with ≥1 success and ≥1 failed/budget-skipped collector stays `partial`.
-  This applies to both engines through the shared `cycleStatus`. (#580)
+  This applies to all engines through the shared `cycleStatus`. (#580, #1042)
+  A query skipped at runtime for permissions, unavailable data or size counts
+  as attempted. Version, extension and profile gates precede execution. A
+  budget or connection interruption keeps its failure/partial semantics.
+  With at least one success, optional permission skips alone stay clean.
+  A failed cycle with no successful runs and no cycle-level error records
+  `no_successful_collectors`. If all attempted collectors encountered
+  privilege boundaries, report `role_insufficient` and a safe explanation
+  through the durable last error. Only a cycle with a persisted success can
+  advance the last-success timestamp. An empty cycle cannot qualify an
+  installation. Readiness remains independent of collection outcomes.
 - **MKR-R006** — Each SingleStore collector run carries a **measured**
   `duration_ms` (wall-clock around the collector's statement), not a hardcoded
   0. (#579)

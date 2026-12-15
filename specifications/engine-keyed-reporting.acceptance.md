@@ -94,7 +94,7 @@ slice — never a PostgreSQL fallback.
 
 **Given:** cycle outcome counts.
 
-**When:** `cycleStatus(nil, success, failed, budget)` is evaluated for:
+**When:** `cycleStatus` is evaluated for:
 all-failed (success=0, failed>0), all-skipped-budget (success=0, budget>0),
 mixed (success>0, failed>0), clean (success>0, failed=0), nothing-due
 (success=0, failed=0, budget=0), and err!=nil.
@@ -104,6 +104,17 @@ mixed (success>0, failed>0), clean (success>0, failed=0), nothing-due
 
 **Expected Result:** Pass when zero-success-with-attempts is failed and
 nothing-due stays success.
+
+Run a restricted role with only a permission-skipped collector. Verify
+the skipped reason in SQLite, the failed cycle and its safe last error,
+and no last-success timestamp advance. Enable an authorized collector
+alongside the optional denial and verify success, a joinable payload and
+cleared last error. Repeat across collector restart. With only pre-execution
+gates, require the nothing-due outcome and no timestamp advance.
+
+The installer must reject an all-skipped event even if it reports
+`status=success` and earlier events succeeded. Every target must have
+a positive success count, zero failures, and reconciled counts.
 
 ---
 

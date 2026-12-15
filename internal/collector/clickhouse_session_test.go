@@ -81,7 +81,7 @@ func TestMapClickHouseCollection(t *testing.T) {
 		{CollectorID: "clickhouse_denied_v1", Category: "x", Err: "Code: 497. ACCESS_DENIED"},
 		{CollectorID: "clickhouse_timeout_v1", Category: "x", Err: "context deadline exceeded"},
 	}
-	snap, runs, _, err := mapClickHouseCollection("snap", 1, "24.8.14.39", "2026-10-24T00:00:00Z", results)
+	snap, runs, _, err := mapClickHouseCollection("snap", 1, "24.8.14.39", "2026-10-24T00:00:00Z", results, 0)
 	if err != nil {
 		t.Fatalf("mapClickHouseCollection: %v", err)
 	}

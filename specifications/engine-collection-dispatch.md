@@ -66,7 +66,7 @@ column name, carried forward as the engine-neutral version string. The minimal
 extension is an `engine` discriminator on `snapshots` and an `engine`/
 `engine_version` pair in the exported `metadata.json`. SingleStore `[]Result`
 maps directly: one snapshot row, one `query_runs` row per collector
-(`query_id` = collector id), one `query_results` row per run (NDJSON of rows),
+(`query_id` = collector id), one `query_results` row per successful run (NDJSON of rows, subject to SIGNALS-R808),
 `query_catalog` entries per collector. No PostgreSQL-shaped remodeling; no
 parallel persistence/export path.
 

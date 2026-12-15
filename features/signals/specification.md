@@ -994,16 +994,16 @@ The metric set shall be exactly:
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
 | `signals_collection_cycles_total` | counter | `target`, `status` | Per-target collection cycles, labelled `success` / `partial` / `failed`. |
-| `signals_collection_failures_total` | counter | `target`, `reason` | Per-target hard failures (`reason` ∈ `connect_error`, `safety_check`, `persistence`, `internal`). |
+| `signals_collection_failures_total` | counter | `target`, `reason` | Per-target failures including `no_successful_collectors` (see `metrics.CollectionFailureReasons`). |
 | `signals_collection_duration_seconds` | histogram | `target`, `status` | Wall-clock duration of each cycle. |
 | `signals_collectors_succeeded_total` | counter | `target` | Sum of per-cycle successful collector counts. |
 | `signals_collectors_failed_total` | counter | `target`, `reason` | Sum of per-cycle failed collector counts; `reason` is the same enum used in `collector_status.json` (`permission_denied`, `timeout`, `execution_error`). |
-| `signals_collectors_skipped_total` | counter | `target`, `reason` | Sum of per-cycle skipped collector counts; `reason` ∈ `config_disabled`, `version_unsupported`, `extension_missing`, `budget_exhausted`. |
+| `signals_collectors_skipped_total` | counter | `target`, `reason` | Sum of per-cycle skipped collector counts, including optional permission skips. See `metrics.CollectorSkippedReasons`. |
 | `signals_export_requests_total` | counter | `status` | All export requests, labelled `success` / `failed`. |
 | `signals_export_failures_total` | counter | `error_category` | Failed exports, keyed by the same category emitted in audit logs. |
 | `signals_export_duration_seconds` | histogram | `status` | Wall-clock duration of each export. |
 | `signals_sqlite_persistence_failures_total` | counter | (none) | Count of `InsertCollectionAtomic` failures (R077 rollbacks). |
-| `signals_last_successful_collection_timestamp` | gauge | `target` | Unix seconds of the most recent successful collection per target. |
+| `signals_last_successful_collection_timestamp` | gauge | `target` | Unix seconds of the most recent non-failed collection per target with at least one persisted successful run. |
 | `signals_high_sensitivity_collectors_enabled` | gauge | (none) | `1` if the R075 gate is open, `0` otherwise. |
 
 Label cardinality is bounded:
@@ -1644,6 +1644,12 @@ This rule applies uniformly to:
 - On-demand cycles triggered by `signalsctl collect now` and
   `POST /collect/now`.
 
+In interval mode each enabled target gets one startup baseline of all
+eligible collectors. A skip by R091 or R097 defers that target's baseline
+until its first permitted collection attempt. Subsequent ticks use the
+ordinary per-query cadence, including when nothing is due. Cron mode
+never schedules a startup baseline (R-SCHED-04).
+
 The intent is to protect the system from rapid repeated collections
 that would (a) bloat snapshots/runs/results storage, (b) create
 duplicate lifecycle observations downstream of the analyzer, (c)
@@ -2118,21 +2124,23 @@ fails the WHOLE snapshot, so one large database makes its reports
 un-ingestible (Elevarq/Analyzer#4215).
 
 - **SIGNALS-R808**: `signals.max_query_result_bytes` bounds a single
-  run's encoded `query_results` payload. When a run's encoded payload
+  run's uncompressed NDJSON payload in bytes, including row delimiters,
+  across PostgreSQL, MySQL, MariaDB, SingleStore and ClickHouse (#1044).
+  A payload exactly at the cap is allowed. When a run's encoded payload
   exceeds the cap, the run is recorded `skipped` with
   `reason=result_too_large` and **no** `query_results` row — never a
   `success` without a joinable payload (upholds INV-SNAP-STATUS-PAYLOAD
   / #312). The export then emits no over-cap line and the snapshot stays
   ingestible; the skip + reason is visible in `collector_status` /
   `query_runs`. Default **32 MiB** (headroom under the consumer's
-  64 MiB per-line ceiling). A value `<= 0` disables the cap (explicit
+  64 MiB per-line ceiling). A value of `0` disables the cap (explicit
   opt-out). Every other collector in the cycle is unaffected.
 
 ### Failure conditions (R808)
 
 - **FC-808**: `signals.max_query_result_bytes < 0` → `ValidateStrict`
-  hard error. `0` (or unset-then-defaulted) disables the cap; a
-  positive value bounds the per-run payload.
+  hard error. An omitted value keeps the 32 MiB default. Explicit `0`
+  disables the cap. A positive value bounds the per-run payload.
 
 ### Configuration reload
 
