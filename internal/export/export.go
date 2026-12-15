@@ -976,7 +976,8 @@ func (b *Builder) writeCollectorStatus(zw zipCreator, opts Options, scope *expor
 // per-target `never_run` entry there would be ambiguous. Cadence and
 // fresh/stale enrichment is unambiguous and applies to both.
 func (b *Builder) applyFreshness(statuses []collector.CollectorStatus, runs []db.QueryRun, withNeverRun bool, scope *exportScope) []collector.CollectorStatus {
-	if scope.runScope != "latest-per-collector" {
+	// Scheduled exports collapse the snapshot ID, never the observation time.
+	if scope.runScope != "latest-per-collector" && scope.runScope != "latest-per-collector-collapsed" {
 		return statuses
 	}
 	now := time.Now().UTC()

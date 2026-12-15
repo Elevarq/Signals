@@ -140,6 +140,10 @@ set; otherwise it is a no-op (existing behaviour unchanged).
   the newest cycle has only skips or failures. Never attach historical
   successes to a failed cycle and publish it as current. Preserve mixed
   cadence coverage on a successful cycle and keep manual history available.
+  The single-snapshot form retains each collector's original collection
+  time, cadence and freshness from R107. A fresh fast collector must not
+  make an older daily collector appear current. Include eligible collectors
+  that have never run under the same target-scoped rule as a manual export.
 
   Before collapsing, validate that every selected run belongs to the
   requested target and one captured source and engine (R084, R094.1,

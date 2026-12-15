@@ -701,6 +701,9 @@ or never-run one from the export alone.
   `cadence_1h_v1` that has never produced a run.
 - `signalsctl export --target-id A` (target-scoped — `never_run`
   enumeration requires per-entry target attribution, R107).
+- Export the same target through scheduled delivery. Verify the ZIP
+  signature and a single snapshot, then check both sets of status entries
+  against the original collection times and the three cases below.
 
 **Expected Behavior:**
 - Each `collector_status.json` entry carries `collected_at`, `cadence`,
