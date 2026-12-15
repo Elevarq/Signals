@@ -134,7 +134,11 @@ gate's own contract or the aggregate.
   guard), and no other workflow carries an independent production publish. Only
   `promote-candidate.yml` (decision-gated) publishes customer artifacts;
   `release-staged.yml`'s `build-stage` (the candidate builder) and `qualify`
-  remain.
+  remain. Operator instructions must verify the approved digest of each
+  artifact against its actual signing workflow and approved ref. The image
+  signature and SPDX attestation come from staging. The public chart
+  signature comes from promotion. Historical tag builds must never serve
+  as a fallback for a failed current verification.
 
 ## Promotion workflow wiring (findings 1, 2, 5 — IMPLEMENTED)
 

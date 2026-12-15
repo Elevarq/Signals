@@ -2,264 +2,139 @@
 
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/13020/badge)](https://www.bestpractices.dev/projects/13020)
 
-Every Elevarq Signals release publishes a multi-arch container image to
-`ghcr.io/elevarq/signals` along with:
+Use Bash and Cosign 3 for the checks below. They apply to staged Signals
+releases built and promoted from `main`, including `v2.0.0-beta.5`. Verify
+the signatures **before** installing. Stop if a digest, identity, attestation
+or expected release record is missing or disagrees.
 
-- A **SLSA build provenance** attestation (`mode=max`).
-- An **SPDX SBOM** in three places: attached to the image as an OCI
-  attestation by buildkit, downloadable as a `sbom.spdx.json` release
-  asset, AND re-attested via `cosign attest --type spdxjson` so
-  `cosign verify-attestation` succeeds against the workflow OIDC
-  identity (#165).
-- A **cosign keyless signature** bound to the GitHub Actions workflow
-  identity that produced the build.
-- **Multi-arch manifest list** (`linux/amd64`, `linux/arm64`).
+## Choose the release and digests
 
-This document is the operator-facing checklist for verifying a release
-before deploying it. Replace `<VERSION>` (e.g. `0.3.0`) below.
+1. Open the [official release](https://github.com/Elevarq/Signals/releases)
+   approved for your installation. Check the version, source commit and
+   published channels. Only use a mirror confirmed for that release.
+2. Compare the image digest in the release record with the digest in the
+   matching standalone bundle or your independently approved deployment
+   record. Use the full multi-platform index digest, including `sha256:`.
+   A version tag or a single platform's digest cannot substitute for it.
+3. For Helm, obtain the **separate chart OCI manifest digest**. The archive
+   checksum in `SHA256SUMS` identifies the packaged file.
 
-## Required tooling
+The [build](https://github.com/Elevarq/Signals/actions/workflows/release-staged.yml)
+signs the image and attests the SPDX document.
+[Qualification](https://github.com/Elevarq/Signals/actions/workflows/qualify-candidate.yml)
+tests the recorded digests.
+[Promotion](https://github.com/Elevarq/Signals/actions/workflows/promote-candidate.yml)
+publishes the approved artifacts and signs the public chart. When auditing
+a release, match these runs to the original build commit and digests.
+Qualification may use a later test harness. A valid build signature alone
+does not establish release approval.
 
-```bash
-# Image inspection
-docker --version          # any modern Docker with buildx
-docker buildx imagetools  # bundled with Docker
+## Verify the image
 
-# Supply-chain verification
-cosign version            # >= 2.0
-trivy --version           # >= 0.50
-
-# Optional but useful for SBOM inspection
-syft version              # >= 0.90
-```
-
-## Quick verify (single command)
-
-```bash
-# Image signature.
-cosign verify ghcr.io/elevarq/signals:<VERSION> \
-  --certificate-identity-regexp='github.com/Elevarq/(Signals|signals)/.github/workflows/release.yml@' \
-  --certificate-oidc-issuer='https://token.actions.githubusercontent.com'
-
-# SBOM attestation (#165).
-cosign verify-attestation \
-  --type spdxjson \
-  --certificate-identity-regexp='github.com/Elevarq/(Signals|signals)/.github/workflows/release.yml@' \
-  --certificate-oidc-issuer='https://token.actions.githubusercontent.com' \
-  ghcr.io/elevarq/signals:<VERSION>
-```
-
-A successful verification prints the signing certificate and exits 0.
-Any other output means the image is **not** trustworthy — do not deploy.
-
-## Full checklist
-
-### 1. Workflow run logs
-
-Locate the GitHub Actions run for the version you're verifying:
-
-```
-https://github.com/Elevarq/signals/actions/workflows/release.yml
-```
-
-Confirm:
-
-- Run was triggered by a tag matching `v<VERSION>`.
-- All jobs succeeded: `validate`, `test`, `lint`, `security-scan`,
-  `publish`, `build-binaries`, `release`.
-- The `publish` job's "Build and push" step shows a **manifest list
-  digest** in the form `sha256:…`. Note this digest — you'll use it
-  below.
-
-### 2. Multi-arch manifest list
+Set `IMAGE_DIGEST` in your shell to the approved index digest. The following
+commands check the GHCR image signature and its signed SPDX attestation.
+Both checks must exit successfully. Use the same digest when installing.
 
 ```bash
-docker buildx imagetools inspect ghcr.io/elevarq/signals:<VERSION>
+(
+  set -eu
+  [[ ${IMAGE_DIGEST:-} =~ ^sha256:[0-9a-f]{64}$ ]] || { echo 'Invalid IMAGE_DIGEST' >&2; exit 1; }
+  image="ghcr.io/elevarq/signals@$IMAGE_DIGEST"
+  signer='https://github.com/Elevarq/Signals/.github/workflows/release-staged.yml@refs/heads/main'
+  issuer='https://token.actions.githubusercontent.com'
+  cosign verify --certificate-identity "$signer" --certificate-oidc-issuer "$issuer" "$image"
+  cosign verify-attestation --type spdxjson \
+    --certificate-identity "$signer" --certificate-oidc-issuer "$issuer" "$image"
+)
 ```
 
-Expect to see two platform entries:
+Cosign checks the signed payload against the supplied digest. The SPDX
+statement's subject SHA-256 must match that image index. To inspect its
+contents, decode the successful verification's JSON envelope with
+`jq '.payload | @base64d | fromjson | {subject, predicate}'`. Keep the
+verification exit status when processing output. The legacy `cosign download
+sbom` command looks for a different attachment format.
 
-```
-Manifests:
-  …  Platform:    linux/amd64
-  …  Platform:    linux/arm64
-```
+If you deploy from a mirror, confirm its version resolves to the approved
+index digest and verify the signature **at that destination**. For a Docker
+Hub mirror confirmed by the promotion run, use `docker.io/elevarq/signals`
+with the same digest and the promotion identity shown below. Check the SPDX
+attestation on GHCR. A successful GHCR check cannot establish mirror availability.
 
-If only one platform appears, the image is single-arch — reject and
-investigate.
+## Verify the public Helm chart
 
-### 3. Cosign signature
+Set `CHART_DIGEST` to the approved OCI chart manifest digest. Cosign takes
+a registry reference without Helm's `oci://` prefix.
 
 ```bash
-cosign verify ghcr.io/elevarq/signals:<VERSION> \
-  --certificate-identity-regexp='github.com/Elevarq/(Signals|signals)/.github/workflows/release.yml@' \
-  --certificate-oidc-issuer='https://token.actions.githubusercontent.com' \
-  | jq .
+(
+  set -eu
+  [[ ${CHART_DIGEST:-} =~ ^sha256:[0-9a-f]{64}$ ]] || { echo 'Invalid CHART_DIGEST' >&2; exit 1; }
+  chart="ghcr.io/elevarq/charts/signals@$CHART_DIGEST"
+  signer='https://github.com/Elevarq/Signals/.github/workflows/promote-candidate.yml@refs/heads/main'
+  cosign verify --certificate-identity "$signer" \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com "$chart"
+)
 ```
 
-Confirm:
+The internal staging chart lives in a different repository. Verify the
+public chart you actually install. Check the selected container image
+separately using the image commands above.
 
-- The certificate identity ends with `release.yml@refs/tags/v<VERSION>`.
-- The OIDC issuer is `https://token.actions.githubusercontent.com`.
-- The bundle's `Subject` matches the image digest from step 1.
+## Inspect the image and provenance
 
-### 4. SLSA build provenance
-
-The release workflow uses `docker/build-push-action` with
-`provenance: mode=max`, which publishes per-platform SLSA build
-provenance as **BuildKit-native OCI attestation manifests** attached
-to the image index. These are inspected via buildx, not cosign:
+Use Docker with Buildx for these additional checks after verification.
 
 ```bash
-docker buildx imagetools inspect ghcr.io/elevarq/signals:<VERSION> \
-  --format '{{json .Provenance}}'
+image="ghcr.io/elevarq/signals@${IMAGE_DIGEST:?Set the approved image digest}"
+docker buildx imagetools inspect "$image"
+docker buildx imagetools inspect "$image" --format '{{json .Provenance}}'
+docker buildx imagetools inspect "$image" --format '{{json .SBOM}}'
+docker pull "$image"
+docker image inspect "$image" --format '{{json .Config.Labels}}'
 ```
 
-The output is a JSON map keyed by platform (`linux/amd64`,
-`linux/arm64`). For each platform, inspect the SLSA predicate:
+- Confirm `linux/amd64` and `linux/arm64`. Additional attestation manifests
+  may appear in the index.
+- Inspect BuildKit's per-platform SLSA provenance (`mode=max`) and SBOM.
+  Check the source revision and each platform's package inventory. BuildKit
+  embeds these manifests in the index separately from the Cosign SPDX
+  attestation. `cosign verify-attestation --type slsaprovenance` cannot read them.
+- Check `org.opencontainers.image.version` and `org.opencontainers.image.revision`
+  against the release version and build commit.
+- To repeat the vulnerability scan with an updated database, run
+  `trivy image --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 "$image"`.
+  Investigate any findings before deployment.
 
-- The `SLSA` block carries the build statement.
-- Materials / source references point at this repository and the
-  exact commit being built.
-- The builder identity records the GitHub Actions runner.
+## Check downloadable files
 
-The attestation manifests themselves are also visible in the
-multi-arch listing from step 2 — entries marked
-`vnd.docker.reference.type: attestation-manifest`.
-
-> Note: `cosign verify-attestation --type slsaprovenance` does **not**
-> retrieve these. That command looks for cosign-signed attestations,
-> which are a different OCI shape than the BuildKit-native
-> attestations this release publishes. Use the `buildx imagetools`
-> command above.
-
-### 5. SBOM
-
-The SBOM is published in two forms:
-
-**5a. BuildKit-native OCI attestation** attached to the image index
-(per-platform). Inspect via buildx:
+The GitHub release includes `sbom.spdx.json` and `SHA256SUMS`. For a staged
+release the checksum list covers the native `signals` and `signalsctl` binaries
+and the packaged chart. It does not sign the binaries or cover the later
+SBOM file. In a fresh directory, set `VERSION` to the approved version without
+the leading `v`. With GitHub CLI and GNU coreutils, download the assets and
+check them together.
 
 ```bash
-docker buildx imagetools inspect ghcr.io/elevarq/signals:<VERSION> \
-  --format '{{json .SBOM}}'
+gh release download "v${VERSION:?Set VERSION}" --repo Elevarq/Signals \
+  --pattern 'signals-*' --pattern 'signalsctl-*' \
+  --pattern 'SHA256SUMS' --pattern 'sbom.spdx.json' &&
+  sha256sum --check SHA256SUMS
 ```
 
-The output is a JSON map keyed by platform. For each platform, the
-embedded SPDX document has:
+For the signed SBOM, use the verified image attestation above. Separate
+bundle checksums and installation instructions belong to the matching bundle.
 
-- `SPDXID = SPDXRef-DOCUMENT`
-- A `creationInfo.creators` entry naming the SBOM tool (e.g. anchore)
-- A non-zero `packages` count covering the Go module set
+## Historical releases
 
-**5b. Downloadable SPDX file** attached to the GitHub Release as
-`sbom.spdx.json`. Convenient when consumers want the SBOM without
-pulling the image at all:
+For a release whose original run **used the retired tag workflow** (for
+example `v1.9.0`), verify the exact tag and repository spelling in its
+release record. Its signing identity follows
+`https://github.com/Elevarq/Signals/.github/workflows/release.yml@refs/tags/v<VERSION>`
+with the same GitHub issuer. Replace `<VERSION>` with the unprefixed version.
+Use this identity only for artifacts signed by that historical run. Never
+retry a failed staging or promotion check with a different identity.
 
-```bash
-gh release download v<VERSION> --repo Elevarq/signals \
-  --pattern 'sbom.spdx.json' \
-  --pattern 'SHA256SUMS'
-
-# or via curl:
-curl -L \
-  https://github.com/Elevarq/signals/releases/download/v<VERSION>/sbom.spdx.json \
-  -o sbom.spdx.json
-```
-
-The `SHA256SUMS` file on the same release page covers the Go binary
-assets (`signals-*`, `signalsctl-*`) — verify those before deploying
-binaries to production hosts.
-
-The two SBOMs (5a and 5b) may differ slightly in tool / ordering but
-should agree on package identities.
-
-**5c. cosign-signed SBOM attestation** (since #165). The release
-workflow runs `cosign attest --type spdxjson --predicate sbom.spdx.json`
-after generating the file artifact, binding it to the image digest
-via the same GitHub Actions OIDC identity that signs the image
-itself.
-
-> Note for `v0.7.0` only: the v0.7.0 release used `--type spdx`
-> (SPDX tag-value plaintext format) on a JSON SBOM file, which
-> caused cosign to embed the JSON as a string in the predicate
-> field. The in-toto envelope is structurally valid and the
-> signature is OIDC-bound (rekor tlog 1550875004), but
-> `cosign verify-attestation --type spdx[json]` against
-> `ghcr.io/elevarq/signals:0.7.0` returns a proto syntax
-> error. Fall back to inspecting the predicate manually via
-> `docker buildx imagetools inspect --raw` + base64 decode of the
-> in-toto payload to read the SBOM. Releases from v0.8.0 onward
-> verify cleanly with the command below.
-
-Verify with:
-
-```bash
-cosign verify-attestation \
-  --type spdxjson \
-  --certificate-identity-regexp='github.com/Elevarq/(Signals|signals)/.github/workflows/release.yml@' \
-  --certificate-oidc-issuer='https://token.actions.githubusercontent.com' \
-  ghcr.io/elevarq/signals:<VERSION>
-```
-
-A successful run prints the decoded SBOM payload as in-toto. Pipe to
-`jq '.payload | @base64d | fromjson | .predicate'` to extract the
-SPDX document.
-
-> Note: `cosign download sbom` does **not** retrieve the BuildKit-
-> native SBOM in 5a (that one is a different OCI shape). Use either
-> the `buildx imagetools` command above, the file from 5b, OR the
-> cosign-attested form in 5c.
-
-### 6. Image security scan (Trivy)
-
-CI runs Trivy and fails the release on `CRITICAL` / `HIGH`. Re-run
-locally before deploying as a second-opinion check:
-
-```bash
-trivy image \
-  --severity CRITICAL,HIGH \
-  --ignore-unfixed \
-  ghcr.io/elevarq/signals:<VERSION>
-```
-
-Expect: `Total: 0 (HIGH: 0, CRITICAL: 0)`. Findings here that the CI
-run did not see usually indicate a Trivy DB update — investigate
-before shipping.
-
-### 7. OCI labels (sanity check)
-
-```bash
-docker buildx imagetools inspect \
-  --format '{{json .Manifest}}' \
-  ghcr.io/elevarq/signals:<VERSION> \
-  | jq '.manifests[0].annotations // empty'
-```
-
-Confirm the image carries the standard `org.opencontainers.image.*`
-labels: `title`, `description`, `licenses=BSD-3-Clause`, `source`,
-`version`, `revision`, `created`.
-
-## Failure modes and what they mean
-
-| Symptom | Likely cause | Action |
-|---|---|---|
-| `cosign verify` reports "no matching signatures" | Image was not signed by this workflow | Reject. Could be a typo in the image reference, or an attempted impersonation. |
-| `imagetools inspect --format '{{json .Provenance}}'` returns an empty object or shows materials that don't reference this repo | Provenance is missing or for a different artifact | Reject — confirm you're inspecting the right tag and that the build used `provenance: mode=max`. |
-| `imagetools inspect` shows only `linux/amd64` | Build was single-arch (workflow not yet on this version) | Confirm the release commit predates `chore/release-hardening` — older releases are amd64-only. |
-| Trivy reports CRITICAL/HIGH locally that CI didn't flag | Trivy DB update found a new CVE since CI ran | Don't deploy. Open an issue and rebuild from a fresh main. |
-| `imagetools inspect --format '{{json .SBOM}}'` returns an empty object or `packages: 0` | `sbom: true` was disabled or buildkit failed | Reject — re-run the release workflow. The downloadable `sbom.spdx.json` on the GitHub release is a separate, independent artifact and can be checked as a cross-reference. |
-| `cosign download sbom` returns "no matching attestations" | `cosign download sbom` looks for the legacy SBOM attachment shape, not the cosign-signed SPDX attestation in 5c | Use `cosign verify-attestation --type spdxjson ...` (see 5c) or `docker buildx imagetools inspect` (see 5a). |
-| `cosign verify-attestation --type slsaprovenance` returns "no matching attestations" | The SLSA provenance is BuildKit-native (4), not cosign-signed | Use `docker buildx imagetools inspect --format '{{json .Provenance}}'` instead. Only the SPDX SBOM is re-attested through cosign (5c). |
-
-## Out of scope (not signed/attested today)
-
-- The downloadable Go binaries (`dist/signals-linux-amd64`, etc.)
-  are not signed individually; the SHA256 sums file (`SHA256SUMS`)
-  attached to the release lets you verify integrity but not provenance.
-  Sign these separately if you ship binaries to production hosts.
-- The Helm chart is published from the `deploy/helm/` directory but is
-  not currently cosign-signed. Charts come from the same release commit
-  but consumers should pin to the digest, not floating chart versions.
-
-Both items are tracked as supply-chain follow-ups.
+The `v0.7.0` SBOM used the wrong predicate type for JSON. Its SPDX JSON
+verification is unreliable. Treat that evidence as unavailable if validation
+fails. Inspecting a document cannot substitute for verifying its signature.
