@@ -32,4 +32,11 @@
   when: loaded and validated in production mode with synthetic secrets
   then: all engines validate, credential references resolve, environment settings override or append as documented and fields match the loader
   test: TestAdvancedReferenceExample, TestAdvancedReferenceInventory
+
+- id: AC-CFG-05
+  ref: [INV-CFG-02]
+  given: snapshots collected before and after disabling high-sensitivity collectors
+  when: exported together with the current flag disabled
+  then: the documented metadata example matches the ZIP with a false current flag and mixed historical policy
+  test: TestAdvancedReferenceExportPolicy
 ```

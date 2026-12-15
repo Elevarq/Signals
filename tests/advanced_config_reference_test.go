@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -91,6 +92,37 @@ func TestAdvancedReferenceExample(t *testing.T) {
 	last := overridden.Targets[len(cfg.Targets)]
 	if last.Port != 3306 || last.DBName != "" || last.Host != "additional.example.com" {
 		t.Fatal("unexpected environment target defaults")
+	}
+}
+
+// AC-CFG-05. A disabled exporter can package snapshots from both sides of
+// an opt-out. Check the documented metadata excerpt against that actual ZIP.
+func TestAdvancedReferenceExportPolicy(t *testing.T) {
+	store := openTestDB(t)
+	target := ctpTarget(t, store)
+	now := time.Now().UTC()
+	seedPolicySnapshot(t, store, "before", target, now.Add(-time.Hour).Format(time.RFC3339), ctpBoolPtr(false), ctpBoolPtr(true))
+	seedPolicySnapshot(t, store, "after", target, now.Format(time.RFC3339), ctpBoolPtr(false), ctpBoolPtr(false))
+	meta := ctpExportMetadata(t, store)
+	const key = "high_sensitivity_collectors_enabled"
+	excerpt := map[string]any{
+		key:                 meta[key],
+		"collection_policy": map[string]any{key: ctpCollectionPolicy(t, meta)[key]},
+	}
+	if meta[key] != false || ctpCollectionPolicy(t, meta)[key] != "mixed" {
+		t.Fatalf("expected a disabled exporter with mixed history, got %v", excerpt)
+	}
+	_, body, ok := strings.Cut(advancedReference(t), "```json\n")
+	example, _, end := strings.Cut(body, "\n```")
+	if !ok || !end {
+		t.Fatal("missing metadata.json example for mixed history")
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(example), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(doc, excerpt) {
+		t.Errorf("reference says %v, exported metadata has %v", doc, excerpt)
 	}
 }
 
