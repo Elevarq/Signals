@@ -178,7 +178,12 @@ never silently downgrades to plaintext.
   itself only records the reference.
 - **CCF-R007** | Opacity: no field in `config.yaml` names any container-internal
   path, port, uid/gid, volume, or the internal store. Those are managed by Signals
-  and the installer, never by the customer.
+  and the installer, never by the customer. The writable exchange must remain
+  separate from the private store, credentials, configuration tree and CA
+  inputs. A CA may live in the configuration tree but must not shadow either
+  configuration file, the store or credentials. Check equal, ancestor and
+  descendant paths after lexical cleanup, including the image's `/var/run`
+  alias for `/run`. The advanced schema is unaffected.
 
 ## Invariants
 

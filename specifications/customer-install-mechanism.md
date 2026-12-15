@@ -108,7 +108,9 @@ the published image contents; marketplace/registry distribution.
   `user: "0:0"`), corrupt the generated YAML, silently mis-mount, or escape the
   credentials volume.
   Apply this path alphabet to the installer directory too. Reject aliases of
-  the root directory as bind sources. Validate raw names and references before
+  the root directory as bind sources. Apply the CCF-R007 mount separation
+  rule before returning the plan. Overlapping mount targets can replace
+  private volumes in Compose. Validate raw names and references before
   path normalization per CCF-R004. A CA must be a readable regular file.
 
 ## Invariants

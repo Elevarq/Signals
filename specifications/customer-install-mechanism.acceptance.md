@@ -144,3 +144,18 @@ Run the installer against invalid configuration, unsafe installation paths
 and a directory as CA. Verify no provisioning, prompts or deployment changes.
 
 test: TestInstallPlanCLI, TestInstallerRejectsBeforeProvisioning
+
+---
+
+### TC-CIM-11 — Keep the exchange separate from private mounts
+
+**Rules** CCF-R007, CIM-R009, INV-CIM-04.
+
+Reject exchange paths equal to, inside or above `/data`, `/etc/signals`,
+`/run/signals/credentials` or a configured CA. Also reject CA paths that
+would replace a private mount or either configuration file. Test aliases,
+including repeated separators, dot components and `/var/run`. Check both
+the daemon loader and the plan. Accept distinct sibling paths and the
+standard CA directory with an exchange under `/srv`.
+
+test: TestCustomerMountSeparation, TestInstallPlanCLI

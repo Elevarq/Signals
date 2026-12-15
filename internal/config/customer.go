@@ -278,7 +278,50 @@ func loadCustomerConfig(data []byte) (Config, error) {
 		cfg.Targets = append(cfg.Targets, t)
 	}
 
+	if err := validateCustomerMounts(cfg); err != nil {
+		return DefaultConfig(), err
+	}
 	return cfg, nil
+}
+
+// CCF-R007. Compose can silently replace a mount at an identical target.
+// Nested mounts can also expose private files in a writable exchange.
+// Compare container paths, without following symlinks on the planning host.
+func validateCustomerMounts(cfg Config) error {
+	const configDir = "/etc/signals"
+	store := filepath.Dir(cfg.Database.Path)
+	exchange := customerMountPath(cfg.Signals.ExportDest)
+	if overlapsMount(exchange, store, CredentialMountDir, configDir) {
+		return fmt.Errorf("config.yaml: export_directory overlaps private storage, credentials or configuration, choose a separate directory such as /srv/signals/exchange")
+	}
+	for _, t := range cfg.Targets {
+		if t.SSLRootCertFile == "" {
+			continue
+		}
+		ca := customerMountPath(t.SSLRootCertFile)
+		if overlapsMount(ca, store, CredentialMountDir, configDir+"/"+CustomerConfigBasename, configDir+"/"+AdvancedConfigBasename, exchange) {
+			return fmt.Errorf("config.yaml: database %q ca_file overlaps private storage, credentials, configuration files or export_directory, choose a separate CA file", t.Name)
+		}
+	}
+	return nil
+}
+
+func customerMountPath(p string) string {
+	p = filepath.Clean(p)
+	// The image links /var/run to /run.
+	if p == "/var/run" || strings.HasPrefix(p, "/var/run/") {
+		return strings.TrimPrefix(p, "/var")
+	}
+	return p
+}
+
+func overlapsMount(p string, mounts ...string) bool {
+	for _, m := range mounts {
+		if p == m || p == "/" || m == "/" || strings.HasPrefix(p, m+"/") || strings.HasPrefix(m, p+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // Validate the original filename before filepath.Join can collapse it.
@@ -309,10 +352,10 @@ func validateCustomer(cc customerConfig) error {
 			return fmt.Errorf("config.yaml: %s is missing the required field 'name'", where)
 		}
 		if !validCredentialRef(d.Name) {
-			return fmt.Errorf("config.yaml: databases[%d].name must match [A-Za-z0-9._-]+ and must not be . or contain ..", i)
+			return fmt.Errorf("config.yaml: databases[%d].name must match [A-Za-z0-9._-]+ and must not be . or contain two consecutive dots", i)
 		}
 		if d.Credential != "" && !validCredentialRef(d.Credential) {
-			return fmt.Errorf("config.yaml: database %q credential must match [A-Za-z0-9._-]+ and must not be . or contain ..", d.Name)
+			return fmt.Errorf("config.yaml: database %q credential must match [A-Za-z0-9._-]+ and must not be . or contain two consecutive dots", d.Name)
 		}
 		if _, dup := seen[d.Name]; dup {
 			return fmt.Errorf("config.yaml: duplicate database name %q", d.Name)

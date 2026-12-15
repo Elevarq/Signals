@@ -57,3 +57,40 @@ func TestCustomerFacadeAdvancedAuthOverridesExplicitRef(t *testing.T) {
 		t.Fatalf("unexpected plan %v, err %v", plan, err)
 	}
 }
+
+// TC-CIM-11. A later mount with the same target can silently supplant
+// private storage in Compose. Exercise both execution paths.
+func TestCustomerMountSeparation(t *testing.T) {
+	check := func(dest, ca, badField string) {
+		t.Helper()
+		input := strings.Replace(kentFacade, "/srv/shared/signals", dest, 1)
+		input = strings.Replace(input, "/etc/ssl/db-ca.pem", ca, 1)
+		_, loadErr := Load(writeFacade(t, input))
+		plan, planErr := CustomerInstallPlan([]byte(input))
+		for _, err := range []error{loadErr, planErr} {
+			if (err == nil) != (badField == "") || err != nil && !strings.Contains(err.Error(), badField) {
+				t.Errorf("export=%q ca=%q want failure field %q, got %v", dest, ca, badField, err)
+			}
+		}
+		if badField != "" && plan.ExportDirectory != "" {
+			t.Errorf("invalid export=%q ca=%q returned a plan", dest, ca)
+		}
+	}
+	for _, dest := range []string{
+		"/data", "/data/exports", "//data//.", "/./data/signals.db",
+		"/etc", "/etc/signals", "/etc/signals/exports",
+		"/run", "/run/signals", "/run/signals/credentials",
+		"/var/run/./signals/credentials/primary", "/run/signals//credentials/primary",
+	} {
+		check(dest, "/srv/ca/pg.pem", "export_directory")
+	}
+	for _, ca := range []string{
+		"/data/db.pem", "/etc/signals/config.yaml", "/etc/signals/signals.yaml", "/etc",
+		"/run/signals", "/var/run/signals/credentials/primary", "/srv/exchange", "/srv/exchange/ca.pem", "/srv",
+	} {
+		check("/srv/exchange", ca, "ca_file")
+	}
+	for _, dest := range []string{"/srv/signals/exchange", "/data-warehouse", "/run/signals/credentials-copy", "/etc/signals-other"} {
+		check(dest, "/etc/signals/ca/db.pem", "")
+	}
+}

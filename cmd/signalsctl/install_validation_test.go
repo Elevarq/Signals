@@ -51,6 +51,9 @@ func TestInstallPlanCLI(t *testing.T) {
 		{"tls: false", "credential: ./DONTLEAK", "credential"},
 		{"/srv/exchange", "DONTLEAK:path", "export_directory"},
 		{"/srv/exchange", "/.", "export_directory"},
+		{"/srv/exchange", "/data", "export_directory"},
+		{"/srv/exchange", "/run/./signals/credentials/ro", "export_directory"},
+		{"/etc/signals/ca/db.pem", "/etc/signals/config.yaml", "ca_file"},
 		{"/srv/exchange", "//", "export_directory"},
 		{"tls: false", "tls: false\n---\npassword: DONTLEAK", "document"},
 	} {
@@ -79,6 +82,7 @@ func TestInstallPlanCLI(t *testing.T) {
 // TC-CIM-10. Run the real installer with an isolated Docker command boundary.
 // Any attempt to run a probe, touch a volume or start Compose is a failure.
 func TestInstallerRejectsBeforeProvisioning(t *testing.T) {
+	t.Setenv("SIGNALS_IMAGE", "signals:plan-test")
 	src, err := os.ReadFile("../../deploy/standalone/signals-install.sh")
 	if err != nil {
 		t.Fatal(err)
