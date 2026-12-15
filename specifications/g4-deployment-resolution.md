@@ -193,3 +193,19 @@ assumption about resource names.
 ## Traceability
 
 See `features/signals/traceability.md` (G4DR-R001..R011).
+
+## G4DR-R012 — Verify the real reader and collection request (#931)
+
+Provision the JKL exchange before startup. The unprivileged qualification
+runner must differ from the producer and read all three 0640 archives through
+the directory's inherited group. Reject root, owner-only reads, inaccessible
+files and post-publication permission repairs. Report access denial separately
+from an absent export. Preserve the fenced cleanup.
+
+Verify the automatic first cycle. After restart and during the outage, issue
+an authenticated `signalsctl collect now --force` request on the private
+fixture. Require a request ID and match each successful completion and
+published snapshot to that request, in addition to R009. Require a failed
+completion for the offline database and its unchanged historical ID. Help
+output, empty baselines, a queued request alone and stale healthy exports
+cannot qualify the candidate.

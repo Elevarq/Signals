@@ -43,6 +43,7 @@ Exit codes (stdout = resolved zip path, or snapshot_id with --print-snapshot-id)
   6  STALE: snapshot_id unchanged vs baseline (a re-exported historical snapshot,
      NOT a new collection) — only with --assert-new-since
   7  snapshot identity missing / malformed / ambiguous — fail closed
+  8  permission denied while opening an export
 """
 import json
 import os
@@ -58,6 +59,8 @@ def _read_metadata(zpath):
                 return None
             with zf.open("metadata.json") as fh:
                 return json.loads(fh.read().decode("utf-8"))
+    except PermissionError:
+        raise
     except (zipfile.BadZipFile, KeyError, ValueError, OSError):
         return None
 
@@ -115,7 +118,11 @@ def resolve(exportdir, target_name, expect_engine=None):
         if not name.endswith(".zip"):
             continue
         zpath = os.path.join(exportdir, name)
-        meta = _read_metadata(zpath)
+        try:
+            meta = _read_metadata(zpath)
+        except PermissionError:
+            sys.stderr.write("jkl-resolve: permission denied reading %r. Check the reader group.\n" % name)
+            return 8, None
         if meta is None:  # missing/malformed metadata.json → cannot identify → skip
             continue
         if meta.get("target_name") != target_name:

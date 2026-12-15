@@ -173,5 +173,26 @@ rm -f "$d"/*.zip; mkzip "$d/inst-t1-d.zip" pg-primary postgresql "$ID_PG1" 2026-
 m4="$(rc_of "$d" pg-primary --assert-new-since any)"
 if [ "$m1" = 7 ] && [ "$m2" = 7 ] && [ "$m3" = 7 ] && [ "$m4" = 7 ]; then ok "missing/malformed/absent/ambiguous snapshot identity fails closed (exit 7)"; else bad "F6 snapshot-identity fail-closed (nosnap=$m1 malformed=$m2 noid=$m3 multi=$m4)"; fi
 
+# TC-G4DR-15. A successful exit from the bare "collect" help is not a cycle.
+. "$here/jkl-collection.sh" || exit 1
+sc() { [ "$*" = "collect now --force" ] || return 2; printf '%s\n' "$reply"; }
+reply='{"status":"collection triggered","request_id":"req-1"}'
+if [ "$(jkl_trigger)" = req-1 ]; then ok "authenticated trigger receipt"; else bad "missing trigger"; fi
+for reply in 'Collection management' '{}' '{"status":"collection triggered","request_id":""}'; do
+  if jkl_trigger >/dev/null 2>&1; then bad "accepted CLI help or incomplete receipt"; else ok "refused invalid receipt"; fi
+done
+event='{"audit_event":"collection_completed","request_id":"req-1","target":"pg-primary","snapshot_id":"new","status":"success","collectors_success":1,"collectors_failed":0}'
+if jkl_completed req-1 pg-primary new <<<"$event"; then ok "matching request and snapshot"; else bad "matching completion"; fi
+if jkl_completed req-2 pg-primary new <<<"$event" ||
+   jkl_completed req-1 pg-primary old <<<"$event" ||
+   jkl_completed req-1 pg-primary new <<<"${event/:1,/:0,}" ||
+   jkl_completed req-1 pg-primary "" <<<"$event"; then
+  bad "accepted mismatched, skipped-only, or unexpected offline success"
+else
+  ok "reject unrelated, stale, zero-success and unexpected offline success"
+fi
+offline='{"audit_event":"collection_completed","request_id":"req-1","target":"pg-reporting","status":"failed","collectors_success":0}'
+if jkl_completed req-1 pg-reporting "" <<<"$offline"; then ok "confirmed failed target"; else bad "missing failed target"; fi
+
 echo "JKL-EXPORT-MATCH SELFTEST: ${pass} passed, ${fail} failed"
 [ "${fail}" = 0 ] || exit 1
