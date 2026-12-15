@@ -36,10 +36,13 @@ matching release bundle. The example below starts a disposable demo database.
 
 ## Try it in 2 minutes
 
+Use a disposable host with free ports 5432 and 8081. Reserve the
+`signals-demo` project for this trial. It uses public development credentials.
+
 ```bash
 git clone https://github.com/elevarq/signals.git
 cd signals
-docker compose -f examples/docker-compose.yml up -d
+docker compose -p signals-demo -f examples/docker-compose.yml up -d
 ```
 
 This starts Elevarq Signals alongside PostgreSQL 16 with a pre-configured
@@ -349,10 +352,12 @@ installer is optional. Keep the guide, Compose file and image digest together.
 
 ### Docker Compose for a local trial
 
+Use a disposable host and reserve the `signals-demo` project for this trial.
+
 ```bash
 git clone https://github.com/elevarq/signals.git
 cd signals
-docker compose -f examples/docker-compose.yml up -d
+docker compose -p signals-demo -f examples/docker-compose.yml up -d
 ```
 
 ### Image selection

@@ -50,16 +50,21 @@ Keep the CA private key off the host.
 Set `SIGNALS_IMAGE` to the exact approved registry reference including
 `@sha256:` and the full digest for qualification. Without an override, the
 advanced example uses the prior published image. Check the rendered image
-and confirm it matches the approved digest **before running the second
-command**. The second command checks permissions without displaying secrets.
+from the directory containing `docker-compose.prod.yml`. Stop if the image
+differs from the approved digest. The second command checks permissions
+without displaying secrets.
 
 ```sh
 docker compose -f docker-compose.prod.yml config --images
-docker compose -f docker-compose.prod.yml run --rm --no-deps signals sh -ec '
+test -f ./signals.prod.yaml && docker compose -f docker-compose.prod.yml run --rm --no-deps signals sh -ec '
   test "$(id -u)" != 0
+  test -f /etc/signals/signals.yaml
+  test -s /etc/signals/signals.yaml
   test -r /etc/signals/signals.yaml
+  test -f /run/secrets/pg_password
   test -s /run/secrets/pg_password
   test -r /run/secrets/pg_password
+  test -f /run/secrets/api_token
   test -s /run/secrets/api_token
   test -r /run/secrets/api_token
   test -w /data'

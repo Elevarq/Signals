@@ -392,3 +392,44 @@ func TestStandaloneComposeEntryPoints(t *testing.T) {
 		}
 	}
 }
+
+// A local trial must never inherit the advanced example's project, its
+// SQLite volume or a caller-selected teardown target (#1031).
+func TestComposeTrialIsolation(t *testing.T) {
+	read := func(path string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join("..", path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	var demo struct {
+		Name     string                    `yaml:"name"`
+		Services map[string]composeService `yaml:"services"`
+	}
+	if err := yaml.Unmarshal([]byte(read("examples/docker-compose.yml")), &demo); err != nil {
+		t.Fatal(err)
+	}
+	if demo.Name != "signals-demo" || !strings.Contains(strings.Join(demo.Services["signals"].Volumes, " "), "demo-data:/data") {
+		t.Error("demo must have a dedicated project and store")
+	}
+	for _, service := range []string{"signals", "postgres"} {
+		ports := demo.Services[service].Ports
+		if len(ports) != 1 || !strings.HasPrefix(ports[0], "127.0.0.1:") {
+			t.Errorf("%s must only publish on loopback", service)
+		}
+	}
+	for _, file := range []string{"README.md", "examples/README.md", "examples/local-snapshot.sh", "examples/docker-compose.yml"} {
+		s := read(file)
+		if !strings.Contains(s, "docker compose -p signals-demo -f ") || strings.Contains(s, "docker compose -f examples/docker-compose.yml") {
+			t.Errorf("trial must override inherited project in %s", file)
+		}
+	}
+	doc := read("docs/install/docker-compose.md")
+	for _, path := range []string{"./signals.prod.yaml", "/etc/signals/signals.yaml", "/run/secrets/pg_password", "/run/secrets/api_token"} {
+		if !strings.Contains(doc, "test -f "+path) {
+			t.Errorf("missing regular-file check for %s", path)
+		}
+	}
+}
