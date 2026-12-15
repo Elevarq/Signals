@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/elevarq/signals/internal/clickhouse"
@@ -18,11 +19,31 @@ import (
 // with the shared verifier. Proves the engine-keyed reporting seam (M3) + the
 // CatalogFor registry hold for engine=clickhouse — metadata engine/version, no
 // foreign PostgreSQL collector, collected==persisted==exported. This is
-// serialization coverage (not live producer evidence; the ClickHouse live
-// qualification is a follow-up PR).
+// serialization coverage. The live fixture separately verifies real collections.
 func TestClickHouseExportSerializationReconciles(t *testing.T) {
+	if err := qualifyClickHouseFixture(t, ""); err != nil {
+		t.Fatalf("clickhouse export reconciliation failed: %v", err)
+	}
+}
+
+func TestClickHouseDefaultQualificationRejectsUnredactedSQL(t *testing.T) {
+	for _, id := range []string{"clickhouse_query_log_v1", "clickhouse_query_thread_log_v1"} {
+		t.Run(id, func(t *testing.T) {
+			err := qualifyClickHouseFixture(t, id)
+			if err == nil || !strings.Contains(err.Error(), "redaction breach") {
+				t.Fatalf("unredacted query should fail default qualification: %v", err)
+			}
+			if strings.Contains(err.Error(), "sentinel") {
+				t.Error("verification error disclosed query content")
+			}
+		})
+	}
+}
+
+func qualifyClickHouseFixture(t *testing.T, unredactedCollector string) error {
+	t.Helper()
 	store := openTestDB(t)
-	targetID, err := store.UpsertTarget("clickhouse-dev", "127.0.0.1", 3306, "app", "signals_ro", "disable", "none", "", true)
+	targetID, err := store.UpsertTarget("clickhouse-dev", "127.0.0.1", 9000, "app", "signals_ro", "disable", "none", "", true)
 	if err != nil {
 		t.Fatalf("UpsertTarget: %v", err)
 	}
@@ -31,7 +52,7 @@ func TestClickHouseExportSerializationReconciles(t *testing.T) {
 	if len(cat) == 0 {
 		t.Fatal("CatalogFor(clickhouse) is empty")
 	}
-	snapID := "01TESTSNAPSHOTMYSQL00000001"
+	snapID := "01TESTSNAPSHOTCLICKHOUSE01"
 	snap := db.Snapshot{
 		ID: snapID, TargetID: targetID, CollectedAt: "2026-10-24T00:00:00Z",
 		PGVersion: "24.8.14.39", Engine: "clickhouse",
@@ -46,6 +67,12 @@ func TestClickHouseExportSerializationReconciles(t *testing.T) {
 			row := map[string]any{"k": r}
 			for _, col := range c.SensitiveColumns {
 				row[col] = nil // redacted, as the producer persists it
+			}
+			if c.ID == "clickhouse_query_log_v1" {
+				row["normalized_query_hash"] = 1234
+			}
+			if c.ID == unredactedCollector {
+				row["query"] = "SELECT 'sentinel'"
 			}
 			rows = append(rows, row)
 		}
@@ -98,12 +125,10 @@ func TestClickHouseExportSerializationReconciles(t *testing.T) {
 	for _, c := range cat {
 		expected = append(expected, c.ID)
 	}
-	if err := collector.VerifyExportReconciliation(qs, z, expected, "24."); err != nil {
-		t.Fatalf("clickhouse export reconciliation failed: %v", err)
-	}
 	for _, id := range z.QueryCatalogIDs {
 		if id == "pg_settings_v1" {
 			t.Error("foreign PostgreSQL row leaked into the clickhouse export query_catalog.json")
 		}
 	}
+	return collector.VerifyExportReconciliation(qs, z, expected, "24.")
 }

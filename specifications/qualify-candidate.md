@@ -98,6 +98,16 @@ evidence/decision schema defined here and are specified in #936.
   explicit owner authorization) is specified and wired in #936. The production
   path is never entered automatically.
 
+- **QC-R008** — Each G3 fixture has an isolated workspace and unique Docker
+  resources. Failed workspace allocation stops the leg before provisioning.
+  Success, failure, shell exit and catchable cancellation (HUP, INT, TERM)
+  clean up only that leg. Removal requires a nonempty, validated path.
+  SIGKILL cannot execute cleanup. Preserve external evidence and diagnostics.
+  The ClickHouse fixture password stays out of client and Docker arguments,
+  including log warm-up. The runner must read the original group-readable ZIP
+  as a non-root consumer via its share group, without changing the artifact.
+  The engine matrix, required evidence and verifier remain unchanged.
+
 ## Invariants
 
 - **INV-QC-01** — No gate script is reimplemented; the parallel jobs invoke the
@@ -130,4 +140,4 @@ evidence/decision schema defined here and are specified in #936.
 
 ## Traceability
 
-See `features/signals/traceability.md` (QC-R001..R007).
+See `features/signals/traceability.md` (QC-R001..R008).

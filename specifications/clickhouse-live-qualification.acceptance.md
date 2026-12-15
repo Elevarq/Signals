@@ -71,7 +71,9 @@ persisted == exported per successful collector; `query` redacted; manifest
 complete.
 
 **Expected Result:** Pass when the three counts reconcile and no PG collector
-leaks.
+leaks. Inject a nonempty `query` in each ClickHouse query log independently
+and require the verifier to fail without printing the SQL. A redacted value
+with a normalized query hash passes.
 
 ---
 
