@@ -118,3 +118,12 @@ TestStandaloneProjectIsolation exercises the documented new-install setup
 under an inherited Compose project name. Fresh directories with the same
 basename must never select the same volumes. Repeating the setup must
 preserve the first project's settings.
+
+### Compose entry points (#1031, RID-R008)
+
+TestStandaloneComposeEntryPoints checks the three repository entry points for
+the standalone guide, obsolete secret instructions and stale references.
+Render the two separate advanced examples with the existing published index
+and a qualification override. Preserve the independent G4 advanced Compose
+exercise. Run the unchanged customer guide on clean Linux with all three
+targets and verify fresh exports after recreation.
