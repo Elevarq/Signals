@@ -76,7 +76,7 @@ cmd_verify() {
 
 cmd_down() {
   say "tearing down cluster ${PREFIX}"
-  dc down -v >/dev/null 2>&1 || true
+  dc down -v >/dev/null || die "could not remove cluster ${PREFIX}"
   say "cluster removed"
 }
 
