@@ -1334,3 +1334,11 @@ is #865 (SE-R017), a dependency.
 | INV-CIM-02 | Installer never mutates ownership/permissions of any path it did not create | installer-e2e.sh | COVERED | BEHAVIORAL | TC-CIM-03; #1016; #1021. |
 | INV-CIM-03 | A secret value never appears in config.yaml, argv, shell history, logs, or diagnostics | installer-e2e.sh | COVERED | BEHAVIORAL | TC-CIM-02; #1016; #1021. |
 | INV-CIM-04 | Re-running any verb is safe; a failed validation stops before starting and changes nothing | installer-e2e.sh | COVERED | BEHAVIORAL | TC-CIM-04/06; #1016; #1021. |
+
+## Workflow action pinning (`specifications/release-action-pinning.md`, #921)
+
+| Rule ID | Rule Summary | Test ID(s) | Coverage Status | Evidence Type | Notes |
+|---------|-------------|------------|-----------------|---------------|-------|
+| RAP-R001 | Parse workflow action and reusable workflow pins as full commit SHAs | TestWorkflowActionsPinnedToFullSHA | COVERED | BEHAVIORAL | TC-RAP-01 covers live files offline and invalid fixtures. |
+| RAP-R002 | Resolve exact commits in the referenced repository | TestActionPinResolution | COVERED | BEHAVIORAL | TC-RAP-02 covers API failures offline and real lookups in verify-action-pins. |
+| RAP-R003 | Require the guard through the terminal CI gate | TestActionPinGate | COVERED | BEHAVIORAL | TC-RAP-03 executes the aggregation shell with simulated job results. |
