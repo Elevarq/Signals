@@ -6,6 +6,17 @@ import sys
 import zipfile
 
 
+def doctor(report, uid):
+    checks = report.get("checks", [])
+    if not uid.isdecimal() or int(uid) == 0 or len(checks) != 1:
+        raise ValueError("G5 requires one non-root C7 result")
+    result = checks[0]
+    if (result.get("id") != "C7" or result.get("name") != "export_dest_writable" or
+            result.get("status") != "ok" or
+            not result.get("detail", "").startswith(f"/inbox writable (uid={uid} gid={uid})")):
+        raise ValueError("G5 C7 failed or checked the wrong destination or identity")
+
+
 def completion(log, request):
     for line in log:
         if not line.startswith("{"):
@@ -53,6 +64,9 @@ def find_export(directory, snapshot):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--doctor":
+        doctor(json.load(sys.stdin), sys.argv[2])
+        sys.exit(0)
     parser = argparse.ArgumentParser()
     parser.add_argument("request")
     parser.add_argument("directory", type=Path)

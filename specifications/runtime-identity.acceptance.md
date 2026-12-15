@@ -104,3 +104,8 @@ must read the published ZIP containing that snapshot and joined results.
 Reject a command that prints usage, dropped requests, only skipped queries,
 a previous archive and mismatched payloads. The local cross-UID check alone
 does not qualify NFS or SMB server-side identity isolation.
+
+For bind (022 and 077), a Docker named volume, NFS and SMB, run the C7
+diagnostic under the writer identity with the same umask and destination.
+Reject warnings, missing or duplicate results and the wrong check, path or
+identity. Verify each requested ZIP as a distinct consumer on that backend.
