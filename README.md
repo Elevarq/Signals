@@ -865,14 +865,12 @@ so it runs without glibc.
 
 ## Configuration reference
 
-Elevarq Signals reads configuration from (in order):
-1. `--config` flag
-2. `/etc/signals/signals.yaml`
-3. `./signals.yaml`
-
-Environment variables override file-based config. See
-[`examples/signals.yaml`](examples/signals.yaml) for a complete
-annotated example.
+See the [advanced signals.yaml reference](features/signals/appendix-b-configuration-schema.md)
+for the complete field list, credential handling and tested examples for all
+five engines. Use `--config <path>` to select one file. Automatic discovery
+prefers `config.yaml` over `signals.yaml` and rejects both names in one
+directory. Scalar overrides replace file values. `SIGNALS_TARGET_HOST`
+appends one target. Selected settings are listed below for PostgreSQL.
 
 | Environment variable | Description | Default |
 |---------------------|-------------|---------|
@@ -887,7 +885,7 @@ annotated example.
 | `SIGNALS_TARGET_PASSWORD_FILE` | Path to password file | -- |
 | `SIGNALS_TARGET_PASSWORD_ENV` | Env var containing the password | -- |
 | `SIGNALS_TARGET_PGPASS_FILE` | Path to pgpass file | -- |
-| `SIGNALS_TARGET_SSLMODE` | TLS mode | -- |
+| `SIGNALS_TARGET_SSLMODE` | Set `verify-full` for production | evaluated as `prefer` |
 | `SIGNALS_POLL_INTERVAL` | Collection interval | 5m |
 | `SIGNALS_RETENTION_DAYS` | Days to retain data | 30 |
 | `SIGNALS_LOG_LEVEL` | Log level: debug, info, warn, error | info |
