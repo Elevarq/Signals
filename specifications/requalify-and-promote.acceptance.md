@@ -160,3 +160,19 @@ workflow publishes production artifacts outside the decision contract — only
 **Verified by:** `orchestration-selftest.sh` (R6).
 
 **Expected Result:** Pass.
+
+---
+
+### TC-RQ-09 — Render release notes from completed channel verification
+
+**Rule** RQ-R008 (#1046, #1032).
+
+Run the actual notes step with isolated registry metadata. With the mirror
+disabled, verify only GHCR is queried and listed. With it enabled, verify both
+tags independently and list each exact tag and digest. Reject an unknown mode,
+unexpected skips, failed steps, unreadable manifests and an index with a wrong
+digest even if it contains a matching child. In these cases no successful notes
+may be produced. Check that qualification asks for the build artifact version
+without the leading v.
+
+test: TestPromoteReleaseNotes, TestQualifyVersionDescription

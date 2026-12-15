@@ -242,6 +242,7 @@ jobs:
           scripts/cosign-sign-idempotent.sh "${IMAGE_NAME}@${D}"
       # 3) Container image — Docker Hub mirror of the EXACT digest (+ sign + verify).
       - name: Mirror the qualified digest to Docker Hub (no rebuild) + sign + verify
+        id: mirror
         if: steps.dockerhub.outputs.enabled == 'true'
         run: |
           set -euo pipefail
@@ -267,6 +268,7 @@ jobs:
             oras /usr/local/bin
           oras version
       - name: Promote the qualified chart to the customer OCI repo (copy by digest, no repackage)
+        id: publish_chart
         env:
           GH_ACTOR: ${{ github.actor }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -295,6 +297,7 @@ jobs:
           # the image signing so the customer-repo chart is signature-verifiable.
           scripts/cosign-sign-idempotent.sh "${DST_REPO}@${WANT}"
       - name: Verify GHCR image integrity at destination (resolves to the qualified digest)
+        id: verify_ghcr
         run: |
           set -euo pipefail
           D="$(case "$IMAGE_DIGEST" in *@*) echo "${IMAGE_DIGEST##*@}";; *) echo "$IMAGE_DIGEST";; esac)"
@@ -305,16 +308,44 @@ jobs:
       # 5) Binary distributions + SBOM + checksums — publish the ALREADY-BUILT
       #    assets as a GitHub release (no compile, no SBOM regeneration).
       - name: Extract release notes
+        env:
+          HUB_ENABLED: ${{ steps.dockerhub.outputs.enabled }}
+          HUB_OUTCOME: ${{ steps.mirror.outcome }}
+          GHCR_OUTCOME: ${{ steps.verify_ghcr.outcome }}
+          CHART_OUTCOME: ${{ steps.publish_chart.outcome }}
         run: |
           set -euo pipefail
-          awk "/^## \[${REL}\]/{f=1;next} /^## \[/{if(f)exit} f{print}" CHANGELOG.md > release-notes.md
+          # Only include completed channels. A missing result is not an opt-out.
+          case "${GHCR_OUTCOME}:${CHART_OUTCOME}:${HUB_ENABLED}:${HUB_OUTCOME}" in
+            success:success:false:skipped|success:success:true:success) ;;
+            *) echo "::error::Incomplete channel verification. Refusing to render release notes." >&2; exit 1 ;;
+          esac
+          # Read each advertised tag independently with the pinned ORAS client.
+          # A matching platform digest inside a different index is insufficient.
+          verify_tag() {
+            local got
+            got="$(oras manifest fetch --descriptor "$1" | python3 -c 'import json,sys; print(json.load(sys.stdin)["digest"])')"
+            if [ "$got" != "${IMAGE_DIGEST##*@}" ]; then
+              echo "::error::$1 did not resolve to the qualified digest." >&2
+              exit 1
+            fi
+          }
+          ghcr="${IMAGE_NAME}:${REL}"
+          hub="docker.io/${DOCKERHUB_IMAGE}:${REL}"
+          verify_tag "$ghcr"
+          if [ "$HUB_ENABLED" = true ]; then verify_tag "$hub"; fi
+
+          awk -v heading="## [${REL}]" 'index($0,heading)==1 {f=1;next} /^## \[/{if(f)exit} f{print}' CHANGELOG.md > release-notes.md
           [ -s release-notes.md ] || echo "Release ${REL}" > release-notes.md
           {
             echo ""
             echo "---"
             echo "## Supply chain"
-            echo "- Image digest (GHCR + Docker Hub, identical): \`${IMAGE_NAME}@$(case "$IMAGE_DIGEST" in *@*) echo "${IMAGE_DIGEST##*@}";; *) echo "$IMAGE_DIGEST";; esac)\`"
-            echo "- Chart digest (oci://ghcr.io/elevarq/charts): \`$(case "$CHART_DIGEST" in *@*) echo "${CHART_DIGEST##*@}";; *) echo "$CHART_DIGEST";; esac)\`"
+            printf -- "- GHCR image: \`%s@%s\`\n" "$ghcr" "${IMAGE_DIGEST##*@}"
+            if [ "$HUB_ENABLED" = true ]; then
+              printf -- "- Docker Hub image: \`%s@%s\`\n" "$hub" "${IMAGE_DIGEST##*@}"
+            fi
+            printf -- "- Chart digest (oci://ghcr.io/elevarq/charts): \`%s\`\n" "${CHART_DIGEST##*@}"
             echo "- Promoted from the qualified candidate by the qualification-decision contract (#936) — no rebuild, no repackage."
           } >> release-notes.md
       - name: Create GitHub release (distribute the pre-built binaries + SBOM)
