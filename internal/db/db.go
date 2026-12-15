@@ -1170,49 +1170,49 @@ func (d *DB) GetQueryRunsBySnapshotIDs(ids []string) ([]QueryRun, error) {
 // does not reference an existing row in `targets`, matching the orphan
 // defence the legacy snapshot-scope helpers carry.
 func (d *DB) GetLatestRunsPerCollector(targetID int64) ([]QueryRun, error) {
-	q := `
+	// R094.1 / #1041: a target ID survives a name reuse. Anchor each
+	// enabled target to the newest snapshot's captured source and engine
+	// BEFORE ranking runs. A changed connection without a matching latest
+	// snapshot has no current data. Legacy snapshots with no captured
+	// source can only match each other (manual export compatibility).
+	// Materialize just the source keys once per target, never the payloads.
+	// SQLite CROSS JOIN fixes the loop order. Start with those sources,
+	// then probe runs by snapshot ID, avoiding a scan of every target
+	// per scheduled ZIP or every run of one target per snapshot.
+	const q = `
+		WITH current_source AS MATERIALIZED (
+			SELECT n.target_id, n.source_host, n.source_port, n.source_db, n.source_user,
+			       COALESCE(NULLIF(n.engine, ''), 'postgresql') AS engine
+			FROM targets t
+			JOIN snapshots n ON n.id = (
+				SELECT id FROM snapshots WHERE target_id = t.id
+				ORDER BY collected_at DESC, id DESC LIMIT 1
+			)
+			WHERE t.enabled = 1 AND (? <= 0 OR t.id = ?)
+			  AND ( (n.source_host, n.source_port, n.source_db, n.source_user)
+			        = (t.host, t.port, t.dbname, t.username)
+			     OR (n.source_host, n.source_port, n.source_db, n.source_user)
+			        = ('', 0, '', '') )
+		), ranked AS (
+			SELECT r.id, ROW_NUMBER() OVER (
+				PARTITION BY r.target_id, r.query_id
+				ORDER BY r.collected_at DESC, r.id DESC
+			) AS rn
+			FROM current_source c
+			CROSS JOIN snapshots s ON s.target_id = c.target_id
+			 AND (s.source_host, s.source_port, s.source_db, s.source_user)
+			   = (c.source_host, c.source_port, c.source_db, c.source_user)
+			 AND COALESCE(NULLIF(s.engine, ''), 'postgresql') = c.engine
+			CROSS JOIN query_runs r INDEXED BY idx_query_runs_snapshot
+			  ON r.snapshot_id = s.id AND r.target_id = s.target_id
+		)
 		SELECT r.id, r.target_id, r.snapshot_id, r.query_id, r.collected_at,
 		       r.pg_version, r.duration_ms, r.row_count, r.error, r.created_at,
 		       r.status, r.reason
-		FROM query_runs r
-		JOIN targets t ON t.id = r.target_id AND t.enabled = 1
-		JOIN (
-			SELECT target_id, query_id, MAX(collected_at) AS max_at
-			FROM query_runs
-			GROUP BY target_id, query_id
-		) latest
-		  ON latest.target_id = r.target_id
-		 AND latest.query_id = r.query_id
-		 AND latest.max_at = r.collected_at`
-	var args []any
-	if targetID > 0 {
-		q += " WHERE r.target_id = ?"
-		args = append(args, targetID)
-	}
-	q += " ORDER BY r.target_id, r.query_id, r.id"
-
-	runs, err := d.scanQueryRuns(q, args...)
-	if err != nil {
-		return nil, err
-	}
-
-	// Tie-break: if two cycles for the same (target, collector) share
-	// the same `collected_at` (second granularity), the MAX join
-	// returns both rows. Keep the one with the largest id (ULIDs are
-	// time-ordered) so the result is exactly one run per collector and
-	// deterministic. ORDER BY id ASC means the last row wins.
-	dedup := make(map[[2]string]int, len(runs))
-	out := make([]QueryRun, 0, len(runs))
-	for _, r := range runs {
-		key := [2]string{fmt.Sprintf("%d", r.TargetID), r.QueryID}
-		if idx, ok := dedup[key]; ok {
-			out[idx] = r
-			continue
-		}
-		dedup[key] = len(out)
-		out = append(out, r)
-	}
-	return out, nil
+		FROM ranked CROSS JOIN query_runs r ON r.id = ranked.id
+		WHERE ranked.rn = 1
+		ORDER BY r.target_id, r.query_id, r.id`
+	return d.scanQueryRuns(q, targetID, targetID)
 }
 
 // GetSnapshotsByIDs returns the snapshot rows for the given IDs,

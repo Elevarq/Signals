@@ -122,6 +122,13 @@ set; otherwise it is a no-op (existing behaviour unchanged).
   (operator/forensic) is unchanged: it keeps the multi-snapshot default and
   `--all` scopes.
 
+  Before collapsing, validate that every selected run belongs to the
+  requested target and one captured source and engine (R084, R094.1,
+  MERC-R009). A missing or ambiguous identity, an empty scope, or a target
+  with a changed connection and no matching latest snapshot must produce
+  a delivery error for that target without publishing a file (#1041).
+  Other targets continue under SE-R015.
+
 ## Invariants
 
 - **SE-INV-01** — Scheduled export never changes what is collected or stored,
@@ -160,6 +167,15 @@ set; otherwise it is a no-op (existing behaviour unchanged).
   carrying the latest run of every collector (no coverage dropped). Contrast:
   the bare default scope over the same store yields `> 1` distinct
   `snapshot_id`.
+
+- **SE-AC-10 (retargeting, #1041)** — Collect A, reuse its name for B and
+  collect overlapping and disjoint queries on two cadences. Repeat with a
+  changed database and a changed engine, then reopen the store. Verify the
+  scheduled ZIP signature, identity, single snapshot, run IDs and payloads.
+  Only B's latest observations from both cadences may appear. A's explicit
+  snapshot still identifies A. Before B has any evidence, a changed
+  connection must fail delivery and leave no artifact. A scope without a
+  captured identity must also fail closed.
 
 ## S3 destination (#472)
 
