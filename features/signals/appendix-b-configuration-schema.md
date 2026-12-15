@@ -460,11 +460,13 @@ as this excerpt shows.
 ```
 
 Check `collection_policy.high_sensitivity_collectors_enabled` for the
-packaged snapshots. A boolean means all snapshots share that setting.
-Treat `true`, `"mixed"` and `"unknown"` as potentially containing these
-diagnostics. For individual snapshots, inspect `collect_high_sensitivity`
-in `snapshots.ndjson`. A missing or null value means the policy is unknown.
-Even `false` covers only these collectors. Review the ZIP before sharing it.
+packaged snapshots. The aggregate is a JSON string. Values `"true"` and
+`"false"` mean all snapshots share that setting. Treat `"true"`, `"mixed"`
+and `"unknown"` as potentially containing these diagnostics. The top-level
+boolean describes the exporter at packaging time. For each snapshot, inspect
+`collect_high_sensitivity` in `snapshots.ndjson`. A missing or null value
+means the policy is unknown. Even `"false"` covers only these collectors.
+Review the ZIP before sharing it.
 
 ## TLS validation
 

@@ -98,6 +98,25 @@ func TestAdvancedReferenceExample(t *testing.T) {
 // AC-CFG-05. A disabled exporter can package snapshots from both sides of
 // an opt-out. Check the documented metadata excerpt against that actual ZIP.
 func TestAdvancedReferenceExportPolicy(t *testing.T) {
+	// Single-policy histories are JSON strings in collection_policy. The
+	// top-level Boolean describes the exporter at packaging time.
+	for _, flag := range []bool{false, true} {
+		history := openTestDB(t)
+		tid := ctpTarget(t, history)
+		seedPolicySnapshot(t, history, "uniform", tid, time.Now().UTC().Format(time.RFC3339), ctpBoolPtr(false), ctpBoolPtr(flag))
+		metadata := ctpExportMetadata(t, history)
+		const name = "high_sensitivity_collectors_enabled"
+		value := ctpCollectionPolicy(t, metadata)[name]
+		if _, isBool := metadata[name].(bool); !isBool || value != fmt.Sprint(flag) {
+			t.Fatalf("unexpected metadata types or value for uniform history %v", flag)
+		}
+		section, _, _ := strings.Cut(advancedReference(t), "## TLS validation")
+		_, policy, found := strings.Cut(section, "Check `collection_policy.high_sensitivity_collectors_enabled`")
+		if !found || !strings.Contains(policy, fmt.Sprintf("`%q`", value)) {
+			t.Errorf("document the exact JSON string %q for uniform aggregate history", value)
+		}
+	}
+
 	store := openTestDB(t)
 	target := ctpTarget(t, store)
 	now := time.Now().UTC()

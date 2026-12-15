@@ -37,6 +37,6 @@
   ref: [INV-CFG-02]
   given: snapshots collected before and after disabling high-sensitivity collectors
   when: exported together with the current flag disabled
-  then: the documented metadata example matches the ZIP with a false current flag and mixed historical policy
+  then: the documented metadata matches the ZIP with a boolean current flag and string values for uniform and mixed historical policy
   test: TestAdvancedReferenceExportPolicy
 ```
