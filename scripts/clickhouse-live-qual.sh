@@ -15,11 +15,11 @@
 # Two modes:
 #   LOCAL (default): brings ClickHouse up via scripts/clickhouse-dev-fixture.sh (docker) and
 #                    tears it down on exit.
-#   EXTERNAL (CI):   CH_QUAL_EXTERNAL=1 — ClickHouse is already up + seeded (a CI
-#                    service container); this script only builds + drives + verifies.
+#   EXTERNAL: CH_QUAL_EXTERNAL=1 — ClickHouse is already up and seeded,
+#             as in the replicated CI job.
 #
 #   bash scripts/clickhouse-live-qual.sh all                       # local, docker
-#   CH_QUAL_EXTERNAL=1 bash scripts/clickhouse-live-qual.sh all  # CI, service container
+#   CH_QUAL_EXTERNAL=1 bash scripts/clickhouse-live-qual.sh all  # existing fixture
 #
 # Requires a Go toolchain (+ docker for LOCAL mode). No cloud, no AWS.
 
@@ -79,26 +79,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-run_daemon() {
-  local dbpath="$1" poll="$2" min="$3" seconds="$4"
-  SS_RO_PASSWORD='signals_ro_pw' \
-  SIGNALS_DB_PATH="${dbpath}" \
-  SIGNALS_POLL_INTERVAL="${poll}" \
-  SIGNALS_MIN_SNAPSHOT_INTERVAL="${min}" \
-  SIGNALS_API_TOKEN="${TOKEN}" \
-  SIGNALS_LISTEN_ADDR="${ADDR}" \
-  SIGNALS_ALLOW_INSECURE_PG_TLS='true' \
-    "${BIN}" --config "${CONFIG}" > "${WORK}/daemon.log" 2>&1 &
-  DAEMON_PID=$!
-  local waited=0
-  while [ "${waited}" -lt "${seconds}" ]; do
-    kill -0 "${DAEMON_PID}" 2>/dev/null || { cat "${WORK}/daemon.log"; die "daemon exited early"; }
-    sleep 2; waited=$((waited + 2))
-  done
-  kill -TERM "${DAEMON_PID}" 2>/dev/null || true
-  wait "${DAEMON_PID}" 2>/dev/null || true
-  DAEMON_PID=""
-}
+# shellcheck source=scripts/live-qual-cadence.sh
+source "${REPO_ROOT}/scripts/live-qual-cadence.sh"
 
 wait_health() {
   local waited=0

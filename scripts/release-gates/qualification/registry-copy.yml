@@ -1,0 +1,81 @@
+# #1004. The existing protected project supplies storage and secret bindings.
+# The production workflow supplies only the verified digest and version.
+version: 0.2
+env:
+  shell: bash
+phases:
+  pre_build:
+    commands:
+      - |
+        set -euo pipefail
+        [[ "$SIGNALS_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+        [[ "$SIGNALS_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9][a-zA-Z0-9.-]*)?$ ]] || exit 1
+        [[ "$AWS_REGION" =~ ^[a-z]{2}(-[a-z0-9]+)+-[0-9]+$ ]] || exit 1
+        [[ "$REGISTRY_BUCKET" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]] || exit 1
+        [[ "$REGISTRY_PREFIX" =~ ^(/[a-zA-Z0-9_-]+)+$ ]] || exit 1
+        [[ "$GHCR_PULL_USER" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$ ]] || exit 1
+        [[ -n "$GHCR_PULL_TOKEN" ]] || exit 1
+      - |
+        set -euo pipefail
+        test "$(uname -m)" = x86_64
+        curl -fsSL https://github.com/google/go-containerregistry/releases/download/v0.20.7/go-containerregistry_Linux_x86_64.tar.gz -o crane.tar.gz
+        echo '8ef3564d264e6b5ca93f7b7f5652704c4dd29d33935aff6947dd5adefd05953e  crane.tar.gz' | sha256sum -c -
+        tar -xzf crane.tar.gz -C /usr/local/bin crane
+        curl -fsSL https://github.com/oras-project/oras/releases/download/v1.2.0/oras_1.2.0_linux_amd64.tar.gz -o oras.tar.gz
+        echo '5b3f1cbb86d869eee68120b9b45b9be983f3738442f87ee5f06b00edd0bab336  oras.tar.gz' | sha256sum -c -
+        tar -xzf oras.tar.gz -C /usr/local/bin oras
+        # Expose the write endpoint only on loopback. The project supplies the
+        # existing bucket and prefix. Use the project region and service role.
+        umask 077
+        cfg=$(mktemp -d)
+        cat > "$cfg/registry.yml" <<REGISTRY
+        version: 0.1
+        log:
+          level: warn
+        storage:
+          s3:
+            region: "$AWS_REGION"
+            bucket: "$REGISTRY_BUCKET"
+            rootdirectory: "$REGISTRY_PREFIX"
+            encrypt: true
+        http:
+          addr: 0.0.0.0:5000
+        REGISTRY
+        trap 'rm -f "$cfg/session"' EXIT
+        aws configure export-credentials --format process | python3 -c '
+        import json,sys
+        data=json.load(sys.stdin)
+        for key, field in (("AWS_ACCESS_KEY_ID","AccessKeyId"), ("AWS_SECRET_ACCESS_KEY","SecretAccessKey"), ("AWS_SESSION_TOKEN","SessionToken")):
+            print(key+"="+data[field])' > "$cfg/session"
+        docker run -d --rm -p 127.0.0.1:5000:5000 --env-file "$cfg/session" -e AWS_REGION \
+          -v "$cfg/registry.yml:/etc/distribution/config.yml:ro" \
+          registry:3@sha256:29172d09b5bc18e830ee72cb587f969766f6305b479daacab52575e1bbc27469
+        rm -f "$cfg/session"
+        curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://localhost:5000/v2/ >/dev/null
+        printf '%s' "$GHCR_PULL_TOKEN" | docker login ghcr.io -u "$GHCR_PULL_USER" --password-stdin
+  build:
+    commands:
+      - |
+        set -euo pipefail
+        src=ghcr.io/elevarq/signals
+        dst=localhost:5000/elevarq/signals
+        copy_tag() {
+          local digest="$1" tag="$2" existing
+          if existing=$(crane digest "$dst:$tag"); then
+            test "$existing" = "$digest" || { echo "Refusing to replace $tag" >&2; return 1; }
+          else
+            crane copy --no-clobber "$src@$digest" "$dst:$tag"
+          fi
+          test "$(crane digest "$dst:$tag")" = "$digest"
+        }
+        # Copy the index without a version tag and include OCI 1.1 Cosign
+        # referrers. Older Cosign signatures use a separate digest-derived tag.
+        oras cp --recursive --to-plain-http "$src@$SIGNALS_DIGEST" "$dst"
+        sig="sha256-${SIGNALS_DIGEST#sha256:}.sig"
+        crane ls "$src" > source-tags
+        if grep -Fxq "$sig" source-tags; then
+          signed=$(crane digest "$src:$sig")
+          [[ "$signed" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+          copy_tag "$signed" "$sig"
+        fi
+        copy_tag "$SIGNALS_DIGEST" "$SIGNALS_VERSION"

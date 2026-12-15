@@ -1,4 +1,4 @@
-# Non-PostgreSQL Version Support Policy
+# Database Version Support Policy
 
 ## Status
 
@@ -6,22 +6,16 @@ ACTIVE
 
 ## Purpose
 
-Define, per engine, which versions Signals **qualifies**, treats as
-**best-effort**, or considers **unsupported**, and how **unknown** versions are
-handled (Elevarq/Signals #625, audit finding F9). One passing CI image does not
-establish compatibility across a vendor's whole version history, and the four
-non-PostgreSQL engines have genuinely different release/support models — this
-policy states each honestly rather than pretending they are uniform. PostgreSQL's
-established support matrix is unchanged and referenced, not expanded.
+Identify the qualified releases of each engine and define best-effort
+collection for other versions (#625, #829). Evidence for one release
+cannot establish compatibility across a vendor's entire version history.
 
 ## Support tiers
 
 | Tier | Meaning |
 |------|---------|
 | **Qualified** | Run live in CI against an exact pinned image with every collector `status=success` through the real daemon → exporter. Linked to the image + result below. |
-| **Best-effort** | Expected to work (driver + collector SQL are compatible) but not pinned in CI. Collected normally; the snapshot's `engine_version` records the real version; **not** claimed as qualified. |
-| **Unsupported** | Known-incompatible (missing driver support or catalog views the collectors require). |
-| **Unknown** | Any version not matched above: collected **best-effort** (never rejected at runtime), `engine_version` recorded truthfully; a view a collector needs that is absent degrades to a legitimate empty/skipped result (never silently wrong). |
+| **Best-effort** | Attempt collection on all other versions, including older and unknown releases. Record the actual version. Skip unavailable collectors explicitly. Driver, access and safety requirements still apply. |
 
 ## Per-engine matrix (each vendor on its own terms)
 
@@ -49,12 +43,12 @@ releases are best-effort unless explicitly qualified. There is no unbounded
 "MySQL ≥ 8.0 qualified" claim, and qualifying an LTS never implies the Innovation
 line.
 
-- **Qualified** (each a separate pinned live leg of `integration-mysql`, all 16
-  collectors `status=success` through the real daemon → exporter):
+- **Qualified** (each a separate pinned live leg of `integration-mysql`, all
+  registered collectors `status=success` through the real daemon → exporter):
   - **8.0** (`mysql@sha256:7dcddc01…`, 8.0.46) — widely deployed legacy line.
   - **8.4 LTS** (`mysql@sha256:76f03588…`, 8.4.x).
-  - **9.7 LTS** (`mysql@sha256:8fb11c38…`, 9.7.4) — GA 2026-04-21; verified live,
-    all 16 collectors success with no version-specific SQL change needed.
+  - **9.7 LTS** (`mysql@sha256:8fb11c38…`, 9.7.4) — GA 2026-04-21; verified live
+    with no version-specific SQL change needed.
   - **26.10** (`mysql@sha256:9092489f…`, 26.10.0) — current Innovation/calendar
     release (GA 2026-10-20), explicitly qualified with its own pinned live leg.
   Each is evaluated independently; a green image on one line never established
@@ -64,7 +58,7 @@ line.
   releases. The catalog SQL is version-stable but these are not pinned in CI.
   The 26.10 pinned leg does **not** imply support for any other Innovation
   release; each is qualified only via its own pinned leg.
-- **Unsupported:** < 8.0 — the activity/lock collectors rely on
+- **Best-effort below 8.0** — the activity/lock collectors rely on
   `performance_schema.data_locks` / `data_lock_waits` and the digest/replication
   views introduced in 8.0; earlier lines lack them.
 
@@ -97,8 +91,8 @@ generation is evaluated on its own pinned image.
   (InnoDB views, `GLOBAL_*`), `performance_schema`-off-by-default behavior, and
   Galera (wsrep) differ from MySQL, so MySQL qualification says **nothing** about
   MariaDB.
-- **Unsupported:** any line lacking the `information_schema.INNODB_*` views the
-  catalog reads (pre-10.x generations).
+- Earlier lines are also best-effort. Missing `information_schema.INNODB_*`
+  views affect only the collectors which read them.
 
 ### SingleStore (SingleStoreDB versioning; MySQL-wire)
 - **Qualified:** 9.1.x (pinned Dev Image `@sha256:a1382fb7…`, `@@memsql_version`
@@ -136,10 +130,13 @@ generation is evaluated on its own pinned image.
   collected, never rejected — not dropped; retain-EOL protects long-lived LTS
   lines, not a transient superseded rolling release (VSP-R004).
 - **VSP-R004** | Unknown / best-effort / older-than-qualified versions are
-  collected **best-effort** — never rejected at runtime (no blanket version gate)
-  — with `engine_version` recorded truthfully; a collector whose view is absent on
-  that version degrades to a legitimate empty/skipped result, never silently
-  wrong. They are never reported as fully qualified without CI evidence.
+  collected **best-effort** without a blanket version gate (#829). Record the
+  observed `server_version` and the existing engine-specific version fields.
+  Missing tables and columns, or a missing PostgreSQL function, reported by
+  the driver on a best-effort line are `skipped` with reason `object_missing`.
+  Preserve the server diagnostic. Keep normal error reporting on qualified
+  lines. Engine detection, role safety, timeouts and permissions still apply.
+  Never claim qualification without CI evidence.
 - **VSP-R005** | The engine support docs, configuration validation, and the CI
   matrix MUST agree; this spec is the single source of truth they cite.
 

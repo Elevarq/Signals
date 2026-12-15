@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -39,8 +40,10 @@ func PreflightWritable(path string) error {
 	if err != nil {
 		if os.IsNotExist(err) {
 			return fmt.Errorf("data directory %s does not exist (from database.path %q) — "+
-				"mount a writable volume at it (chart: persistence + fsGroup; docker: "+
-				"create and chown the bind mount to uid %d)", dir, path, os.Getuid())
+				"mount a writable volume at it and grant the Signals runtime identity "+
+				"(uid %d) access: share-group model `chgrp <share-gid> %s && chmod 2770 %s` "+
+				"+ run Signals with that group (group_add), or chown it to uid %d; "+
+				"K8s: persistence + securityContext.fsGroup", dir, path, os.Getuid(), dir, dir, os.Getuid())
 		}
 		return fmt.Errorf("data directory %s is not accessible (from database.path %q): %w", dir, path, err)
 	}
@@ -50,13 +53,64 @@ func PreflightWritable(path string) error {
 
 	probe, err := os.CreateTemp(dir, ".signals-writecheck-*")
 	if err != nil {
-		return fmt.Errorf("data directory %s is not writable by uid %d (from database.path %q) — "+
-			"mount a writable volume (chart: persistence + fsGroup; docker: chown the bind "+
-			"mount to the container user, e.g. `chown %d %s`)", dir, os.Getuid(), path, os.Getuid(), dir)
+		// RID-R006 (#1036): name the ACTUAL runtime identity and lead with the
+		// share-group remedy — never a literal uid, never a blanket chown.
+		return fmt.Errorf("data directory %s is not writable by the Signals runtime identity "+
+			"(uid %d, from database.path %q) — grant access via the share group "+
+			"(`chgrp <share-gid> %s && chmod 2770 %s` + run Signals with group_add <share-gid>), "+
+			"or chown it to uid %d, or use a named volume; K8s: persistence + "+
+			"securityContext.fsGroup", dir, os.Getuid(), path, dir, dir, os.Getuid())
 	}
 	name := probe.Name()
 	_ = probe.Close()
 	_ = os.Remove(name)
+	return nil
+}
+
+// EnsureExportDir creates only missing path components. Existing customer
+// directories (including a parent won by a concurrent mkdir) are left alone.
+// Set each new component before descending so nested paths inherit its group.
+func EnsureExportDir(dest string) error {
+	dest = filepath.Clean(dest)
+	if info, err := os.Stat(dest); err == nil {
+		if !info.IsDir() {
+			return fmt.Errorf("%s is not a directory", dest)
+		}
+		return nil
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	parent := filepath.Dir(dest)
+	if parent != dest {
+		if err := EnsureExportDir(parent); err != nil {
+			return err
+		}
+	}
+	if err := os.Mkdir(dest, 0o700); err != nil {
+		if os.IsExist(err) {
+			if info, statErr := os.Stat(dest); statErr == nil && info.IsDir() {
+				return nil
+			}
+		}
+		return err
+	}
+	// Avoid following a symlink substituted on a shared mount.
+	dir, err := os.OpenFile(dest, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_DIRECTORY, 0)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	const want = os.ModeSetgid | 0o770
+	if err := dir.Chmod(want); err != nil {
+		return err
+	}
+	info, err := dir.Stat()
+	if err != nil {
+		return err
+	}
+	if info.Mode()&(os.ModeSetgid|os.ModePerm) != want {
+		return fmt.Errorf("%s does not support required setgid mode 2770", dest)
+	}
 	return nil
 }
 
@@ -66,7 +120,8 @@ func PreflightWritable(path string) error {
 //
 // The scheduled exporter writes each per-database ZIP by creating a temp file
 // in dest and renaming it into place (SE-R012). Over a root-owned bind mount
-// Signals (uid 10001) cannot create that temp file, so the export fails at
+// the non-root Signals runtime identity (customer-selected, default uid 10001
+// — RID-R001) cannot create that temp file, so the export fails at
 // runtime with "create temp: ... permission denied" — fail-loud but LATE (the
 // first delivery), with no startup signal. This mirrors the data-directory
 // preflight (PreflightWritable) for the local export destination: it is called
@@ -81,25 +136,11 @@ func PreflightWritable(path string) error {
 // convenience (#882). It still probes ACTUAL writability by creating and
 // removing a temp file (mode-bit inspection is unreliable under mounts/ACLs).
 func PreflightExportDirWritable(dest string) error {
-	// Whether Signals is self-provisioning the directory (it did not exist) vs.
-	// using an operator-provisioned one. This gates the #882 chmod below so we
-	// never silently widen the permissions of a directory the operator created.
-	_, statErr := os.Stat(dest)
-	selfProvisioned := os.IsNotExist(statErr)
-
-	if err := os.MkdirAll(dest, 0o755); err != nil {
-		return fmt.Errorf("export_dest directory %s could not be created by uid %d: %w — "+
-			"make it writable by the Signals runtime uid %d (docker: `chown %d %s` or a named "+
-			"volume; K8s: fsGroup %d)", dest, os.Getuid(), err, os.Getuid(), os.Getuid(), dest, os.Getuid())
-	}
-	if selfProvisioned {
-		// #882: MkdirAll's mode is masked by the process umask, so a restrictive
-		// umask (e.g. 0077) would leave a self-provisioned dir 0700 and block a
-		// different-UID consumer from traversing to the handoff ZIP. Chmod is not
-		// umask-masked. Only for a dir WE created: a pre-existing operator dir
-		// keeps its mode (the writability probe below is the real gate, so a
-		// genuinely non-writable dir still fails loud with the remedy).
-		_ = os.Chmod(dest, 0o755)
+	if err := EnsureExportDir(dest); err != nil {
+		return fmt.Errorf("export_dest directory %s could not be created by the Signals runtime "+
+			"identity (uid %d): %w — grant access via the share group (`chgrp <share-gid> %s && "+
+			"chmod 2770 %s` + run Signals with group_add <share-gid>), or chown it to uid %d, or "+
+			"use a named volume; K8s: securityContext.fsGroup", dest, os.Getuid(), err, dest, dest, os.Getuid())
 	}
 
 	info, err := os.Stat(dest)
@@ -112,9 +153,12 @@ func PreflightExportDirWritable(dest string) error {
 
 	probe, err := os.CreateTemp(dest, ".signals-export-writecheck-*")
 	if err != nil {
-		return fmt.Errorf("export_dest directory %s is not writable by uid %d — "+
-			"make it writable by the Signals runtime uid %d (docker: `chown %d %s` or a named "+
-			"volume; K8s: fsGroup %d)", dest, os.Getuid(), os.Getuid(), os.Getuid(), dest, os.Getuid())
+		// RID-R006 (#1036): name the ACTUAL runtime identity; lead with the
+		// share-group remedy (the #1014 shared-storage contract).
+		return fmt.Errorf("export_dest directory %s is not writable by the Signals runtime "+
+			"identity (uid %d) — grant access via the share group (`chgrp <share-gid> %s && "+
+			"chmod 2770 %s` + run Signals with group_add <share-gid>), or chown it to uid %d, or "+
+			"use a named volume; K8s: securityContext.fsGroup", dest, os.Getuid(), dest, dest, os.Getuid())
 	}
 	name := probe.Name()
 	_ = probe.Close()
@@ -184,8 +228,8 @@ func Open(path string, wal bool) (*DB, error) {
 			if strings.Contains(err.Error(), "unable to open database file") {
 				return nil, fmt.Errorf("cannot open database at %s (uid %d) — the data "+
 					"directory %s is not writable; mount a writable volume (chart: "+
-					"persistence + fsGroup; docker: chown the bind mount to the container "+
-					"user): %w", path, os.Getuid(), filepath.Dir(path), err)
+					"persistence + fsGroup; docker: grant the runtime identity access via the share "+
+					"group or chown the mount to it): %w", path, os.Getuid(), filepath.Dir(path), err)
 			}
 			return nil, fmt.Errorf("enable WAL at %s: %w", path, err)
 		}
@@ -199,8 +243,8 @@ func Open(path string, wal bool) (*DB, error) {
 			if strings.Contains(err.Error(), "unable to open database file") {
 				return nil, fmt.Errorf("cannot open database at %s (uid %d) — the data "+
 					"directory %s is not writable; mount a writable volume (chart: "+
-					"persistence + fsGroup; docker: chown the bind mount to the container "+
-					"user): %w", path, os.Getuid(), filepath.Dir(path), err)
+					"persistence + fsGroup; docker: grant the runtime identity access via the share "+
+					"group or chown the mount to it): %w", path, os.Getuid(), filepath.Dir(path), err)
 			}
 			return nil, fmt.Errorf("initialize database at %s: %w", path, err)
 		}
@@ -1170,49 +1214,49 @@ func (d *DB) GetQueryRunsBySnapshotIDs(ids []string) ([]QueryRun, error) {
 // does not reference an existing row in `targets`, matching the orphan
 // defence the legacy snapshot-scope helpers carry.
 func (d *DB) GetLatestRunsPerCollector(targetID int64) ([]QueryRun, error) {
-	q := `
+	// R094.1 / #1041: a target ID survives a name reuse. Anchor each
+	// enabled target to the newest snapshot's captured source and engine
+	// BEFORE ranking runs. A changed connection without a matching latest
+	// snapshot has no current data. Legacy snapshots with no captured
+	// source can only match each other (manual export compatibility).
+	// Materialize just the source keys once per target, never the payloads.
+	// SQLite CROSS JOIN fixes the loop order. Start with those sources,
+	// then probe runs by snapshot ID, avoiding a scan of every target
+	// per scheduled ZIP or every run of one target per snapshot.
+	const q = `
+		WITH current_source AS MATERIALIZED (
+			SELECT n.target_id, n.source_host, n.source_port, n.source_db, n.source_user,
+			       COALESCE(NULLIF(n.engine, ''), 'postgresql') AS engine
+			FROM targets t
+			JOIN snapshots n ON n.id = (
+				SELECT id FROM snapshots WHERE target_id = t.id
+				ORDER BY collected_at DESC, id DESC LIMIT 1
+			)
+			WHERE t.enabled = 1 AND (? <= 0 OR t.id = ?)
+			  AND ( (n.source_host, n.source_port, n.source_db, n.source_user)
+			        = (t.host, t.port, t.dbname, t.username)
+			     OR (n.source_host, n.source_port, n.source_db, n.source_user)
+			        = ('', 0, '', '') )
+		), ranked AS (
+			SELECT r.id, ROW_NUMBER() OVER (
+				PARTITION BY r.target_id, r.query_id
+				ORDER BY r.collected_at DESC, r.id DESC
+			) AS rn
+			FROM current_source c
+			CROSS JOIN snapshots s ON s.target_id = c.target_id
+			 AND (s.source_host, s.source_port, s.source_db, s.source_user)
+			   = (c.source_host, c.source_port, c.source_db, c.source_user)
+			 AND COALESCE(NULLIF(s.engine, ''), 'postgresql') = c.engine
+			CROSS JOIN query_runs r INDEXED BY idx_query_runs_snapshot
+			  ON r.snapshot_id = s.id AND r.target_id = s.target_id
+		)
 		SELECT r.id, r.target_id, r.snapshot_id, r.query_id, r.collected_at,
 		       r.pg_version, r.duration_ms, r.row_count, r.error, r.created_at,
 		       r.status, r.reason
-		FROM query_runs r
-		JOIN targets t ON t.id = r.target_id AND t.enabled = 1
-		JOIN (
-			SELECT target_id, query_id, MAX(collected_at) AS max_at
-			FROM query_runs
-			GROUP BY target_id, query_id
-		) latest
-		  ON latest.target_id = r.target_id
-		 AND latest.query_id = r.query_id
-		 AND latest.max_at = r.collected_at`
-	var args []any
-	if targetID > 0 {
-		q += " WHERE r.target_id = ?"
-		args = append(args, targetID)
-	}
-	q += " ORDER BY r.target_id, r.query_id, r.id"
-
-	runs, err := d.scanQueryRuns(q, args...)
-	if err != nil {
-		return nil, err
-	}
-
-	// Tie-break: if two cycles for the same (target, collector) share
-	// the same `collected_at` (second granularity), the MAX join
-	// returns both rows. Keep the one with the largest id (ULIDs are
-	// time-ordered) so the result is exactly one run per collector and
-	// deterministic. ORDER BY id ASC means the last row wins.
-	dedup := make(map[[2]string]int, len(runs))
-	out := make([]QueryRun, 0, len(runs))
-	for _, r := range runs {
-		key := [2]string{fmt.Sprintf("%d", r.TargetID), r.QueryID}
-		if idx, ok := dedup[key]; ok {
-			out[idx] = r
-			continue
-		}
-		dedup[key] = len(out)
-		out = append(out, r)
-	}
-	return out, nil
+		FROM ranked CROSS JOIN query_runs r ON r.id = ranked.id
+		WHERE ranked.rn = 1
+		ORDER BY r.target_id, r.query_id, r.id`
+	return d.scanQueryRuns(q, targetID, targetID)
 }
 
 // GetSnapshotsByIDs returns the snapshot rows for the given IDs,

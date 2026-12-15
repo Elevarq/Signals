@@ -701,6 +701,11 @@ or never-run one from the export alone.
   `cadence_1h_v1` that has never produced a run.
 - `signalsctl export --target-id A` (target-scoped — `never_run`
   enumeration requires per-entry target attribution, R107).
+- Export the same target through scheduled delivery. Verify the ZIP
+  signature and a single snapshot, then check both sets of status entries
+  against the original collection times and the three cases below.
+- Include a PostgreSQL collector with no explicit cadence. Its recent
+  observation must be fresh with a one-hour cadence in both exports.
 
 **Expected Behavior:**
 - Each `collector_status.json` entry carries `collected_at`, `cadence`,
@@ -1407,3 +1412,13 @@ snapshot persisted** (the pre-#705 whole-target discard — the #643
 defect) regresses SIGNALS-R129; a persisted snapshot missing the
 `connection_lost` skips for the remaining collectors regresses the R108
 completeness guarantee.
+
+### TC-SIG-808 — Payload cap across engines (SIGNALS-R808, #1044)
+
+For each MySQL-wire engine and ClickHouse, collect compressible results
+exactly at the configured byte limit and one byte above it in the same
+cycle. Inspect SQLite and the scheduled ZIP. The first run must retain
+its complete payload. The second must be skipped with reason
+`result_too_large` and have no stored or exported payload. Verify that
+every success has a joinable result and that setting the limit to zero
+allows both runs. Omitted configuration retains the 32 MiB default.

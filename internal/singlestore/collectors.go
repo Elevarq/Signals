@@ -11,8 +11,11 @@ package singlestore
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"time"
+
+	"github.com/go-sql-driver/mysql"
 )
 
 // Collector is one read-only SingleStore query and its handling metadata.
@@ -63,10 +66,11 @@ const perfSchemaProbeSQL = "SELECT @@performance_schema AS performance_schema"
 
 // Result is the outcome of running one Collector.
 type Result struct {
-	CollectorID string
-	Category    string
-	Rows        []map[string]any
-	Err         string
+	CollectorID   string
+	Category      string
+	Rows          []map[string]any
+	Err           string
+	ObjectMissing bool `json:"-"`
 	// DurationMS is the measured wall-clock duration of the collector's
 	// statement, in milliseconds (MKR-R006). It is a real measurement, never
 	// a hardcoded 0, so a downstream consumer can tell "ran in 0ms" from
@@ -220,6 +224,11 @@ func CollectWithClock(ctx context.Context, run QueryRunner, cat []Collector, red
 		res.DurationMS = int(now().Sub(start).Milliseconds())
 		if err != nil {
 			res.Err = err.Error()
+			// Preserve the server classification before reducing the error
+			// to text. VSP-R004 covers missing catalog columns and tables.
+			if e, ok := errors.AsType[*mysql.MySQLError](err); ok {
+				res.ObjectMissing = e.Number == 1054 || e.Number == 1109 || e.Number == 1146
+			}
 			results = append(results, res)
 			continue
 		}

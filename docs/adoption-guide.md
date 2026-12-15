@@ -43,7 +43,7 @@ signalsctl print-grant                 # PostgreSQL; --role to change the name
 # 2. Add the target from one DSN — the engine and default port are inferred,
 #    the connection is verified, and a ready, secret-free config block is
 #    emitted (use --write to append it to your signals.yaml targets: list):
-signalsctl add-target "postgres://signals@localhost/postgres?sslmode=prefer" \
+signalsctl add-target "postgres://signals@localhost/postgres?sslmode=verify-full" \
   --name my-database --write signals.yaml
 ```
 
@@ -63,11 +63,11 @@ targets:
     dbname: postgres
     user: signals
     password_file: /path/to/pg_password
-    sslmode: prefer
+    sslmode: verify-full
     enabled: true
 ```
 
-The config file is called `signals.yaml`. Elevarq Signals searches for it at `/etc/signals/signals.yaml` and `./signals.yaml` by default, or you can pass `--config <path>`.
+Select the advanced file with `--config <path>`. [Automatic discovery](../features/signals/appendix-b-configuration-schema.md#choosing-a-file) also checks for the customer file `config.yaml`.
 
 ### 3. Start the daemon
 
@@ -148,20 +148,21 @@ docker run -d \
   ghcr.io/elevarq/signals:<version>
 ```
 
-The following target-level env vars are supported:
+A nonempty `SIGNALS_TARGET_HOST` appends a target to any already in the file.
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `SIGNALS_TARGET_HOST` | PostgreSQL host (required to activate env-based target) | -- |
-| `SIGNALS_TARGET_PORT` | PostgreSQL port | 5432 |
-| `SIGNALS_TARGET_DBNAME` | Database name | postgres |
+| `SIGNALS_TARGET_HOST` | Server hostname (activates an environment target) | -- |
+| `SIGNALS_TARGET_ENGINE` | Database engine | postgresql |
+| `SIGNALS_TARGET_PORT` | Database port | 5432, 3306 or 9000 by engine |
+| `SIGNALS_TARGET_DBNAME` | Database name | postgres for PostgreSQL, empty otherwise |
 | `SIGNALS_TARGET_USER` | Username | -- |
 | `SIGNALS_TARGET_NAME` | Target name | default |
 | `SIGNALS_TARGET_PASSWORD_FILE` | Path to password file | -- |
 | `SIGNALS_TARGET_PASSWORD_ENV` | Env var containing the password | -- |
 | `SIGNALS_TARGET_PGPASS_FILE` | Path to pgpass file | -- |
-| `SIGNALS_TARGET_SSLMODE` | TLS mode | -- |
-| `SIGNALS_TARGET_SSLROOTCERT_FILE` | Path to CA certificate (required for `verify-ca`/`verify-full`) | -- |
+| `SIGNALS_TARGET_SSLMODE` | Use verify-full | evaluated as prefer |
+| `SIGNALS_TARGET_SSLROOTCERT_FILE` | Public CA certificate for a private issuer | -- |
 
 The single-target environment path covers the `password` auth method
 only (password file, env var, or pgpass). The cloud-identity,
@@ -363,7 +364,7 @@ targets:
     dbname: app
     user: signals
     password_env: PG_PASSWORD_STAGING
-    sslmode: require
+    sslmode: verify-full
     enabled: true
 database:
   path: /data/signals.db
@@ -378,45 +379,9 @@ Each target is collected independently. A failure on one target does not block c
 
 ## Full Configuration Reference
 
-Here is the complete `signals.yaml` schema with all available fields and their defaults:
-
-```yaml
-# signals.yaml
-env: dev  # dev, lab, prod
-signals:
-  poll_interval: 5m
-  retention_days: 30
-  log_level: info           # debug, info, warn, error
-  log_json: false
-  max_concurrent_targets: 4
-  target_timeout: 60s
-  query_timeout: 10s
-targets:
-  - name: my-database
-    host: localhost
-    port: 5432
-    dbname: postgres
-    user: signals
-    auth_method: password               # password (default), aws_rds_iam, azure_entra,
-                                        # gcp_cloudsql_iam, secret_store, mtls
-    password_file: /path/to/password    # password method: or password_env or pgpass_file
-    sslmode: prefer
-    sslrootcert_file: /path/to/ca.crt   # verify-ca/verify-full: private CA; omit = host system trust store
-    enabled: true
-database:
-  path: /data/signals.db
-  wal: true
-api:
-  listen_addr: "127.0.0.1:8081"
-  read_timeout: 30s
-  write_timeout: 180s
-```
-
-The per-target fields for the non-`password` methods (`region`,
-`azure_client_id`, `gcp_impersonate_service_account`, `secret_ref`,
-`secret_json_key`, `max_cache_ttl`, `sslcert`, `sslkey`) are documented
-with each method in
-[docs/database-connections.md](database-connections.md).
+The [advanced configuration reference](../features/signals/appendix-b-configuration-schema.md)
+lists every field, default, condition and supported environment override.
+Its single-file example covers all five engines.
 
 ---
 
@@ -435,7 +400,11 @@ directory after each collection cycle.
 
 ### Scheduled export to a directory (opt-in)
 
-The **destination is the switch**: set `export_dest` (env `SIGNALS_EXPORT_DEST`)
+In standalone `config.yaml`, set `export_max_files` beside `export_directory`
+to limit the newest ZIPs per target. The sample sets 168. Omitting the setting
+or using zero keeps all files. Repeat deliveries count toward the limit.
+
+In advanced `signals.yaml`, set `export_dest` (env `SIGNALS_EXPORT_DEST`)
 to a directory and Signals writes the latest snapshot for each database there
 after every collection cycle — and once immediately when it starts. No
 `export_dest` ⇒ pull-only (the default).

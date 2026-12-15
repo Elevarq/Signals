@@ -46,6 +46,7 @@ defaults:                       # optional block of cross-target defaults
   collection_interval: 1h       # optional; default 1h
 
 export_directory: /srv/shared/signals   # required; customer shared storage for snapshots
+export_max_files: 168                  # optional; per target, 0 or omitted keeps all ZIPs
 
 databases:                      # required; 1..N targets
   - name: pg-primary            # required; unique; the customer label (reports/exports)
@@ -112,13 +113,20 @@ never silently downgrades to plaintext.
   `name→Name`, `engine→Engine`, `host→Host`, `port→Port` (engine default via
   ECONN-R001 when omitted), `database→DBName` (engine-aware per ECONN-R003),
   `username→User`. Engine must be a member of `SupportedEngines` or loading fails
-  loud (EID-R002); engine is never inferred (ECONN-R004).
+  loud (EID-R002). Engine is never inferred (ECONN-R004).
+  Accept a decimal integer TCP port in 1–65535 or zero for the engine
+  default. Reject fractions before integer conversion in planning and loading.
+  Only an explicit YAML boolean false may select plaintext. Reject legacy
+  string spellings such as `no` and `off` instead of coercing them to false.
 - **CCF-R004** | When a target sets no advanced auth field, its credential
   reference defaults to its `name`; an explicit `credential:` overrides the
   default. The facade maps the reference to the installer-provisioned
   `password_file` for that reference (path owned by #1016); it never embeds a
   secret value. When any advanced auth field is present, that auth method is used
-  and the `credential:` default does not apply.
+  even if an explicit reference is also present. Validate each raw target name
+  and credential reference before joining paths, including unused references.
+  Both are single filename tokens matching `[A-Za-z0-9._-]+`. Reject `.` and
+  any occurrence of `..`. Report the field and target name or index on error.
 - **CCF-R005** | TLS resolution: `defaults.ca_file`, when set, is applied as every
   target's CA (`SSLRootCertFile`) unless the target supplies its own `ca_file`,
   which overrides it for that target. The facade always sets `sslmode: verify-full`
@@ -161,9 +169,19 @@ never silently downgrades to plaintext.
   (TLS) target pointed at a plaintext-only server FAILS loud — and no
   encrypted-but-unverified mode is expressible in `config.yaml` (`tls` is
   true → verify-full or false → plaintext; nothing in between exists).
+- **CCF-R010** | Optional top-level `export_max_files` is a nonnegative decimal
+  integer. Reject malformed or negative counts during planning and loading.
+  Zero or omission leaves existing installations unlimited. The standalone
+  sample selects 168 files. After each successful delivery keep the newest N
+  ZIPs per target for this instance, counting repeat deliveries (#385).
+  The standalone Compose file leaves this choice to the customer file.
+  Explicit daemon environment overrides still take precedence (#1034).
 - **CCF-R006** | Strict, fail-loud parsing (extends CFG-R001): any unknown or
   misspelled field at any level of `config.yaml` is a hard error naming the
-  offending key, and a missing required field (`export_directory`, or a
+  offending key. Accept exactly one YAML document and reject a second document,
+  malformed trailing input or advanced schema keys in the facade.
+  Do not echo invalid scalar values from the YAML decoder.
+  A missing required field (`export_directory`, or a
   database's `name`/`engine`/`host`/`username`) is a hard load error naming the
   target. Whether a `credential:` reference actually has a provisioned credential
   is verified by the installer (#1016) at provision time and fails loud at connect
@@ -171,7 +189,12 @@ never silently downgrades to plaintext.
   itself only records the reference.
 - **CCF-R007** | Opacity: no field in `config.yaml` names any container-internal
   path, port, uid/gid, volume, or the internal store. Those are managed by Signals
-  and the installer, never by the customer.
+  and the installer, never by the customer. The writable exchange must remain
+  separate from the private store, credentials, configuration tree and CA
+  inputs. A CA may live in the configuration tree but must not shadow either
+  configuration file, the store or credentials. Check equal, ancestor and
+  descendant paths after lexical cleanup, including the image's `/var/run`
+  alias for `/run`. The advanced schema is unaffected.
 
 ## Invariants
 

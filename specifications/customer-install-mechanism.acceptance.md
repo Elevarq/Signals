@@ -19,8 +19,9 @@ CCF-R009 mixed TLS/non-TLS — least-privilege roles), a customer-owned CA file,
 customer-owned writable `export_directory`, and no provisioned credentials.
 **When:** the customer runs `signals-install.sh up` and supplies each password at
 the secure prompt — issuing NO chown and NO chmod. **Then:** credentials are
-provisioned `0600` uid-10001; CA + export validation pass as uid 10001; the
-container runs as uid 10001; the deployment reaches Ready; the daemon log
+provisioned `0600` owned by the selected runtime identity (default uid 10001);
+CA + export validation pass as that identity (with the share group); the
+container runs as the selected identity; the deployment reaches Ready; the daemon log
 carries the non-blocking security warning naming the `tls: false` target (and
 only that target); the first collection covers all four targets. **Expected:**
 Pass.
@@ -84,15 +85,32 @@ store, and credentials, no manual repair. **Expected:** Pass.
 
 ---
 
+### TC-CIM-11 — Protect existing installations (#1038)
+
+**Rules** CIM-R002, CIM-R004, CIM-R005, CIM-R006, CIM-R007, INV-CIM-04.
+
+Exercise the shipped installer with isolated Docker calls. Omit the
+image and repeat a custom installation without its identity settings.
+Both must stop before provisioning. Rotate `db` with an existing `db.tmp`
+credential and run the write probe alongside an existing probe filename.
+Check that both existing files survive with their original content, that
+the intended credential changes privately, and that temporary files are
+cleaned up.
+
+Test coverage is in `TestInstallerStorageSafeguards`.
+
+---
+
 ### TC-CIM-07: different-uid consumer reads exported snapshots (normal)
 
 **Rule:** CIM-R005, CIM-R007 (+ SAR handoff mode)
 
 **Given:** the running deployment from TC-CIM-01 after a scheduled export.
-**When:** a non-root consumer process with a different uid/gid reads
-`export_directory`. **Then:** it can open and read the exported snapshot ZIP(s)
-(scheduled-export handoff mode), confirming the shared-storage handoff works
-end-to-end. **Expected:** Pass.
+**When:** a non-root consumer process with a different uid that is a member of
+the share group (RID-R003) reads `export_directory`. **Then:** it can open and
+read the exported `0640` snapshot ZIP(s) (revised SAR-R002 handoff mode) via its
+share-group membership, confirming the shared-storage handoff works end-to-end.
+**Expected:** Pass.
 
 ---
 
@@ -127,3 +145,35 @@ path separator / traversal shape. **When:** `CustomerInstallPlan` parses each.
 returned; valid inputs (absolute `[A-Za-z0-9._/-]` paths, `[A-Za-z0-9._-]+` refs)
 pass unchanged. **Expected:** Pass (TestCustomerInstallPlan_RejectsUnsafePaths,
 TestCustomerInstallPlan_RejectsUnsafeRefs).
+
+---
+
+### TC-CIM-10 — Validate before provisioning
+
+**Rules** CIM-R005, CIM-R008, CIM-R009, INV-CIM-04.
+
+Run the CLI in JSON and shell modes with an unsupported engine, out-of-range port, malformed or
+nonpositive interval, invalid provider, misspelled key, missing host, missing
+PostgreSQL database, unsafe path, second document or invalid field type.
+Expect nonzero status, empty stdout and a diagnostic on stderr that identifies
+the field or location without disclosing the submitted value. A valid mixed
+TLS policy must plan without credential files or database access.
+Run the installer against invalid configuration, unsafe installation paths
+and a directory as CA. Verify no provisioning, prompts or deployment changes.
+
+test: TestInstallPlanCLI, TestInstallerRejectsBeforeProvisioning
+
+---
+
+### TC-CIM-11 — Keep the exchange separate from private mounts
+
+**Rules** CCF-R007, CIM-R009, INV-CIM-04.
+
+Reject exchange paths equal to, inside or above `/data`, `/etc/signals`,
+`/run/signals/credentials` or a configured CA. Also reject CA paths that
+would replace a private mount or either configuration file. Test aliases,
+including repeated separators, dot components and `/var/run`. Check both
+the daemon loader and the plan. Accept distinct sibling paths and the
+standard CA directory with an exchange under `/srv`.
+
+test: TestCustomerMountSeparation, TestInstallPlanCLI

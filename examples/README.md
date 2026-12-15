@@ -8,10 +8,16 @@ Deployment templates and reference configurations.
 |---|---|---|
 | One-command snapshot | [`local-snapshot.sh`](local-snapshot.sh) | You just want a real, inspectable snapshot ZIP from the current code — repeatably. Brings the dev stack up, runs a collection, **waits for it to finish**, exports, and verifies the constraint output. |
 | Dev quickstart | [`docker-compose.yml`](docker-compose.yml) | Trying Elevarq Signals on a self-contained local PostgreSQL. Bootstraps PG 16 + monitoring role + sample data. |
-| Production | [`docker-compose.prod.yml`](docker-compose.prod.yml) | Connecting to your real PostgreSQL with a Docker secret for the password. No embedded DB. |
+| Existing databases | [Standard Compose installation](../deploy/standalone/INSTALL.md) | Monitor existing targets and verify the exported snapshots. |
 | Kubernetes | [`helm/`](helm/) | Helm-based deployment on a K8s cluster. |
 
 ---
+
+Keep trials on a disposable host. Reserve the `signals-demo` project for
+these examples. They use public development credentials and local ports
+5432 and 8081. Teardown removes the demo volumes. An older trial may still
+share the `examples` project with a real deployment. Protect that project
+and its volumes before migrating anything.
 
 ## One-command snapshot (repeatable)
 
@@ -37,7 +43,7 @@ inspect it with [`snapshot-inspection/`](snapshot-inspection/README.md).
 Self-contained. PG password is in the compose file, database lives in a
 volume. Good for "does it work on my machine" validation.
 
-    docker compose -f examples/docker-compose.yml up -d
+    docker compose -p signals-demo -f examples/docker-compose.yml up -d
 
     # Trigger a collection:
     curl -X POST http://localhost:8081/collect/now \
@@ -49,56 +55,19 @@ volume. Good for "does it work on my machine" validation.
 
 Teardown and wipe:
 
-    docker compose -f examples/docker-compose.yml down -v
+    docker compose -p signals-demo -f examples/docker-compose.yml down -v
 
 ---
 
-## Production
+## Existing databases
 
-Connects to an **existing** PostgreSQL. Password is delivered via a
-Docker secret, read fresh on every connection, never logged or embedded.
+Use the [standalone guide](../deploy/standalone/INSTALL.md) with the matching
+release bundle. The standard deployment reads one password file for each
+database and provisions volumes through a one-time Compose job.
 
-Three-step setup:
-
-1. **Store credentials outside version control.**
-
-        mkdir -p secrets
-        echo -n 'YOUR_MONITOR_PASSWORD' > secrets/pg_password
-        openssl rand -hex 32 > secrets/api_token
-        chmod 600 secrets/pg_password secrets/api_token
-        echo 'secrets/' >> .gitignore
-
-2. **Copy and edit the YAML config** to point at your database.
-
-        cp examples/signals.yaml examples/signals.prod.yaml
-        # Edit target block: host, port, dbname, user, sslmode.
-        # Leave: password_file: /run/secrets/pg_password
-
-3. **Start the container.**
-
-        docker compose -f examples/docker-compose.prod.yml up -d
-
-Both the PG password and the API token are delivered via Docker secrets;
-neither appears in the environment, the compose file, or container logs.
-
-The compose file binds the API to `127.0.0.1` — do not expose it
-publicly. Use SSH tunneling or a reverse proxy with authentication for
-remote access.
-
-### Rotating credentials
-
-The PG password is re-read on every new PostgreSQL connection, so
-rotation does not require restart:
-
-    echo -n 'NEW_MONITOR_PASSWORD' > secrets/pg_password
-
-(Existing pooled connections keep the old password until they close;
-to force an immediate refresh, `docker compose restart signals`.)
-
-The API token is read at startup, so rotation requires a restart:
-
-    openssl rand -hex 32 > secrets/api_token
-    docker compose -f examples/docker-compose.prod.yml restart signals
+Already using a raw `signals.yaml` configuration? See the
+[advanced Compose notes](../docs/install/docker-compose.md#existing-advanced-deployments)
+before changing any mount, credential or image.
 
 ---
 

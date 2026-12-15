@@ -13,6 +13,7 @@ import (
 	"hash"
 	"io"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
@@ -82,6 +83,11 @@ const (
 	CollectionStatusLastFailed = "last_collection_failed"
 )
 
+// Pre-status rows only count as successful when no error was recorded.
+func successfulRun(r db.QueryRun) bool {
+	return r.Status == "success" || (r.Status == "" && r.Error == "")
+}
+
 // DefaultScopeCollectionStatus reports the collection_status marker the
 // DEFAULT-scope export (R084) would carry, WITHOUT building the ZIP. The
 // API layer uses it to decide whether to refuse a data-less default
@@ -101,7 +107,7 @@ func (b *Builder) DefaultScopeCollectionStatus(targetID int64) (status, category
 		return "", "", fmt.Errorf("latest runs per collector: %w", err)
 	}
 	for _, r := range runs {
-		if r.Status == "success" || r.Status == "" {
+		if successfulRun(r) {
 			return CollectionStatusOK, "", nil
 		}
 	}
@@ -133,7 +139,7 @@ func (b *Builder) emptyScopeStatus() (status, category string, err error) {
 // missing marker would itself be a false-clean risk.
 func (b *Builder) collectionStatus(scope *exportScope) string {
 	for _, r := range scope.runSet {
-		if r.Status == "success" || r.Status == "" {
+		if successfulRun(r) {
 			return CollectionStatusOK
 		}
 	}
@@ -201,6 +207,7 @@ type Builder struct {
 	highSensitivityCollectorsEnabled bool
 	collectNormalizedQueryText       bool // #647 structural-query opt-in state
 	perCollectorFiles                bool
+	scheduledTargets                 func() []config.TargetConfig
 	// sg resolves the Ed25519 export-signing key once, lazily (#864,
 	// SAR-R005). Set by SetSigningKeyDir; nil until then. The daemon wires
 	// it to the database directory so the signed-manifest public key is
@@ -223,10 +230,11 @@ type Builder struct {
 //   - runScope       — metadata.json label (R086): "latest-per-collector"
 //     for the default, "snapshot" for selectors.
 type exportScope struct {
-	snapshots   []db.Snapshot
-	snapshotIDs map[string]bool
-	runSet      []db.QueryRun
-	runScope    string
+	snapshots       []db.Snapshot
+	policySnapshots []db.Snapshot // contributing cycles before scheduled regrouping
+	snapshotIDs     map[string]bool
+	runSet          []db.QueryRun
+	runScope        string
 }
 
 // NewBuilder creates a new export Builder.
@@ -238,6 +246,13 @@ func NewBuilder(store *db.DB, instanceID string) *Builder {
 	// shared Builder's field is never mutated by a concurrent WriteTo
 	// (#864: the Builder is shared across concurrent GET /export requests).
 	return &Builder{store: store, instanceID: instanceID, sg: &lazySigner{ephemeral: true}}
+}
+
+// SetScheduledTargets binds daemon deliveries to the live configuration.
+// Use the collector's accessor so reloads are visible before any collection
+// updates the targets table. A standalone builder has only stored evidence.
+func (b *Builder) SetScheduledTargets(current func() []config.TargetConfig) {
+	b.scheduledTargets = current
 }
 
 // SetSigningKeyDir sets the directory from which the export-signing key is
@@ -632,39 +647,52 @@ func (b *Builder) resolveScope(opts Options) (*exportScope, error) {
 		if err != nil {
 			return nil, fmt.Errorf("snapshots for latest runs: %w", err)
 		}
+	}
 
-		// SE-R017 (#865): collapse the latest-per-collector run set under a
-		// single snapshot so the auto-delivered artifact is single-snapshot
-		// (one distinct snapshot_id in query_runs.ndjson) and the Analyzer
-		// analyzes it instead of classifying it history_only. Full collector
-		// coverage is preserved — only the snapshot_id the runs are grouped
-		// under changes, to the newest snapshot. No-op when the run set
-		// already spans at most one snapshot.
-		if opts.CollapseToLatestSnapshot && len(snaps) > 1 {
-			newest := newestSnapshot(snaps)
+	// Check the original snapshots before any SE-R017 regrouping erases
+	// their individual identities. Even one target can change engine (#1041).
+	scope.snapshots = snaps
+	scope.policySnapshots = snaps
+	if err := scope.assertSingleEngine(); err != nil {
+		return nil, err
+	}
+	if opts.CollapseToLatestSnapshot && scope.runScope == "latest-per-collector" {
+		// Never infer an automatic delivery's source from the mutable
+		// targets row. A retarget in progress, an unbackfilled legacy
+		// snapshot or an unscoped request cannot identify one current DB.
+		source, ok := scopeSourceIdentity(scope)
+		if !ok || opts.TargetID <= 0 {
+			return nil, errors.New("cannot collapse export: expected one target with a known current source")
+		}
+		if err := b.checkScheduledSource(opts.TargetID, source, engineOf(scope)); err != nil {
+			return nil, err
+		}
+		// SE-R017: a slow collector's earlier success cannot establish
+		// freshness for a skipped, failed or empty cycle. Check original
+		// IDs before collapse. An empty cycle has no row in the run set.
+		latest, err := b.store.GetLatestSnapshotForTarget(opts.TargetID)
+		if err != nil {
+			return nil, fmt.Errorf("latest scheduled snapshot: %w", err)
+		}
+		if latest == nil || !slices.ContainsFunc(scope.runSet, func(r db.QueryRun) bool {
+			return r.SnapshotID == latest.ID && successfulRun(r)
+		}) {
+			return nil, errors.New("cannot collapse export: latest snapshot has no successful run in scope")
+		}
+		if len(snaps) > 1 {
+			// Keep every cadence's latest run and its own collected_at.
+			// Only regroup the runs under the newest snapshot for analysis.
 			for i := range scope.runSet {
-				scope.runSet[i].SnapshotID = newest.ID
+				scope.runSet[i].SnapshotID = latest.ID
 			}
-			snaps = []db.Snapshot{newest}
+			scope.snapshots = []db.Snapshot{*latest}
 			scope.runScope = "latest-per-collector-collapsed"
 		}
 	}
 
-	scope.snapshots = snaps
-	scope.snapshotIDs = make(map[string]bool, len(snaps))
-	for _, s := range snaps {
+	scope.snapshotIDs = make(map[string]bool, len(scope.snapshots))
+	for _, s := range scope.snapshots {
 		scope.snapshotIDs[s.ID] = true
-	}
-
-	// #622 (MERC-R009/INV-MERC-04): a report must truthfully represent ONE
-	// engine. Explicit TargetID/SnapshotID scopes are inherently single-target
-	// (one engine), but an unscoped default/--all scope can aggregate snapshots
-	// from multiple targets. If the resolved scope spans >1 engine, reject it —
-	// metadata/catalog identity is derived from the first snapshot (engineOf),
-	// so emitting a mixed scope would make a false single-engine claim. A
-	// homogeneous scope (incl legacy PostgreSQL / single-target) passes.
-	if err := scope.assertSingleEngine(); err != nil {
-		return nil, err
 	}
 
 	// Selector scopes draw their run set from the resolved snapshots;
@@ -681,6 +709,29 @@ func (b *Builder) resolveScope(opts Options) (*exportScope, error) {
 		scope.runSet = runs
 	}
 	return scope, nil
+}
+
+// Startup and reload reconcile enabled names only. Even an unchanged host,
+// port, database and user can refer to a different engine after a reload.
+func (b *Builder) checkScheduledSource(targetID int64, source db.TargetIdentity, engine string) error {
+	if b.scheduledTargets == nil {
+		return nil
+	}
+	name, err := b.store.GetTargetName(targetID)
+	if err != nil {
+		return fmt.Errorf("resolve scheduled target: %w", err)
+	}
+	for _, current := range b.scheduledTargets() {
+		if current.Name != name || !current.Enabled {
+			continue
+		}
+		want := db.TargetIdentity{Host: current.Host, Port: current.Port, DBName: current.DBName, Username: current.User}
+		if source == want && engine == current.EffectiveEngine() {
+			return nil
+		}
+		break
+	}
+	return errors.New("cannot deliver snapshot: source or engine does not match current enabled target")
 }
 
 // assertSingleEngine enforces #622 (MERC-R009/INV-MERC-04): the resolved scope's
@@ -771,8 +822,8 @@ func (b *Builder) writeMetadata(zw zipCreator, opts Options, scope *exportScope)
 		"unsafe_mode":                         b.unsafeMode,
 		"high_sensitivity_collectors_enabled": b.highSensitivityCollectorsEnabled,
 		"collection_policy": map[string]any{
-			"unsafe_mode":                         aggregateCollectionPolicy(scope.snapshots, func(s db.Snapshot) *bool { return s.CollectUnsafeMode }),
-			"high_sensitivity_collectors_enabled": aggregateCollectionPolicy(scope.snapshots, func(s db.Snapshot) *bool { return s.CollectHighSensitivity }),
+			"unsafe_mode":                         aggregateCollectionPolicy(scope.policySnapshots, func(s db.Snapshot) *bool { return s.CollectUnsafeMode }),
+			"high_sensitivity_collectors_enabled": aggregateCollectionPolicy(scope.policySnapshots, func(s db.Snapshot) *bool { return s.CollectHighSensitivity }),
 			// Opt-out semantics (documented contract): disabling high-sensitivity
 			// or unsafe collection suppresses FUTURE collection only; it does not
 			// retroactively scrub or filter already-collected history. Mixed/unknown
@@ -925,7 +976,8 @@ func (b *Builder) writeCollectorStatus(zw zipCreator, opts Options, scope *expor
 // per-target `never_run` entry there would be ambiguous. Cadence and
 // fresh/stale enrichment is unambiguous and applies to both.
 func (b *Builder) applyFreshness(statuses []collector.CollectorStatus, runs []db.QueryRun, withNeverRun bool, scope *exportScope) []collector.CollectorStatus {
-	if scope.runScope != "latest-per-collector" {
+	// Scheduled exports collapse the snapshot ID, never the observation time.
+	if scope.runScope != "latest-per-collector" && scope.runScope != "latest-per-collector-collapsed" {
 		return statuses
 	}
 	now := time.Now().UTC()
@@ -945,9 +997,7 @@ func (b *Builder) applyFreshness(statuses []collector.CollectorStatus, runs []db
 		}
 		statuses[i].Cadence = qd.CadenceString
 		// Skip freshness for gated/not-run entries and for engines with no
-		// cadence concept (CadenceString == ""; SingleStore). A PostgreSQL
-		// collector with a zero cadence still renders "0s", so its prior
-		// fresh/stale behavior is preserved (byte-identical).
+		// cadence concept. PostgreSQL defaults are resolved by catalogFor.
 		if statuses[i].Status == "skipped" || statuses[i].CollectedAt == "" || qd.CadenceString == "" {
 			continue
 		}
@@ -1094,8 +1144,7 @@ func (b *Builder) writeQueryResults(zw zipCreator, scope *exportScope) error {
 		// Anything not status='success' (with the legacy fallback for
 		// pre-status rows where status is empty and error is empty)
 		// is allowed to be silently absent.
-		isSuccess := r.Status == "success" || (r.Status == "" && r.Error == "")
-		if !isSuccess {
+		if !successfulRun(r) {
 			continue
 		}
 
@@ -1140,22 +1189,6 @@ func (b *Builder) writeQueryResults(zw zipCreator, scope *exportScope) error {
 // This guarantees a uniform "false" is reported ONLY when every included
 // snapshot was provably collected with that policy — so a consumer can never
 // mistake the exporter's current flag for a property of mixed/unknown history.
-// newestSnapshot returns the most recent snapshot in snaps, ordered by
-// collected_at then id (ULID ids are time-ordered, so id breaks ties
-// deterministically). Used by SE-R017 (#865) to pick the single snapshot the
-// collapsed auto-delivery artifact is grouped under. Callers guarantee
-// len(snaps) > 0.
-func newestSnapshot(snaps []db.Snapshot) db.Snapshot {
-	newest := snaps[0]
-	for _, s := range snaps[1:] {
-		if s.CollectedAt > newest.CollectedAt ||
-			(s.CollectedAt == newest.CollectedAt && s.ID > newest.ID) {
-			newest = s
-		}
-	}
-	return newest
-}
-
 func aggregateCollectionPolicy(snaps []db.Snapshot, get func(db.Snapshot) *bool) string {
 	if len(snaps) == 0 {
 		return "unknown"

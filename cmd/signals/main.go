@@ -54,6 +54,13 @@ func main() {
 }
 
 func run() error {
+	if os.Geteuid() == 0 {
+		return fmt.Errorf("refusing to run as root (uid 0): select a non-root uid:gid and supplementary share group")
+	}
+	// Private SQLite, key and temporary files must be private from creation.
+	// The handoff writer explicitly grants group read before publication.
+	syscall.Umask(0o077)
+
 	configPath := flag.String("config", "", "path to config file")
 	flag.Parse()
 
@@ -267,6 +274,7 @@ func run() error {
 
 	// Initialize exporter (no license gating).
 	exporter := export.NewBuilder(store, instanceID)
+	exporter.SetScheduledTargets(coll.Targets)
 	// #864 (SAR-R005): resolve/persist the export-signing key beside the
 	// database so the signed manifest's public_key is stable across
 	// restarts (a consumer can pin it). SIGNALS_EXPORT_SIGNING_KEY overrides.
@@ -318,6 +326,7 @@ func run() error {
 			}
 		} else {
 			se = export.NewScheduledExporter(exporter, cfg.Signals.ExportDest, instanceID, nil, slog.Warn)
+			se.SetStagingDir(filepath.Dir(cfg.Database.Path))
 			// #385 — bound the export directory (0/0 = unbounded, pre-#385 default).
 			se.SetRetention(cfg.Signals.ExportRetentionDays, cfg.Signals.ExportMaxFiles)
 			slog.Info("scheduled auto-export enabled (one file per database)", "dest", cfg.Signals.ExportDest, "cadence", "per collection cycle")

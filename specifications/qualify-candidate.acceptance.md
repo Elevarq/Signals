@@ -141,3 +141,27 @@ under the `production` environment with explicit owner authorization.
 **Verified by:** `qualification-selftest.sh` (static assertion).
 
 **Expected Result:** Pass.
+
+---
+
+### TC-QC-08 — G3 fixture lifetime and credentials (#965, #972)
+
+**Rule** QC-R008
+
+Exercise the producer with controlled Docker calls. Reject failed temporary
+directory allocation before provisioning. Interrupt both single and replicated
+legs and fail them after creation. Verify scoped cleanup, nonzero status and
+preservation of unrelated files. Refuse pre-existing resources, an unavailable
+Docker daemon, failed removal and leftover resources even after an otherwise
+successful leg. Reject root and same-writer UIDs before provisioning the
+exchange. Inspect the ClickHouse authentication arguments
+and test a wrong password and a valid password on the live fixture. On Linux,
+a distinct writer under umask 077 must publish a 0640 file the runner can copy
+directly from the prepared exchange. An unrelated user cannot read it.
+
+Check the readiness guards on an isolated copy with more than a pipe
+buffer of executable lines appended. A valid producer must pass. Inserting
+a bare mysqladmin ping at the beginning must fail the socket guard.
+
+**Verified by** g3-producer-readiness-test.sh, g3-fixture-safety-test.sh
+and g3-fixture-client-test.sh.

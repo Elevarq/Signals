@@ -51,6 +51,11 @@ func TestExport_SignedManifestVerifies(t *testing.T) {
 	seedExportData(t, store)
 	_, zr := buildExportZIP(t, store)
 
+	verifySignedManifest(t, zr)
+}
+
+func verifySignedManifest(t *testing.T, zr *zip.Reader) {
+	t.Helper()
 	entries := readZIPEntries(t, zr)
 
 	manifestBytes, ok := entries[export.ManifestName]

@@ -30,6 +30,14 @@ loader enforce it.
   parses through the production `config.Load` with strict field checking and
   carries a supported engine + host per target.
 
+- **INV-CFG-02** (#1008) The advanced reference lists every YAML field
+  with its type, initial value and required conditions. Its single-file
+  example must pass the daemon's production validation for every supported
+  engine. Document the actual discovery and override order, including the
+  additional environment target and indirect password references. Explain
+  how to audit collection-time sensitivity across an opt-out using the
+  actual ZIP metadata (CTP-R003, CTP-R005) and protect each destination.
+
 ## Failure conditions
 
 - A misspelled or unsupported field (e.g. `username`, `tls`, `tls_root_ca_file`,

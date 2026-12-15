@@ -26,7 +26,7 @@ acceptance against its exact digest (see `docs/release/acceptance-contract.md`).
 | Scheduled / unattended collection | SIGNALS-R031, scheduled-collection-anchor | all |
 | Registered targets + config survive restart/upgrade | SIGNALS-R036, config-apply-on-upgrade | all |
 | Export to existing customer-managed shared storage | SIGNALS-R127, scheduled-export, SAR-R002 | all |
-| Signals and Analyzer on separate hosts / different uids | SAR-R002 (cross-uid 0644 handoff) | all |
+| Signals and Analyzer on separate hosts / different uids | SAR-R002 (share-group 0640 handoff), RID-R003/R004 | all |
 | External authenticated administration | SIGNALS-R010/R011 | all |
 | No source/compiler/manual-edit/undocumented-env to install | SIGNALS-R027/28/30, CFG-R001 | all |
 
@@ -279,13 +279,22 @@ carries snapshot data, the metadata shall additionally include the
 ### Export Scope
 
 **SIGNALS-R084**: The default export scope is the **latest run of
-each collector per active target**. An `signalsctl export` invocation with
+each collector per active target and source**. A `signalsctl export` invocation with
 no selector flags shall package, for each target with at least one
 recorded collector run, the most recent run of every collector that
-has ever run against that target — the row in `query_runs` with the
+has run against that source — the row in `query_runs` with the
 largest `collected_at` for each distinct `(target_id, query_id)` pair —
 together with the snapshots those runs belong to. Targets that have
 never produced a recorded run are omitted from the default export.
+
+Before ranking runs, determine each enabled target's source from the
+newest stored snapshot by `collected_at`, then snapshot ID. Include only
+runs joined to that target's snapshots with the same captured host, port,
+database, username (R094.1) and engine (MERC-R009). An empty legacy engine
+means PostgreSQL. A changed target row cannot reactivate history from an
+earlier source before its next collection. A legacy snapshot with no source
+fields may match only other such snapshots for the manual default. Explicit
+historical selectors keep their original scope (#1041).
 
 This rule replaces both the v0.3.x default that aggregated every
 snapshot into a single ZIP and the interim "latest completed snapshot
@@ -360,6 +369,10 @@ collector entry in `collector_status.json`, the export shall carry:
 | `collected_at` | RFC3339 timestamp of the specific run this entry describes (per-collector — not a single export-level time). |
 | `cadence` | The collector's expected cadence as a duration string (`"5m"`, `"15m"`, `"1h"`, `"6h"`, `"24h"`). |
 | `freshness` | One of `fresh`, `stale`, `never_run` (defined below). |
+
+For a PostgreSQL collector with no explicit cadence, use the scheduler's
+one-hour default for both the displayed cadence and the age comparison.
+This applies to manual and scheduled latest-per-collector exports.
 
 Freshness classification:
 
@@ -702,9 +715,10 @@ exports take a shared read lock; the destructive retention deletes
 exclusive write lock. Consequences:
 
 - Multiple exports run concurrently (shared lock).
-- A retention cycle that fires during an export waits for the export
-  to complete; an export that starts while retention is running waits
-  for retention to finish. Both operations are short-lived in practice.
+- A retention cycle waits for the consistent export read sequence to
+  complete. An export that starts while retention runs waits for it to
+  finish. Scheduled directory delivery must release the lock before
+  writing any archive bytes to customer storage (SE-R016, #1045).
 - Concurrent collection commits are **not** serialised against
   exports: they only **add** rows, so an export reading "old state"
   before a commit remains internally consistent (no tear).
@@ -994,16 +1008,16 @@ The metric set shall be exactly:
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
 | `signals_collection_cycles_total` | counter | `target`, `status` | Per-target collection cycles, labelled `success` / `partial` / `failed`. |
-| `signals_collection_failures_total` | counter | `target`, `reason` | Per-target hard failures (`reason` ∈ `connect_error`, `safety_check`, `persistence`, `internal`). |
+| `signals_collection_failures_total` | counter | `target`, `reason` | Per-target failures including `no_successful_collectors` (see `metrics.CollectionFailureReasons`). |
 | `signals_collection_duration_seconds` | histogram | `target`, `status` | Wall-clock duration of each cycle. |
 | `signals_collectors_succeeded_total` | counter | `target` | Sum of per-cycle successful collector counts. |
 | `signals_collectors_failed_total` | counter | `target`, `reason` | Sum of per-cycle failed collector counts; `reason` is the same enum used in `collector_status.json` (`permission_denied`, `timeout`, `execution_error`). |
-| `signals_collectors_skipped_total` | counter | `target`, `reason` | Sum of per-cycle skipped collector counts; `reason` ∈ `config_disabled`, `version_unsupported`, `extension_missing`, `budget_exhausted`. |
+| `signals_collectors_skipped_total` | counter | `target`, `reason` | Sum of per-cycle skipped collector counts, including optional permission skips. See `metrics.CollectorSkippedReasons`. |
 | `signals_export_requests_total` | counter | `status` | All export requests, labelled `success` / `failed`. |
 | `signals_export_failures_total` | counter | `error_category` | Failed exports, keyed by the same category emitted in audit logs. |
 | `signals_export_duration_seconds` | histogram | `status` | Wall-clock duration of each export. |
 | `signals_sqlite_persistence_failures_total` | counter | (none) | Count of `InsertCollectionAtomic` failures (R077 rollbacks). |
-| `signals_last_successful_collection_timestamp` | gauge | `target` | Unix seconds of the most recent successful collection per target. |
+| `signals_last_successful_collection_timestamp` | gauge | `target` | Unix seconds of the most recent non-failed collection per target with at least one persisted successful run. |
 | `signals_high_sensitivity_collectors_enabled` | gauge | (none) | `1` if the R075 gate is open, `0` otherwise. |
 
 Label cardinality is bounded:
@@ -1045,7 +1059,10 @@ The system supports first-class catalogs for PostgreSQL major
 versions **14, 15, 16, 17, and 18**. PostgreSQL 19 is treated as
 **experimental**: the collector falls back to the highest supported
 catalog (PG 18) and logs a warning so operators see the
-experimental status. Major versions below 14 are out of scope.
+experimental status. Below 14, attempt the default SQL for eligible
+collectors with the actual version's capability gates. Missing catalog
+objects on best-effort versions are explicit skips (VSP-R004, #829).
+Safety, timeout and error isolation requirements still apply.
 
 Per-major catalog files (`internal/pgqueries/catalog_pg14.go`
 through `catalog_pg19.go`) carry **only the SQL that differs from
@@ -1644,6 +1661,12 @@ This rule applies uniformly to:
 - On-demand cycles triggered by `signalsctl collect now` and
   `POST /collect/now`.
 
+In interval mode each enabled target gets one startup baseline of all
+eligible collectors. A skip by R091 or R097 defers that target's baseline
+until its first permitted collection attempt. Subsequent ticks use the
+ordinary per-query cadence, including when nothing is due. Cron mode
+never schedules a startup baseline (R-SCHED-04).
+
 The intent is to protect the system from rapid repeated collections
 that would (a) bloat snapshots/runs/results storage, (b) create
 duplicate lifecycle observations downstream of the analyzer, (c)
@@ -2118,21 +2141,23 @@ fails the WHOLE snapshot, so one large database makes its reports
 un-ingestible (Elevarq/Analyzer#4215).
 
 - **SIGNALS-R808**: `signals.max_query_result_bytes` bounds a single
-  run's encoded `query_results` payload. When a run's encoded payload
+  run's uncompressed NDJSON payload in bytes, including row delimiters,
+  across PostgreSQL, MySQL, MariaDB, SingleStore and ClickHouse (#1044).
+  A payload exactly at the cap is allowed. When a run's encoded payload
   exceeds the cap, the run is recorded `skipped` with
   `reason=result_too_large` and **no** `query_results` row — never a
   `success` without a joinable payload (upholds INV-SNAP-STATUS-PAYLOAD
   / #312). The export then emits no over-cap line and the snapshot stays
   ingestible; the skip + reason is visible in `collector_status` /
   `query_runs`. Default **32 MiB** (headroom under the consumer's
-  64 MiB per-line ceiling). A value `<= 0` disables the cap (explicit
+  64 MiB per-line ceiling). A value of `0` disables the cap (explicit
   opt-out). Every other collector in the cycle is unaffected.
 
 ### Failure conditions (R808)
 
 - **FC-808**: `signals.max_query_result_bytes < 0` → `ValidateStrict`
-  hard error. `0` (or unset-then-defaulted) disables the cap; a
-  positive value bounds the per-run payload.
+  hard error. An omitted value keeps the 32 MiB default. Explicit `0`
+  disables the cap. A positive value bounds the per-run payload.
 
 ### Configuration reload
 

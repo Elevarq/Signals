@@ -40,8 +40,8 @@ and one line never implies another. For MariaDB:
   collected, never rejected) and other maintained 10.x / 11.x / 12.x / 13.x
   releases and non-pinned patch releases. The MariaDB-native catalog SQL is stable
   across these, but they are not pinned in CI.
-- **Unsupported:** any line lacking the `information_schema.INNODB_*` views the
-  catalog reads (pre-10.x generations).
+- Older versions are best-effort. Missing `information_schema.INNODB_*` views
+  result in explicit per-collector skips.
 - **Unknown versions** are collected best-effort with the real `engine_version`
   recorded; never claimed qualified without CI evidence.
 
@@ -94,7 +94,7 @@ state, and Galera (wsrep) cluster status. The workload identity is the MariaDB
 | ID | Rule |
 |----|------|
 | **MDS-R001** | This support page carries no independent support claim: the version matrix, grants, defaults, collectors, and identity are owned by the cited specs and this page agrees with them (VSP-R005). |
-| **MDS-R002** | MariaDB support claims distinguish qualified (live CI: 10.6 + 10.11 + 11.4 + 11.8 + 12.3 LTS + 13.1 rolling) from best-effort (incl. 13.0, superseded rolling at community EOL) and unsupported, per `version-support-policy.md`; one image never qualifies another line, and MySQL qualification never implies MariaDB (VSP-R006). |
+| **MDS-R002** | MariaDB support claims distinguish qualified (live CI: 10.6 + 10.11 + 11.4 + 11.8 + 12.3 LTS + 13.1 rolling) from best-effort (incl. 13.0, superseded rolling at community EOL), per `version-support-policy.md`; one image never qualifies another line, and MySQL qualification never implies MariaDB (VSP-R006). |
 
 ## Traceability
 

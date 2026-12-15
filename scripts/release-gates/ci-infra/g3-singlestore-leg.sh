@@ -53,6 +53,7 @@ SS_PORT=3306
 . "${here}/g3-produce-evidence.sh"
 
 echo "=== G3 SingleStore leg: ${SS_ENGINE} ${SS_LABEL} (${SINGLESTORE_IMAGE}) against candidate ${CANDIDATE_IMAGE_DIGEST} ==="
+g3_install_cleanup
 produce_leg "${SS_ENGINE}" "${SS_LABEL}" "${SINGLESTORE_IMAGE}" "${SS_PORT}"
 
 # Independent reviewer verdict for just this leg (the full g3-matrix.sh iterates

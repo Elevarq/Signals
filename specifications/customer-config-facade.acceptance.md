@@ -56,6 +56,11 @@ Pass.
 
 ---
 
+TestCustomerEndpointScalars and TestInstallPlanCLI cover omitted ports,
+zero and the 1–65535 boundaries. Reject fractional ports of either sign and
+ambiguous TLS scalars at both boundaries. Print no plan or supplied value
+on rejection. Explicit true and false retain their documented behavior.
+
 ### TC-CCF-05: all five engines resolve correct default ports; explicit port wins (normal)
 
 **Rule:** CCF-R003, ECONN-R001, ECONN-R004
@@ -178,6 +183,21 @@ the advanced path loads unchanged. **Expected:** Pass.
 
 ---
 
+### TC-CCF-13 — Per-target export count
+
+**Rule:** CCF-R010
+
+**Given** the supplied sample, both load and plan accept its explicit 168-file
+limit. **When** the limit is set to two and each target delivers three times,
+**then** retain the newest two ZIPs per target, counting repeat deliveries.
+Preserve unrelated files and another instance's exports. Check omitted, zero
+and explicit environment overrides. Reject negative and noninteger file
+counts before provisioning.
+
+test: TestCustomerExportMaxFiles, TestCustomerExportRetention
+
+---
+
 ### TC-CCF-09: no customer field names a container internal (invariant)
 
 **Rule:** CCF-R007, INV-CCF-01
@@ -197,3 +217,18 @@ rejected as an unknown field (the facade schema exposes no internal knobs).
 **Then:** no generated `signals.yaml` or resolved-config file exists on disk, and
 no secret value appears in the loaded `config.yaml` representation, logs, or any
 written artifact. **Expected:** Pass.
+
+---
+
+### TC-CCF-12 — Reject ambiguous files and unsafe raw names
+
+**Rules** CCF-R004, CCF-R006.
+
+Load configurations with a second document, mixed schemas or path-shaped
+target names and credentials. Loading and planning must reject them before
+path normalization, even with explicit advanced authentication. Verify that
+a safe explicit reference plus advanced authentication uses the advanced
+provider and requests no password file.
+
+test: TestCustomerFacadeRejectsAmbiguity, TestCustomerFacadeRawRefs,
+TestCustomerFacadeAdvancedAuthOverridesExplicitRef

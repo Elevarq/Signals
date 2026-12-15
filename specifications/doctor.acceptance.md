@@ -196,6 +196,9 @@ installed.
 **Then:**
 - C5 emits WARN with detail `skipped (target_reachable / role_safe failed)`.
 - C5 does NOT FAIL — C4 is already reporting the root cause.
+- On MySQL and other non-PostgreSQL engines a C4 scope skip must produce a
+  C5 PostgreSQL-only warning naming the engine without claiming C4 failed.
+  See TestCollectorPrerequisitesEngineScope (#1033).
 
 ---
 
@@ -293,7 +296,8 @@ every output channel under all failure modes.
 
 **Scenario:** The export-destination diagnostic reports the runtime
 identity and the full handoff lifecycle, self-provisions a missing
-directory world-traversably, warns (not fails) when unconfigured or
+directory setgid group-writable (2770, RID-R004 — revised by #1036),
+warns (not fails) when unconfigured or
 `s3://`, and fails loud with an actionable remedy on a non-writable
 operator directory — the JKL shared-storage write failure.
 
@@ -313,8 +317,9 @@ operator directory — the JKL shared-storage write failure.
 - B → WARN, detail names the object store; filesystem checks skipped.
 - C → OK, detail contains the path, `uid=`/`gid=`, and confirms
   traverse/create/write/rename/remove; no probe file remains.
-- D → OK, the directory is created `0755` (world-traversable) even
-  under a restrictive umask.
+- D → OK, the directory is created setgid group-writable `2770` (share
+  group access, no world bits — RID-R004, #1036) even under a
+  restrictive umask.
 - E → FAIL, detail names the runtime uid and the chown / `fsGroup`
   remedy; no PostgreSQL write; no secret in output.
 

@@ -30,12 +30,19 @@ From [Elevarq](https://elevarq.com) — PostgreSQL tools for engineering teams.
 
 ---
 
+**Installing against your own databases?** Use the
+[standalone Docker Compose guide](deploy/standalone/INSTALL.md) with the
+matching release bundle. The example below starts a disposable demo database.
+
 ## Try it in 2 minutes
+
+Use a disposable host with free ports 5432 and 8081. Reserve the
+`signals-demo` project for this trial. It uses public development credentials.
 
 ```bash
 git clone https://github.com/elevarq/signals.git
 cd signals
-docker compose -f examples/docker-compose.yml up -d
+docker compose -p signals-demo -f examples/docker-compose.yml up -d
 ```
 
 This starts Elevarq Signals alongside PostgreSQL 16 with a pre-configured
@@ -304,75 +311,38 @@ Elevarq Signals is local-first by design:
 
 ## Verifying a release
 
-Releases are published as multi-arch container images to **both**
-`ghcr.io/elevarq/signals` and Docker Hub `elevarq/signals` — one build,
-the same manifest digest in both registries — with cosign keyless
-signatures, an SPDX SBOM (OCI attestation **and** downloadable file), and
-a SLSA build provenance attestation (`mode=max`).
-
-Quick signature verification (works against either registry — the
-certificate identity is bound to the workflow, not the registry):
-
-```bash
-cosign verify ghcr.io/elevarq/signals:<VERSION> \
-  --certificate-identity-regexp='github.com/Elevarq/(Signals|signals)/.github/workflows/release.yml@' \
-  --certificate-oidc-issuer='https://token.actions.githubusercontent.com'
-```
-
-Inspect the SBOM (registry attestation):
-
-```bash
-cosign download sbom ghcr.io/elevarq/signals:<VERSION> > sbom.spdx.json
-```
-
-Confirm the image is multi-arch:
-
-```bash
-docker buildx imagetools inspect ghcr.io/elevarq/signals:<VERSION>
-```
-
-Full operator checklist (provenance, Trivy re-scan, OCI labels, etc.):
-[`docs/release-verification.md`](docs/release-verification.md).
+Use the [release verification guide](docs/release-verification.md) before
+deploying. Verify the GHCR image signature and signed SPDX attestation
+against the approved multi-platform digest. For Helm, verify the public
+chart separately using its OCI digest and promotion identity. Use a mirror
+only when the release confirms that channel and you can verify the digest
+and signature there.
 
 ## Installation
 
-### Docker Compose (recommended for trying)
+### Docker Compose for existing databases
+
+Follow the [standard installation guide](deploy/standalone/INSTALL.md) in
+your verified standalone bundle. It covers monitoring roles, verified TLS,
+private password files, volume provisioning and export checks. The shell
+installer is optional. Keep the guide, Compose file and image digest together.
+
+### Docker Compose for a local trial
+
+Use a disposable host and reserve the `signals-demo` project for this trial.
 
 ```bash
 git clone https://github.com/elevarq/signals.git
 cd signals
-docker compose -f examples/docker-compose.yml up -d
+docker compose -p signals-demo -f examples/docker-compose.yml up -d
 ```
 
-### Docker (bring your own PostgreSQL)
+### Image selection
 
-```bash
-docker run -d --name signals \
-  -e SIGNALS_TARGET_HOST=host.docker.internal \
-  -e SIGNALS_TARGET_USER=signals \
-  -e SIGNALS_TARGET_DBNAME=postgres \
-  -e SIGNALS_TARGET_PASSWORD_ENV=PG_PASSWORD \
-  -e PG_PASSWORD=your_password \
-  -e SIGNALS_ALLOW_INSECURE_PG_TLS=true \
-  -e SIGNALS_ENV=dev \
-  -v signals-data:/data \
-  -p 8081:8081 \
-  ghcr.io/elevarq/signals:<version>
-```
-
-The same image is published to Docker Hub under `elevarq/signals` with the
-identical manifest digest, so you can pull from either registry:
-
-```bash
-docker pull elevarq/signals:<version>   # pin this for production
-docker pull elevarq/signals:latest      # newest stable release only
-```
-
-`<version>` is a concrete released tag — for example `1.6.0`. **For
-production, pin the exact version you deploy** (see the
-[releases page](https://github.com/Elevarq/Signals/releases)). The `latest`
-tag tracks the newest *stable* release and is published by CI only;
-pre-releases (`-rc`, `-beta`) never move it.
+The standard bundle identifies the exact image by digest. Verify its origin
+before starting Signals. See [release verification](docs/release-verification.md)
+for the published artifacts. When using a registry mirror, confirm the image
+index digest matches the one approved for your bundle.
 
 ### Build from source
 
@@ -865,14 +835,12 @@ so it runs without glibc.
 
 ## Configuration reference
 
-Elevarq Signals reads configuration from (in order):
-1. `--config` flag
-2. `/etc/signals/signals.yaml`
-3. `./signals.yaml`
-
-Environment variables override file-based config. See
-[`examples/signals.yaml`](examples/signals.yaml) for a complete
-annotated example.
+See the [advanced signals.yaml reference](features/signals/appendix-b-configuration-schema.md)
+for the complete field list, credential handling and tested examples for all
+five engines. Use `--config <path>` to select one file. Automatic discovery
+prefers `config.yaml` over `signals.yaml` and rejects both names in one
+directory. Scalar overrides replace file values. `SIGNALS_TARGET_HOST`
+appends one target. Selected settings are listed below for PostgreSQL.
 
 | Environment variable | Description | Default |
 |---------------------|-------------|---------|
@@ -887,7 +855,7 @@ annotated example.
 | `SIGNALS_TARGET_PASSWORD_FILE` | Path to password file | -- |
 | `SIGNALS_TARGET_PASSWORD_ENV` | Env var containing the password | -- |
 | `SIGNALS_TARGET_PGPASS_FILE` | Path to pgpass file | -- |
-| `SIGNALS_TARGET_SSLMODE` | TLS mode | -- |
+| `SIGNALS_TARGET_SSLMODE` | Set `verify-full` for production | evaluated as `prefer` |
 | `SIGNALS_POLL_INTERVAL` | Collection interval | 5m |
 | `SIGNALS_RETENTION_DAYS` | Days to retain data | 30 |
 | `SIGNALS_LOG_LEVEL` | Log level: debug, info, warn, error | info |
@@ -957,11 +925,8 @@ permitted.
 Elevarq Signals v0.8.0 — the collection engine, safety model, and
 snapshot format are stable and tested (800+ automated tests, 104
 STDD requirements). Smoke-tested against PostgreSQL 14, 15, 16,
-17, and 18. Released container images are published to GHCR and
-Docker Hub with SBOM (SPDX) and SLSA provenance, plus a cosign-
-signed SPDX attestation bound to the workflow OIDC identity
-(verify with `cosign verify-attestation --type spdx …` per
-`docs/release-verification.md`).
+17, and 18. See the [release verification guide](docs/release-verification.md)
+for signed SPDX attestations, SBOM downloads and SLSA provenance.
 
 **Roadmap:**
 

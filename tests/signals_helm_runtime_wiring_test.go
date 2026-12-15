@@ -100,3 +100,18 @@ func TestHelm_ExtraEnvRejectsMalformedEntry(t *testing.T) {
 		t.Fatalf("unexpected schema validation error:\n%s", out)
 	}
 }
+
+func TestHelm_SelectedRuntimeIdentity(t *testing.T) {
+	out := renderHelm(t, "securityContext.runAsUser=4242", "securityContext.runAsGroup=4243", "securityContext.fsGroup=7700")
+	for _, want := range []string{"runAsNonRoot: true", "runAsUser: 4242", "runAsGroup: 4243", "fsGroup: 7700"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %s", want)
+		}
+	}
+	for _, bad := range []string{"runAsNonRoot=false", "runAsUser=0", "runAsGroup=0", "fsGroup=0"} {
+		out, err := exec.Command("helm", "template", "signals", prodChartPath, "--set", "securityContext."+bad).CombinedOutput()
+		if err == nil || !strings.Contains(string(out), strings.Split(bad, "=")[0]) {
+			t.Errorf("expected a validation error for %s, got %v", bad, err)
+		}
+	}
+}

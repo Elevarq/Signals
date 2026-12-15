@@ -20,11 +20,11 @@ normal daemon.
 runs over the persisted snapshot.
 
 **Then:** engine is `mysql`, version matches the running leg's prefix, the run set
-equals exactly the 18 MySQL collectors, every collector is `status='success'`
+matches the registered MySQL catalog exactly, every collector is `status='success'`
 (replication a legitimate zero-row success), and each success reconciles to a
 `query_results` row whose decoded row count equals `row_count`.
 
-**Expected Result:** Pass only when all 18 collectors succeeded with reconciled
+**Expected Result:** Pass only when all registered collectors succeeded with reconciled
 evidence.
 
 ---
@@ -76,3 +76,19 @@ routes through the same terminal gate as PostgreSQL and cannot add a
 PostgreSQL-free green path).
 
 **Expected Result:** Pass when `integration-mysql` is wired into the gate.
+
+---
+
+### TC-MLQ-05: cold start and seed failure (offline)
+
+**Rule:** MLQ-R006
+
+**Given:** a temporary socket server that answers VERSION() before it
+shuts down, while the final server still refuses TCP.
+
+**When:** the real fixture runs against a simulated Docker client.
+
+**Then:** only a successful authenticated loopback TCP query with a matching
+version permits one TCP seed. A failed query with partial output does not
+qualify. Timeout and wrong version prevent seeding. A seed error stops setup
+with no retry or success message. Passwords stay out of arguments and output.

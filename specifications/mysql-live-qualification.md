@@ -16,7 +16,7 @@ engine-generic verifier; only the catalog, engine string, and version prefix
 differ.
 
 Unlike SingleStore (whose multi-GB Dev Image kept its live qualification
-opt-in/local), MySQL's official image is a lightweight CI **service container**,
+opt-in/local), MySQL's official image is a lightweight fixture,
 so the MySQL live qualification runs as a pinned CI job (`integration-mysql`)
 wired into the PostgreSQL-mandatory terminal gate (`ci-gate.needs`), and is also
 runnable locally.
@@ -24,7 +24,7 @@ runnable locally.
 ## Coverage receipt — live vs fixture (explicit)
 
 - **Live producer evidence** runs BOTH in CI (`integration-mysql`, a pinned MySQL
-  service container) and locally (`scripts/mysql-live-qual.sh` against the pinned
+  matrix of dev fixtures) and locally (`scripts/mysql-live-qual.sh` against the pinned
   MySQL Dev Image via `scripts/mysql-dev-fixture.sh`). The `//go:build mysql_live`
   verifier asserts the artifacts the real daemon + exporter produced.
 - **Deterministic (no-Docker) CI coverage** of the shared verifier logic and the
@@ -40,8 +40,8 @@ runnable locally.
   Dev Image (`mysql@sha256:76f0358…`, `VERSION()` 8.4.x) seeded by
   `examples/mysql-init.sql` (read-only `signals_ro` with `SELECT, PROCESS` +
   deterministic schema/workload). A dedicated container name so a developer's own
-  MySQL container is never touched. In CI the MySQL is a service container seeded
-  by a job step; the fixture script is the local path.
+  MySQL container is never touched. CI uses the same fixture with a pinned
+  image and expected version prefix per matrix leg.
 - **Producer** — `cmd/signals` + `cmd/signalsctl` (`collect now --force`,
   `export`), configured by `examples/mysql-daemon.yaml`.
 - **Verifier** — the shared `internal/collector/singlestore_qual.go`
@@ -55,7 +55,7 @@ runnable locally.
 ## Behaviors
 
 - **Given** the seeded live MySQL and a `SELECT, PROCESS` role, **when** the
-  daemon runs a cycle, **then** all 18 MySQL collectors persist
+  daemon runs a cycle, **then** all registered MySQL collectors persist
   `status='success'` — `mysql_replication_status_v1` is a legitimate zero-row
   success on a standalone server — each reconciled to a `query_results` row whose
   decoded row count equals `query_runs.row_count`.
@@ -85,6 +85,13 @@ runnable locally.
 - **MLQ-R005** — The MySQL live qualification runs in CI as a pinned
   `integration-mysql` job and is a dependency of the terminal `ci-gate` (so it
   routes through the same PostgreSQL-mandatory gate, #528 req #4).
+- **MLQ-R006** — On cold start the fixture waits for an authenticated
+  `SELECT VERSION()` over TCP to 127.0.0.1:3306 inside the container.
+  The temporary initialization socket cannot establish readiness. A successful
+  query must return the expected version prefix before the fixture applies
+  the seed exactly once through the same TCP endpoint. A readiness timeout,
+  wrong version or failed seed stops setup. Keep passwords out of arguments
+  and output and publish the fixture port only on loopback.
 
 ## Invariants
 
@@ -111,4 +118,4 @@ runnable locally.
 ## Traceability
 
 Acceptance: `specifications/mysql-live-qualification.acceptance.md`.
-Matrix: `features/signals/traceability.md` (MLQ-R001..R005, INV-MLQ-01..03).
+Matrix: `features/signals/traceability.md` (MLQ-R001..R006, INV-MLQ-01..03).

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -21,8 +22,11 @@ func TestPreflightExportDirWritable_WritableDir(t *testing.T) {
 	}
 }
 
-// TC-EDW-02 (boundary): a missing directory is self-provisioned (mkdir -p) and
-// then passes — the export destination is an output directory Signals owns.
+// TC-EDW-02 / AC-RID-06 (boundary): a missing directory is self-provisioned
+// (mkdir -p) and then passes — the export destination is an output directory
+// Signals owns. Per RID-R004 (#1036) a SELF-PROVISIONED exchange dir is setgid
+// group-writable 2770: group access for the share group, no world bits, and
+// setgid so handoff ZIPs inherit the share group.
 func TestPreflightExportDirWritable_SelfProvisionsMissingDir(t *testing.T) {
 	dir := t.TempDir()
 	dest := filepath.Join(dir, "nested", "out")
@@ -35,6 +39,12 @@ func TestPreflightExportDirWritable_SelfProvisionsMissingDir(t *testing.T) {
 	}
 	if !info.IsDir() {
 		t.Fatalf("preflight should have created a directory at %s", dest)
+	}
+	if got := info.Mode().Perm(); got != 0o770 {
+		t.Errorf("self-provisioned export dir mode = %o, want 0770 (group rwx, no world bits — RID-R004)", got)
+	}
+	if info.Mode()&os.ModeSetgid == 0 {
+		t.Errorf("self-provisioned export dir lacks the setgid bit (RID-R004 group inheritance)")
 	}
 }
 
@@ -77,5 +87,30 @@ func TestPreflightExportDirWritable_NotWritable(t *testing.T) {
 		if strings.HasPrefix(e.Name(), ".signals-export-writecheck-") {
 			t.Fatalf("probe file left behind: %s", e.Name())
 		}
+	}
+}
+
+func TestPreflightNestedUmask(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Chmod(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	old := syscall.Umask(0077)
+	defer syscall.Umask(old)
+	dest := filepath.Join(root, "one", "two", "out")
+	if err := PreflightExportDirWritable(dest); err != nil {
+		t.Fatal(err)
+	}
+	for dir := dest; dir != root; dir = filepath.Dir(dir) {
+		info, err := os.Stat(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode()&(os.ModeSetgid|os.ModePerm) != os.ModeSetgid|0770 {
+			t.Errorf("%s: %v, want setgid 0770", dir, info.Mode())
+		}
+	}
+	if info, err := os.Stat(root); err != nil || info.Mode()&(os.ModeSetgid|os.ModePerm) != 0700 {
+		t.Fatalf("existing parent changed: %v %v", info, err)
 	}
 }

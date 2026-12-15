@@ -94,9 +94,10 @@ func TestScheduledExporter_Retention_Days(t *testing.T) {
 			t.Fatalf("chtimes %s: %v", name, err)
 		}
 	}
-	mk("signals-prod-1-t7-old1.zip", 5*24*time.Hour)  // 5 days → pruned
-	mk("signals-prod-1-t7-old2.zip", 3*24*time.Hour)  // 3 days → pruned
-	mk("signals-prod-1-t7-fresh.zip", 1*24*time.Hour) // 1 day → kept
+	// The generated timestamps are recent. Only the mtimes are old.
+	mk(se.exportFilenameAt(7, now.Add(-3*time.Hour)), 5*24*time.Hour)
+	mk(se.exportFilenameAt(7, now.Add(-2*time.Hour)), 3*24*time.Hour)
+	mk(se.exportFilenameAt(7, now.Add(-time.Hour)), 24*time.Hour)
 	// Another instance's file for the same target must NOT be touched.
 	mk("other-inst-t7-old.zip", 9*24*time.Hour)
 
@@ -128,5 +129,154 @@ func TestScheduledExporter_Retention_UnboundedByDefault(t *testing.T) {
 	}
 	if got := zipsFor(t, dest, "signals-prod-1", 1); len(got) != 4 {
 		t.Errorf("unbounded default: want all 4 ZIPs, got %d", len(got))
+	}
+}
+
+// SE-AC-14. A path with brackets is a literal directory. Both directories
+// contain the same generated names, as after moving or backing up an exchange.
+func TestScheduledExporter_Retention_LiteralDirectory(t *testing.T) {
+	for _, policy := range []struct {
+		name        string
+		days, files int
+	}{{"count", 0, 1}, {"age", 1, 0}} {
+		t.Run(policy.name, func(t *testing.T) {
+			root := t.TempDir()
+			dest, sibling := filepath.Join(root, "exchange[1]"), filepath.Join(root, "exchange1")
+			now := time.Now().UTC()
+			se := NewScheduledExporter(&fakeWriter{targetIDs: []int64{7}, payload: []byte("new")}, dest, "site A", func() time.Time { return now }, nil)
+			se.SetRetention(policy.days, policy.files)
+			old := now.Add(-48 * time.Hour)
+			for _, dir := range []string{dest, sibling} {
+				if err := os.Mkdir(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				path := filepath.Join(dir, se.exportFilenameAt(7, old))
+				if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chtimes(path, old, old); err != nil {
+					t.Fatal(err)
+				}
+			}
+			latest := se.exportFilenameAt(7, now)
+			if err := os.WriteFile(filepath.Join(sibling, latest), []byte("backup"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if files, err := se.ExportLatest(t.Context()); err != nil || len(files) != 1 {
+				t.Fatalf("published=%v err=%v", files, err)
+			}
+			oldName := se.exportFilenameAt(7, old)
+			if _, err := os.Lstat(filepath.Join(dest, oldName)); !os.IsNotExist(err) {
+				t.Errorf("old file in literal exchange survived: %v", err)
+			}
+			for path, want := range map[string]string{
+				filepath.Join(dest, latest):     "new",
+				filepath.Join(sibling, oldName): "original",
+				filepath.Join(sibling, latest):  "backup",
+			} {
+				if got, err := os.ReadFile(path); err != nil || string(got) != want {
+					t.Errorf("%s changed: got %q err=%v", path, got, err)
+				}
+			}
+		})
+	}
+}
+
+func TestScheduledExporter_Retention_OtherEntries(t *testing.T) {
+	dest := t.TempDir()
+	now := time.Now().UTC()
+	se := NewScheduledExporter(&fakeWriter{}, dest, "site", func() time.Time { return now }, nil)
+	se.SetRetention(1, 1)
+	file := func(name string) string { return filepath.Join(dest, name) }
+	latest := se.exportFilenameAt(1, now)
+	for _, name := range []string{
+		latest, se.exportFilenameAt(10, now), "site-t1-notes.zip",
+		"site-t1-20261215T000000,000000000Z.zip",
+		"site-t1-20261232T000000.000000000Z.zip",
+		"site-t1-backup-t1-20261215T000000.000000000Z.zip",
+	} {
+		if err := os.WriteFile(file(name), []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if name != latest {
+			old := now.Add(-48 * time.Hour)
+			if err := os.Chtimes(file(name), old, old); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	dir := file(se.exportFilenameAt(1, now.Add(time.Second)))
+	link := file(se.exportFilenameAt(1, now.Add(2*time.Second)))
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(file(latest), link); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadDir(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	se.pruneTarget(1)
+	for _, entry := range before {
+		if fi, err := os.Lstat(file(entry.Name())); err != nil || fi.Mode().Type() != entry.Type() {
+			t.Errorf("pruned or replaced %s: %v", entry.Name(), err)
+		}
+	}
+}
+
+func TestScheduledExporter_Retention_ExtremeAge(t *testing.T) {
+	dest := t.TempDir()
+	now := time.Now().UTC()
+	se := NewScheduledExporter(&fakeWriter{targetIDs: []int64{7}, payload: []byte("new")}, dest, "site", func() time.Time { return now }, nil)
+	se.SetRetention(106752, 1) // One day beyond the largest whole-day time.Duration.
+	old := filepath.Join(dest, se.exportFilenameAt(7, now.Add(-time.Hour)))
+	if err := os.WriteFile(old, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if files, err := se.ExportLatest(t.Context()); err != nil || len(files) != 1 {
+		t.Fatalf("published=%v err=%v", files, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(dest, se.exportFilenameAt(7, now))); err != nil || string(data) != "new" {
+		t.Errorf("large retention age removed the new archive: %v", err)
+	}
+	if _, err := os.Lstat(old); !os.IsNotExist(err) {
+		t.Errorf("count limit not applied: %v", err)
+	}
+}
+
+func TestScheduledExporter_Retention_PathConsistency(t *testing.T) {
+	root := t.TempDir()
+	link := filepath.Join(root, "link")
+	sub := filepath.Join(root, "other", "sub")
+	if err := os.MkdirAll(sub, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(sub, link); err != nil {
+		t.Fatal(err)
+	}
+	dest := link + "/../exchange"
+	now := time.Now().UTC()
+	se := NewScheduledExporter(&fakeWriter{}, dest, "site", func() time.Time { return now }, nil)
+	se.SetRetention(1, 0)
+	name := se.exportFilenameAt(7, now.Add(-time.Hour))
+	for _, dir := range []string{filepath.Join(root, "exchange"), filepath.Join(root, "other", "exchange")} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("original"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := now.Add(-48 * time.Hour)
+	other := filepath.Join(root, "other", "exchange", name)
+	if err := os.Chtimes(other, old, old); err != nil {
+		t.Fatal(err)
+	}
+	se.pruneTarget(7)
+	for _, path := range []string{filepath.Join(root, "exchange", name), other} {
+		if data, err := os.ReadFile(path); err != nil || string(data) != "original" {
+			t.Errorf("selection and removal used different paths: %s: %v", path, err)
+		}
 	}
 }

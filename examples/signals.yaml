@@ -1,10 +1,8 @@
 # Elevarq Signals configuration
 #
-# This file configures the Elevarq Signals collector. All values shown are
-# defaults unless noted otherwise.
-#
-# Environment variables override file values. See README.md for the
-# full list of environment variables.
+# Replace the target hostname, database, login and credential path.
+# See features/signals/appendix-b-configuration-schema.md for defaults,
+# environment overrides and the additional environment target.
 
 # Environment: dev, lab, or prod
 # In prod, TLS is strictly enforced on all PostgreSQL connections.
@@ -61,8 +59,8 @@ targets:
     # pgpass_file: /etc/signals/.pgpass
 
     # TLS configuration
-    # For production, use verify-full with a CA certificate:
-    sslmode: prefer
+    # Use the system trust store or mount the issuing CA for a private issuer.
+    sslmode: verify-full
     # sslrootcert_file: /etc/signals/server-ca.crt
 
 # Local SQLite storage

@@ -16,7 +16,7 @@ it agrees with them (umbrella-owns-decisions).
 `mariadb-support.md` are compared. **Then:** both state MariaDB 10.6 + 10.11 +
 11.4 + 11.8 + 12.3 LTS + 13.1 rolling as the qualified (live CI) lines, 13.0
 (superseded rolling at community EOL) and other maintained releases best-effort,
-pre-10.x unsupported —
+pre-10.x also best-effort —
 no independent or conflicting claim, and both state MariaDB qualification is
 independent of MySQL. **Expected Result:** The shared matrix is the single source;
 the `integration-mariadb` matrix covering the six qualified lines is enforced by

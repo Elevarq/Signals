@@ -136,10 +136,10 @@ func (c *Collector) openSingleStore(ctx context.Context, tgt config.TargetConfig
 // mapWireCollection maps MySQL-wire collector results onto the engine-neutral
 // persistence records (ECD-R005): one snapshot (engine = the target's engine),
 // one query_run per collector (query_id = collector id, failed runs preserved as
-// a partial outcome), one query_result per run (NDJSON of rows via the common
+// a partial outcome), one query_result per in-limit run (NDJSON of rows via the common
 // encoder). Engine-generic (SingleStore, MySQL). Pure; unit-testable without a
 // DB or a server.
-func mapWireCollection(engine, snapID string, targetID int64, version, collectedAt string, results []singlestore.Result) (db.Snapshot, []db.QueryRun, []db.QueryResult, error) {
+func mapWireCollection(engine, snapID string, targetID int64, version, collectedAt string, results []singlestore.Result, maxBytes int) (db.Snapshot, []db.QueryRun, []db.QueryResult, error) {
 	runs := make([]db.QueryRun, 0, len(results))
 	payloads := make([]db.QueryResult, 0, len(results))
 	for i, r := range results {
@@ -147,6 +147,8 @@ func mapWireCollection(engine, snapID string, targetID int64, version, collected
 		status := "success"
 		reason := ""
 		switch {
+		case r.ObjectMissing && bestEffortLine(engine, version):
+			status, reason = "skipped", "object_missing"
 		case r.Err != "":
 			// MKR-R007: a permission-denied error on a collector that declares
 			// an elevated privilege (e.g. MV_CLUSTER_STATUS needs CLUSTER) is an
@@ -170,19 +172,20 @@ func mapWireCollection(engine, snapID string, targetID int64, version, collected
 			status = r.Status
 			reason = r.Reason
 		}
-		payload, compressed, size, err := db.EncodeNDJSON(r.Rows)
-		if err != nil {
-			return db.Snapshot{}, nil, nil, fmt.Errorf("encode %s: %w", r.CollectorID, err)
-		}
-		runs = append(runs, db.QueryRun{
+		run := db.QueryRun{
 			ID: runID, TargetID: targetID, SnapshotID: snapID,
 			QueryID: r.CollectorID, CollectedAt: collectedAt, PGVersion: version,
 			// MKR-R006: carry the measured per-collector duration, not a fake 0.
 			DurationMS: r.DurationMS,
 			RowCount:   len(r.Rows), Error: r.Err, CreatedAt: collectedAt,
 			Status: status, Reason: reason,
-		})
-		payloads = append(payloads, db.QueryResult{RunID: runID, Payload: payload, Compressed: compressed, SizeBytes: size})
+		}
+		var err error
+		payloads, err = appendBoundedPayload(payloads, &run, r.Rows, maxBytes)
+		if err != nil {
+			return db.Snapshot{}, nil, nil, fmt.Errorf("encode %s: %w", r.CollectorID, err)
+		}
+		runs = append(runs, run)
 	}
 	// Minimal engine-neutral monolithic payload for the legacy snapshots.payload
 	// column; the exporter rebuilds query_results from the per-run NDJSON above.
@@ -303,7 +306,7 @@ func (c *Collector) collectMySQLWire(ctx context.Context, tgt config.TargetConfi
 		}
 	}
 
-	snap, mappedRuns, payloads, mapErr := mapWireCollection(engine, snapID, targetID, version, collectedAt, results)
+	snap, mappedRuns, payloads, mapErr := mapWireCollection(engine, snapID, targetID, version, collectedAt, results, c.maxQueryResultBytes)
 	if mapErr != nil {
 		return snapID, nil, mapErr
 	}

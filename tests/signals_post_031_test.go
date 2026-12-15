@@ -19,51 +19,31 @@ import (
 	"github.com/elevarq/signals/internal/pgqueries"
 )
 
-// TestCollectTargetRejectsPostgresBelowMinSupportedMajor verifies that
-// collectTarget refuses to run against PostgreSQL majors older than
-// pgqueries.MinSupportedMajor (currently 14). The collector has no
-// per-major catalog files for PG < 14 and no realistic test surface;
-// running anyway risks silent miscollection.
-//
-// The test asserts the source structure (the post-discovery branch
-// returns a bounded "version_unsupported" error before any catalog
-// filtering or query execution), avoiding the need for a live PG 13
-// database in CI.
-//
-// post-0.3.1 review: H-001
-func TestCollectTargetRejectsPostgresBelowMinSupportedMajor(t *testing.T) {
-	root := repoRoot(t)
-	src := readFileString(t, filepath.Join(root, "internal", "collector", "collector.go"))
-
-	if !strings.Contains(src, "disc.MajorVersion < pgqueries.MinSupportedMajor") {
-		t.Fatal("collectTarget does not check disc.MajorVersion < pgqueries.MinSupportedMajor — " +
-			"PG <14 targets may be collected against the highest supported catalog and silently miscollect")
+// TC-VSP-03 supersedes the former H-001 blanket rejection. PG13 must
+// execute compatible SQL and retain per-query minimum version gates.
+func TestBestEffortPostgresCatalog(t *testing.T) {
+	params := pgqueries.FilterParams{PGMajorVersion: 13}
+	var compatible bool
+	for _, query := range pgqueries.Filter(params) {
+		if query.MinPGVersion > 13 {
+			t.Errorf("ineligible collector %s", query.ID)
+		}
+		if query.ID == "pg_stat_database_v1" && strings.Contains(query.SQL, "NULL::bigint AS sessions") {
+			compatible = true
+		}
 	}
-	if !strings.Contains(src, "reason=version_unsupported") {
-		t.Fatal("the PG <14 rejection error does not carry reason=version_unsupported — " +
-			"audit/metric classification cannot distinguish version-floor failures")
+	if !compatible {
+		t.Fatal("expected compatible PG13 session columns")
 	}
-
-	// The check must appear after Discover and before catalog filtering
-	// so the failure is fail-closed rather than fail-open.
-	idxDiscover := strings.Index(src, "pgqueries.Discover(ctx, tx)")
-	idxFloor := strings.Index(src, "disc.MajorVersion < pgqueries.MinSupportedMajor")
-	idxFilter := strings.Index(src, "pgqueries.Filter(filterParams)")
-	if idxDiscover < 0 || idxFloor < 0 || idxFilter < 0 {
-		t.Fatal("required collectTarget anchors not found")
+	for _, id := range pgqueries.GatedIDsByReason(params)[pgqueries.GateReasonVersionUnsupported] {
+		if id == "pg_stat_wal_v1" {
+			return
+		}
 	}
-	if idxDiscover >= idxFloor || idxFloor >= idxFilter {
-		t.Fatal("PG version-floor check is not between Discover and Filter — " +
-			"unsupported majors may reach catalog resolution before being rejected")
-	}
+	t.Fatal("PG14-only pg_stat_wal_v1 not gated")
 }
 
-// TestVersionUnsupportedClassifiedSeparately ensures the metrics
-// failure classifier returns a dedicated bucket for the version-floor
-// rejection so operators can grep for it without being conflated
-// with safety_check or generic internal errors.
-//
-// post-0.3.1 review: H-001
+// Preserve the historical version failure metric for older records.
 func TestVersionUnsupportedClassifiedSeparately(t *testing.T) {
 	root := repoRoot(t)
 	src := readFileString(t, filepath.Join(root, "internal", "collector", "collector.go"))

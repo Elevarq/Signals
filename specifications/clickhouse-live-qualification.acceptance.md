@@ -19,12 +19,12 @@ normal daemon.
 **When:** `VerifyCadenceSnapshot(s, ExpectedCollectorsFor("clickhouse"), "clickhouse", "24.")`
 runs over the persisted snapshot.
 
-**Then:** engine is `clickhouse`, version matches `8.`, the run set equals exactly the
-nine ClickHouse collectors, every collector is `status='success'` (replication a
+**Then:** engine is `clickhouse`, version matches `24.`, the run set equals exactly the
+14 ClickHouse collectors, every collector is `status='success'` (replication a
 legitimate zero-row success), and each success reconciles to a `query_results`
 row whose decoded row count equals `row_count`.
 
-**Expected Result:** Pass only when all nine collectors succeeded with reconciled
+**Expected Result:** Pass only when all 14 collectors succeeded with reconciled
 evidence.
 
 ---
@@ -42,6 +42,19 @@ appends; every snapshot passes `VerifyCadenceSnapshot`.
 
 **Expected Result:** Pass when cadence + restart-append hold.
 
+### TC-CHLQ-06: the final cycle crosses the shutdown boundary
+
+**Rule:** CHLQ-R002, INV-CHLQ-03
+
+**Given:** a cadence collection in progress when the observation window ends.
+
+**When:** the driver requests shutdown, then the verifier checks the store.
+
+**Then:** the driver observes another commit before signalling the daemon.
+A missing commit, daemon failure or timeout fails qualification. Injecting a
+failed query log collector into the last snapshot of an isolated store copy
+must fail the verifier, identify the collector and omit the cadence success log.
+
 ---
 
 ### TC-MLQ-03: export reconciliation — collected == persisted == exported (normal, live)
@@ -54,11 +67,13 @@ appends; every snapshot passes `VerifyCadenceSnapshot`.
 
 **Then:** metadata `engine=clickhouse` + non-empty `engine_version`; only ClickHouse
 collectors in `collector_status.json` / `query_catalog.json`; collected ==
-persisted == exported per successful collector; `INFO` redacted; manifest
+persisted == exported per successful collector; `query` redacted; manifest
 complete.
 
 **Expected Result:** Pass when the three counts reconcile and no PG collector
-leaks.
+leaks. Inject a nonempty `query` in each ClickHouse query log independently
+and require the verifier to fail without printing the SQL. A redacted value
+with a normalized query hash passes.
 
 ---
 
