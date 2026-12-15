@@ -1,0 +1,153 @@
+package tests
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/elevarq/signals/internal/collector"
+	"github.com/elevarq/signals/internal/config"
+	"gopkg.in/yaml.v3"
+)
+
+func advancedReference(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(repoRoot(t), "features", "signals", "appendix-b-configuration-schema.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// AC-CFG-04. The example must start under production policy without a
+// weakening flag. Resolve only synthetic credentials, with no network calls.
+func TestAdvancedReferenceExample(t *testing.T) {
+	for _, pair := range os.Environ() {
+		key, _, _ := strings.Cut(pair, "=")
+		if strings.HasPrefix(key, "SIGNALS_") {
+			t.Setenv(key, "")
+		}
+	}
+	_, body, ok := strings.Cut(advancedReference(t), "```yaml\n")
+	example, _, end := strings.Cut(body, "\n```")
+	if !ok || !end {
+		t.Fatal("missing YAML example")
+	}
+	path := filepath.Join(t.TempDir(), "signals.yaml")
+	if err := os.WriteFile(path, []byte(example), 0600); err != nil {
+		t.Fatal(err)
+	}
+	load := func() config.Config {
+		t.Helper()
+		cfg, err := config.Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = config.ValidateEffective(cfg.Env, cfg); err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	cfg := load()
+	sample, err := config.Load(filepath.Join(repoRoot(t), "examples", "signals.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = config.ValidateEffective(sample.Env, sample); err != nil {
+		t.Errorf("annotated example: %v", err)
+	}
+	if cfg.Env != "prod" || cfg.Signals.PollInterval != 5*time.Minute || len(cfg.Targets) != len(config.SupportedEngines) {
+		t.Fatal("expected production example for each engine with default polling")
+	}
+	seen := map[string]bool{}
+	for _, target := range cfg.Targets {
+		engine := target.EffectiveEngine()
+		if !target.Enabled || target.SSLMode != "verify-full" || seen[engine] || target.PasswordEnv == "" {
+			t.Fatalf("check engine, credentials and TLS for %s", target.Name)
+		}
+		seen[engine] = true
+		t.Setenv(target.PasswordEnv, "fixture-"+engine)
+	}
+	for _, target := range cfg.Targets {
+		got, err := collector.ResolvePassword(target)
+		if err != nil || got != "fixture-"+target.EffectiveEngine() {
+			t.Fatalf("password reference for %s: %v", target.Name, err)
+		}
+	}
+	t.Setenv("SIGNALS_POLL_INTERVAL", "9m")
+	t.Setenv("SIGNALS_TARGET_HOST", "additional.example.com")
+	t.Setenv("SIGNALS_TARGET_USER", "reader")
+	t.Setenv("SIGNALS_TARGET_SSLMODE", "verify-full")
+	t.Setenv("SIGNALS_TARGET_ENGINE", "mariadb")
+	overridden := load()
+	if overridden.Signals.PollInterval != 9*time.Minute || len(overridden.Targets) != len(cfg.Targets)+1 || !reflect.DeepEqual(cfg.Targets, overridden.Targets[:len(cfg.Targets)]) {
+		t.Fatal("unexpected scalar or target precedence")
+	}
+	last := overridden.Targets[len(cfg.Targets)]
+	if last.Port != 3306 || last.DBName != "" || last.Host != "additional.example.com" {
+		t.Fatal("unexpected environment target defaults")
+	}
+}
+
+// Check complete paths, types and actual input defaults. The existing #908
+// word inventory alone accepts a field name mentioned only in prose.
+func TestAdvancedReferenceInventory(t *testing.T) {
+	doc := advancedReference(t)
+	var check func(string, reflect.Value)
+	check = func(prefix string, v reflect.Value) {
+		for i := 0; i < v.NumField(); i++ {
+			key, _, _ := strings.Cut(v.Type().Field(i).Tag.Get("yaml"), ",")
+			if key == "" || key == "-" {
+				continue
+			}
+			name := prefix + key
+			field := v.Field(i)
+			kind, def := field.Kind().String(), fmt.Sprint(field.Interface())
+			switch field.Kind() {
+			case reflect.Struct:
+				check(name+".", field)
+				continue
+			case reflect.Slice:
+				if field.Type().Elem().Kind() == reflect.Struct {
+					item := reflect.New(field.Type().Elem())
+					if err := yaml.Unmarshal([]byte("{}"), item.Interface()); err != nil {
+						t.Fatal(err)
+					}
+					check(name+"[].", item.Elem())
+					continue
+				}
+				kind = "string list"
+			case reflect.Pointer:
+				kind = field.Type().Elem().Kind().String()
+				if field.IsNil() {
+					def = "unset"
+				} else {
+					def = fmt.Sprint(field.Elem().Interface())
+				}
+			case reflect.String:
+				if def == "" {
+					def = `""`
+				}
+			}
+			row := fmt.Sprintf("| `%s` | %s | `%s` |", name, kind, def)
+			if !strings.Contains(doc, row) {
+				t.Errorf("missing field, type or default: %s", row)
+			}
+		}
+	}
+	check("", reflect.ValueOf(config.DefaultConfig()))
+	src, err := os.ReadFile(filepath.Join(repoRoot(t), "internal", "config", "config.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, match := range regexp.MustCompile(`(?:Getenv|parseEnvBool|parseEnvInt)\("(SIGNALS_[A-Z0-9_]+)"\)`).FindAllStringSubmatch(string(src), -1) {
+		if !strings.Contains(doc, "| `"+match[1]+"` |") {
+			t.Errorf("undocumented override %s", match[1])
+		}
+	}
+}
