@@ -1340,5 +1340,5 @@ is #865 (SE-R017), a dependency.
 | Rule ID | Rule Summary | Test ID(s) | Coverage Status | Evidence Type | Notes |
 |---------|-------------|------------|-----------------|---------------|-------|
 | RAP-R001 | Parse workflow action and reusable workflow pins as full commit SHAs | TestWorkflowActionsPinnedToFullSHA | COVERED | BEHAVIORAL | TC-RAP-01 covers live files offline and invalid fixtures. |
-| RAP-R002 | Resolve exact commits in the referenced repository | TestActionPinResolution | COVERED | BEHAVIORAL | TC-RAP-02 covers API failures offline and real lookups in verify-action-pins. |
+| RAP-R002 | Resolve exact commits in the referenced repository | TestActionPinResolution | COVERED | BEHAVIORAL | TC-RAP-02 covers anonymous Git fetches and failure handling offline and live in verify-action-pins. |
 | RAP-R003 | Require the guard through the terminal CI gate | TestActionPinGate | COVERED | BEHAVIORAL | TC-RAP-03 executes the aggregation shell with simulated job results. |
