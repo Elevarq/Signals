@@ -21,12 +21,19 @@ Spec: `snapshot-at-rest-hardening.md`. Tests:
   then: Open returns an error naming the path (no silent success)
   test: TestOpen_ChmodFailureFailsLoud
 
-- id: AC-SAR-03            # normal — scheduled handoff file is 0644 (cross-uid pickup)
+- id: AC-SAR-03            # normal — scheduled handoff file is 0640 (share-group pickup)
   ref: [SAR-R002, B2]
   given: a scheduled filesystem export of one target
   when: the final ZIP is written and renamed
-  then: the final file is mode 0644 (world-read for cross-uid pickup) and no temp file remains
-  test: TestScheduledExport_FinalFileIs0644
+  then: the final file is mode 0640 (group-read for share-group pickup, explicit pre-rename descriptor chmod) and no temp file remains
+  test: TestScheduledExport_FinalFileIs0640
+
+- id: AC-SAR-10            # boundary — hostile umask cannot weaken the handoff contract
+  ref: [SAR-R002, B2]
+  given: a restrictive process umask (0077) and a missing export destination
+  when: the scheduled exporter self-provisions the directory and writes the ZIP
+  then: the directory is setgid group-writable 2770 and the final ZIP is 0640 regardless of umask
+  test: TestScheduledExport_DirAndFileSurviveRestrictiveUmask
 
 - id: AC-SAR-04            # normal — signed manifest present and verifies
   ref: [SAR-R003, SAR-R004, B3, INV-SAR-02]

@@ -19,8 +19,9 @@ CCF-R009 mixed TLS/non-TLS — least-privilege roles), a customer-owned CA file,
 customer-owned writable `export_directory`, and no provisioned credentials.
 **When:** the customer runs `signals-install.sh up` and supplies each password at
 the secure prompt — issuing NO chown and NO chmod. **Then:** credentials are
-provisioned `0600` uid-10001; CA + export validation pass as uid 10001; the
-container runs as uid 10001; the deployment reaches Ready; the daemon log
+provisioned `0600` owned by the selected runtime identity (default uid 10001);
+CA + export validation pass as that identity (with the share group); the
+container runs as the selected identity; the deployment reaches Ready; the daemon log
 carries the non-blocking security warning naming the `tls: false` target (and
 only that target); the first collection covers all four targets. **Expected:**
 Pass.
@@ -84,15 +85,32 @@ store, and credentials, no manual repair. **Expected:** Pass.
 
 ---
 
+### TC-CIM-11 — Protect existing installations (#1038)
+
+**Rules** CIM-R002, CIM-R004, CIM-R005, CIM-R006, CIM-R007, INV-CIM-04.
+
+Exercise the shipped installer with isolated Docker calls. Omit the
+image and repeat a custom installation without its identity settings.
+Both must stop before provisioning. Rotate `db` with an existing `db.tmp`
+credential and run the write probe alongside an existing probe filename.
+Check that both existing files survive with their original content, that
+the intended credential changes privately, and that temporary files are
+cleaned up.
+
+Test coverage is in `TestInstallerStorageSafeguards`.
+
+---
+
 ### TC-CIM-07: different-uid consumer reads exported snapshots (normal)
 
 **Rule:** CIM-R005, CIM-R007 (+ SAR handoff mode)
 
 **Given:** the running deployment from TC-CIM-01 after a scheduled export.
-**When:** a non-root consumer process with a different uid/gid reads
-`export_directory`. **Then:** it can open and read the exported snapshot ZIP(s)
-(scheduled-export handoff mode), confirming the shared-storage handoff works
-end-to-end. **Expected:** Pass.
+**When:** a non-root consumer process with a different uid that is a member of
+the share group (RID-R003) reads `export_directory`. **Then:** it can open and
+read the exported `0640` snapshot ZIP(s) (revised SAR-R002 handoff mode) via its
+share-group membership, confirming the shared-storage handoff works end-to-end.
+**Expected:** Pass.
 
 ---
 

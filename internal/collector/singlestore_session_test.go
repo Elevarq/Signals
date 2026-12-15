@@ -50,7 +50,7 @@ func TestMapSingleStoreCollection(t *testing.T) {
 		{CollectorID: "singlestore_aggregators_v1", Category: "topology", Rows: []map[string]any{{"state": "online"}, {"state": "online"}}},
 		{CollectorID: "singlestore_cluster_status_v1", Category: "topology", Err: "permission denied"},
 	}
-	snap, runs, payloads, err := mapWireCollection("singlestore", "snap-1", 7, "8.5.22", "2026-10-21T00:00:00Z", results)
+	snap, runs, payloads, err := mapWireCollection("singlestore", "snap-1", 7, "8.5.22", "2026-10-21T00:00:00Z", results, 0)
 	if err != nil {
 		t.Fatalf("mapSingleStoreCollection: %v", err)
 	}
@@ -237,7 +237,7 @@ func TestMapWireCollectionPerfSchemaDegradeSkipped(t *testing.T) {
 			Status: "skipped", Reason: "perf_schema_disabled",
 		},
 	}
-	_, runs, _, err := mapWireCollection("mariadb", "snap-1", 7, "11.4", "2026-10-31T00:00:00Z", results)
+	_, runs, _, err := mapWireCollection("mariadb", "snap-1", 7, "11.4", "2026-10-31T00:00:00Z", results, 0)
 	if err != nil {
 		t.Fatalf("mapWireCollection: %v", err)
 	}

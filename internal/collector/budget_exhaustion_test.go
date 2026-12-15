@@ -71,18 +71,21 @@ func TestCycleStatus(t *testing.T) {
 		success         int
 		failed          int
 		budgetExhausted int
+		attemptedSkips  int
 		want            string
 	}{
-		{"clean", false, 5, 0, 0, "success"},
-		{"nothing due (no attempts)", false, 0, 0, 0, "success"},
-		{"failure short-circuits", true, 0, 0, 0, "failed"},
-		{"failure wins over partial", true, 3, 2, 3, "failed"},
-		{"mixed success+failed -> partial", false, 3, 1, 0, "partial"},
-		{"mixed success+budget -> partial", false, 3, 0, 2, "partial"},
-		{"mixed both -> partial", false, 3, 1, 2, "partial"},
-		{"zero success, all failed -> failed", false, 0, 4, 0, "failed"},
-		{"zero success, all budget-skipped -> failed", false, 0, 0, 2, "failed"},
-		{"zero success, failed+budget -> failed", false, 0, 1, 2, "failed"},
+		{"only runtime skips", false, 0, 0, 0, 1, "failed"},
+		{"success plus optional skips", false, 1, 0, 0, 2, "success"},
+		{"clean", false, 5, 0, 0, 0, "success"},
+		{"nothing due (no attempts)", false, 0, 0, 0, 0, "success"},
+		{"failure short-circuits", true, 0, 0, 0, 0, "failed"},
+		{"failure wins over partial", true, 3, 2, 3, 0, "failed"},
+		{"mixed success+failed -> partial", false, 3, 1, 0, 0, "partial"},
+		{"mixed success+budget -> partial", false, 3, 0, 2, 0, "partial"},
+		{"mixed both -> partial", false, 3, 1, 2, 0, "partial"},
+		{"zero success, all failed -> failed", false, 0, 4, 0, 0, "failed"},
+		{"zero success, all budget-skipped -> failed", false, 0, 0, 2, 0, "failed"},
+		{"zero success, failed+budget -> failed", false, 0, 1, 2, 0, "failed"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -90,9 +93,10 @@ func TestCycleStatus(t *testing.T) {
 			if tc.err {
 				err = errSentinel
 			}
-			if got := cycleStatus(err, tc.success, tc.failed, tc.budgetExhausted); got != tc.want {
-				t.Errorf("cycleStatus(err=%v, success=%d, failed=%d, budget=%d) = %q, want %q",
-					tc.err, tc.success, tc.failed, tc.budgetExhausted, got, tc.want)
+			attempted := tc.success + tc.failed + tc.attemptedSkips
+			if got := cycleStatus(err, tc.success, tc.failed, tc.budgetExhausted, attempted); got != tc.want {
+				t.Errorf("cycleStatus(err=%v, success=%d, failed=%d, budget=%d, attempted=%d) = %q, want %q",
+					tc.err, tc.success, tc.failed, tc.budgetExhausted, attempted, got, tc.want)
 			}
 		})
 	}

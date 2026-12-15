@@ -1,0 +1,13 @@
+# Optional. Replace the absolute path with a dedicated existing directory.
+# The administrative job never mounts the customer directory.
+services:
+  exchange-init:
+    environment:
+      source: bind
+  signals:
+    volumes:
+      - type: bind
+        source: /srv/elevarq/exchange
+        target: /srv/signals/exchange
+        bind:
+          create_host_path: false

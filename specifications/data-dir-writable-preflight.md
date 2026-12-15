@@ -88,11 +88,13 @@ is the expected convenience.
   proceeds.
 - **Given** scheduled export enabled with a MISSING local `export_dest`,
   **when** the export preflight runs, **then** it creates the directory
-  (`mkdir -p`) and returns `nil`.
+  (`mkdir -p`, setgid group-writable `2770` per RID-R004) and returns `nil`.
 - **Given** scheduled export enabled with a non-writable local `export_dest`,
   **when** the export preflight runs, **then** it returns an error that says
-  the directory is **not writable**, names the **uid**, and names a concrete
-  remedy (chown to the runtime uid / named volume / K8s `fsGroup`).
+  the directory is **not writable**, names the **actual runtime uid**, and
+  names a concrete remedy (share-group `chgrp` + `chmod 2770` setgid / chown
+  to the selected runtime uid / named volume / K8s `fsGroup` — never a
+  literal uid, RID-R006).
 - **Given** scheduled export enabled with an `s3://` `export_dest`, **when**
   startup runs, **then** the export-directory preflight is **skipped** (no
   local directory is created or probed).
@@ -107,18 +109,23 @@ is the expected convenience.
 - **RULE-DDW-03** — When the SQLite open path itself still surfaces
   `unable to open database file`, the wrapped error names the path, the uid,
   and the directory as the cause — never "enable WAL" alone.
-- **RULE-EDW-01 (#882)** — When scheduled export is enabled and the
-  destination is a **local directory**, `cmd/signals` runs
+- **RULE-EDW-01 (#882, revised #1036)** — When scheduled export is enabled and
+  the destination is a **local directory**, `cmd/signals` runs
   `PreflightExportDirWritable(export_dest)` at the config-validate phase,
   before the collector/exporter starts. The preflight first `mkdir -p`s the
-  destination, then probes writability by creating and removing a temp file in
-  it (not by inspecting mode bits).
+  destination — a directory it SELF-PROVISIONS is set to setgid
+  group-writable `2770` (RID-R004; never `0755`, no world bits; a
+  pre-existing operator directory keeps its mode) — then probes writability by
+  creating and removing a temp file in it (not by inspecting mode bits).
 - **RULE-EDW-02 (#882)** — The export-directory preflight MUST NOT run for an
   `s3://` destination (`ExportDestIsS3()`): there is no local directory to
   provision or probe.
-- **RULE-EDW-03 (#882)** — A failing export-directory preflight aborts startup
-  with an error naming the uid and a concrete remedy (chown the directory to
-  the Signals runtime uid, a named docker volume, or K8s `fsGroup`).
+- **RULE-EDW-03 (#882, revised #1036)** — A failing export-directory preflight
+  aborts startup with an error naming the ACTUAL runtime uid and a concrete
+  remedy, leading with the share-group fix (`chgrp <share-gid>` +
+  `chmod 2770` setgid + join the group via `group_add`), alternatively chown
+  to the selected runtime uid, a named docker volume, or K8s `fsGroup`
+  (RID-R006: never a literal uid).
 
 ## Invariants
 

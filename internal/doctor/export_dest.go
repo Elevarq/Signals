@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"github.com/elevarq/signals/internal/db"
 )
 
 // CheckExportDestWritable (C7) diagnoses the scheduled-export destination under
@@ -25,8 +27,8 @@ import (
 // removes it immediately (never customer metadata), never touches a PostgreSQL
 // target, and never prints secrets (INV-DOC-02 / INV-DOC-03). It does NOT widen
 // the permissions of a pre-existing operator-managed directory — only a
-// directory it self-provisions is chmod'd to 0755 (consistent with the daemon's
-// #882 export preflight).
+// directory it self-provisions is chmod'd to setgid group-writable 2770
+// (RID-R004, #1036; consistent with the daemon's #882 export preflight).
 func CheckExportDestWritable(dest string, isS3 bool) CheckResult {
 	start := time.Now()
 	r := CheckResult{ID: "C7", Name: "export_dest_writable"}
@@ -54,25 +56,22 @@ func CheckExportDestWritable(dest string, isS3 bool) CheckResult {
 
 	// Backend-specific remediation — not only chown/fsGroup. The export
 	// destination is commonly a shared mount with its own ownership semantics.
+	// RID-R006 (#1036): the primary fix is the share-group model (one
+	// configurable group, setgid 2770 exchange dir, membership via group_add);
+	// every value below is the ACTUAL runtime identity, never a literal uid.
 	remedy := fmt.Sprintf("make %s writable by the Signals runtime identity (%s) — "+
-		"local/bind: `chown %d %s`, or add the runtime gid to the owning group "+
-		"(`chgrp` + `chmod g+rwxs %s` for a setgid dir); "+
+		"share group (preferred): `chgrp <share-gid> %s && chmod 2770 %s` and run Signals "+
+		"and consumers with that supplementary group (group_add); local/bind alternative: `chown %d %s`; "+
 		"NFS: export with a matching uid or `all_squash,anonuid=%d,anongid=%d` (no_root_squash is NOT required); "+
-		"SMB/CIFS: mount with `uid=%d,gid=%d,file_mode=0644,dir_mode=0755`; "+
+		"SMB/CIFS: mount with `uid=%d,gid=<share-gid>,file_mode=0640,dir_mode=0770`; "+
 		"ACLs: `setfacl -m u:%d:rwx %s` (and a default ACL for new files); "+
 		"Kubernetes: set `securityContext.fsGroup`. Never use 0777.",
-		dest, ident, os.Getuid(), dest, dest,
-		os.Getuid(), os.Getgid(), os.Getuid(), os.Getgid(), os.Getuid(), dest)
+		dest, ident, dest, dest, os.Getuid(), dest,
+		os.Getuid(), os.Getgid(), os.Getuid(), os.Getuid(), dest)
 
 	// Traverse / self-provision.
-	_, statErr := os.Stat(dest)
-	selfProvisioned := os.IsNotExist(statErr)
-	if err := os.MkdirAll(dest, 0o755); err != nil {
+	if err := db.EnsureExportDir(dest); err != nil {
 		return fail("export_dest %s could not be created by %s: %v — %s", dest, ident, err, remedy)
-	}
-	if selfProvisioned {
-		// Only a dir we created — never widen an operator-provisioned mount.
-		_ = os.Chmod(dest, 0o755)
 	}
 
 	// Create + write a probe.

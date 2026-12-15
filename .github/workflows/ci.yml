@@ -203,6 +203,12 @@ jobs:
           -run TestIntegration_BudgetExhaustionMidQuery
           ./internal/collector/
 
+      - name: Verify permission-only failures and recovery with pg_monitor
+        run: >
+          go test -tags integration -race -count=1 -v
+          -run TestIntegration_CyclePermissionSkips
+          ./internal/collector/
+
   # TimescaleDB live qualification (#895): the PostgreSQL collectors + the
   # timescaledb extension gate (R114/R115) run against a pinned TimescaleDB
   # service container. SIGNALS_REQUIRE_TSDB=1 makes a missing DSN a hard failure
@@ -1085,7 +1091,7 @@ jobs:
       - name: Load the approved pre-merge test artifact (central config, #991)
         run: grep -E '^[A-Z_]+=' .github/pre-merge-test-image.env >> "$GITHUB_ENV"
       - name: Docker clean-room
-        run: bash scripts/release-gates/ci-infra/standalone-cleanroom.sh docker "$PRE_MERGE_IMAGE_REF"
+        run: bash scripts/release-gates/ci-infra/standalone-cleanroom.sh --approved-baseline docker "$PRE_MERGE_IMAGE_REF"
 
   helm-cleanroom:
     name: Standalone clean-room — Helm on kind (approved pre-merge artifact)
@@ -1100,7 +1106,7 @@ jobs:
         with:
           install_only: true
       - name: Helm clean-room (kind)
-        run: bash scripts/release-gates/ci-infra/standalone-cleanroom.sh helm "$PRE_MERGE_IMAGE_REF"
+        run: bash scripts/release-gates/ci-infra/standalone-cleanroom.sh --approved-baseline helm "$PRE_MERGE_IMAGE_REF"
 
   native-cleanroom:
     name: Standalone clean-room — native binaries (approved pre-merge artifact)
@@ -1119,7 +1125,7 @@ jobs:
       - name: Native-binary clean-room (sha256-verified distributed binaries)
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/release-gates/ci-infra/standalone-cleanroom.sh native "$PRE_MERGE_BUILD_RUN_ID" "$PRE_MERGE_VERSION"
+        run: bash scripts/release-gates/ci-infra/standalone-cleanroom.sh --approved-baseline native "$PRE_MERGE_BUILD_RUN_ID" "$PRE_MERGE_VERSION"
 
   # #947/#980: static regression guard that the clean-room fixtures stay gated on
   # #934/#943 authenticated-TCP readiness (never pg_isready / socket ping / blind
@@ -1196,13 +1202,18 @@ jobs:
   # mechanism (customer-install-mechanism.md, #1016). Executes TC-CIM-01..07
   # against a LOCALLY BUILT image by driving the REAL customer artifacts
   # (deploy/standalone/signals-install.sh + a facade config.yaml) on a real
-  # Linux Docker Engine — the environment where the uid-10001 bind-mount
+  # Linux Docker Engine — the environment where the non-root bind-mount
   # permission semantics actually hold (macOS Docker Desktop masks them, which
   # is how the prior install acceptance falsely passed). 2 PostgreSQL + 1 MySQL
   # TLS fixtures with a private CA (the facade pins verify-full). Negatives
-  # (TC-CIM-04/05) run first against a pristine engine. CI-ONLY — never local.
+  # (TC-CIM-04/05) run first against a pristine engine. Wave 2 (#1038/#1039,
+  # runtime-identity.md): the TC-RID-E2E-* multi-identity matrix — the shipped
+  # no-installer compose path (deploy/standalone/docker-compose.yml), custom
+  # uid:gid + custom share GID from UNPREPARED storage via documented commands
+  # only, pre-existing customer storage via the documented ACL grant, and
+  # recreation + engine-restart persistence. CI-ONLY — never local.
   installer-e2e:
-    name: Installer e2e — native Linux (TC-CIM-01..07)
+    name: Installer e2e — native Linux (TC-CIM-01..07 + TC-RID-E2E matrix)
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
@@ -1220,6 +1231,8 @@ jobs:
             -t signals:installer-e2e .
 
       - name: Installer e2e against the built image
+        env:
+          SIGNALS_DISPOSABLE_HOST: "true" # Hosted VM. The test restarts Docker.
         run: bash scripts/release-gates/ci-infra/installer-e2e.sh signals:installer-e2e
 
   ci-gate:

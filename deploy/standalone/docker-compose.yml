@@ -1,0 +1,126 @@
+# Elevarq Signals — standalone deployment WITHOUT the installer
+# (runtime-identity.md RID-R008, #1038; epic #1014 decision log).
+#
+# Standard Docker Compose, two files you touch:
+#   .env         — identity + image + exchange settings (copy .env.example)
+#   config.yaml  — your databases (the one customer configuration file)
+#
+# See INSTALL.md for the customer setup and verification commands.
+#   .env, config.yaml, ca/ (your CA bundle(s)), credentials/ (one 0600 file
+#   per database name, provisioned per INSTALL.md — never world/group readable)
+#
+# The signals service ALWAYS runs as the selected NON-root identity
+# (user: ${SIGNALS_UID}:${SIGNALS_GID}, default 10001:10001) carrying the ONE
+# configurable share group (group_add: ${ELEVARQ_SHARE_GID}, default 2000)
+# that grants exchange-directory access (RID-R002/R003). There is no root
+# daemon and no root entrypoint (INV-RID-03).
+#
+# exchange-init is an EXPLICITLY ADMINISTRATIVE, install-time ONE-SHOT
+# (profile `init` — it never starts with `docker compose up`). It runs the
+# SAME pinned image as root ONCE to provision storage for the identity you
+# selected, idempotently and non-destructively (test-before-set: a re-run
+# changes nothing that is already correct and never touches your data):
+#   exchange volume (never an existing bind directory) -> group ${ELEVARQ_SHARE_GID}, mode 2770 (setgid)
+#   /data volume  -> group ${ELEVARQ_SHARE_GID}, mode 2770 (setgid, RID-R005)
+#   credentials/  -> owner ${SIGNALS_UID}:${SIGNALS_GID}, dir 0700, files 0600
+# Run it:  docker compose --profile init run --rm exchange-init
+# Expected final output: EXCHANGE-READY
+
+services:
+  signals:
+    image: ${SIGNALS_IMAGE:?copy .env.example to .env and set SIGNALS_IMAGE}
+    pull_policy: missing
+    restart: unless-stopped
+    # The selected non-root runtime identity (RID-R002; default 10001:10001).
+    user: "${SIGNALS_UID:-10001}:${SIGNALS_GID:-10001}"
+    # The ONE share group carrying exchange access (RID-R003; default 2000).
+    group_add:
+      - "${ELEVARQ_SHARE_GID:-2000}"
+    environment:
+      SIGNALS_ENV: prod
+      SIGNALS_LISTEN_ADDR: "0.0.0.0:8081"
+      SIGNALS_LOG_JSON: "true"
+    volumes:
+      # Customer inputs, read-only (INV-CIM-02: never modified by Signals).
+      - ./config.yaml:/etc/signals/config.yaml:ro
+      - ./ca:/etc/signals/ca:ro
+      # Credential files (one per database name), read-only for the daemon.
+      # Owned by the selected identity, mode 0600 — NEVER share-group readable
+      # (INV-RID-04): the share group carries snapshot exchange, not secrets.
+      - ./credentials:/run/signals/credentials:ro
+      # Internal store — named volume under the share-group model (RID-R005).
+      - signals-data:/data:nocopy
+      # To share a dedicated host directory use compose.bind.yaml.
+      - signals-exchange:/srv/signals/exchange
+    ports:
+      # Host loopback only — the API is never published on a routable
+      # interface by default.
+      - "127.0.0.1:8081:8081"
+
+  exchange-init:
+    # ADMINISTRATIVE ONE-SHOT (install-time provisioning, not the daemon —
+    # INV-RID-03 allows exactly this). Pinned to the SAME release image: no
+    # third-party helper image, nothing unpinned. Never started by a plain
+    # `docker compose up` (profile-gated).
+    profiles: ["init"]
+    image: ${SIGNALS_IMAGE:?copy .env.example to .env and set SIGNALS_IMAGE}
+    pull_policy: missing
+    restart: "no"
+    user: "0:0"
+    # The init needs no network at all.
+    network_mode: none
+    environment:
+      uid: "${SIGNALS_UID:-10001}"
+      gid: "${SIGNALS_GID:-10001}"
+      share: "${ELEVARQ_SHARE_GID:-2000}"
+      source: "volume"
+    entrypoint: ["/bin/sh", "-euc"]
+    command:
+      # Idempotent + non-destructive: every change is test-before-set, so a
+      # re-run on correctly provisioned storage changes NOTHING (no mtime
+      # churn on your data, no ownership flips). It only ever touches the
+      # three mounts below — never file contents, never archives.
+      - |
+        for v in "$$uid" "$$gid" "$$share"; do
+          case "$$v" in *[!0-9]*|0*|'') echo "exchange-init: positive decimal IDs required" >&2; exit 1;; esac
+          [ "$${#v}" -le 10 ] && [ "$$v" -le 2147483647 ] || { echo "exchange-init: ID out of range" >&2; exit 1; }
+        done
+        case "$$source" in
+          volume|bind) ;;
+          *) echo "exchange-init: invalid exchange source" >&2; exit 1 ;;
+        esac
+        # Only provision the project-owned volume. The administrator grants
+        # access on existing bind mounts. Never change their ownership or mode.
+        set -- /provision/data
+        if [ "$$source" = volume ]; then
+          set -- "$$@" /provision/exchange
+        fi
+        for d in "$$@"; do
+          [ -d "$$d" ] || { echo "exchange-init: missing directory $$d" >&2; exit 1; }
+          [ "$$(stat -c %g "$$d")" = "$$share" ] || chgrp "$$share" "$$d"
+          [ "$$(stat -c %a "$$d")" = "2770" ] || chmod 2770 "$$d"
+        done
+        c=/provision/credentials
+        [ -d "$$c" ] || { echo "exchange-init: missing directory $$c" >&2; exit 1; }
+        [ "$$(stat -c %u:%g "$$c")" = "$$uid:$$gid" ] || chown "$$uid:$$gid" "$$c"
+        [ "$$(stat -c %a "$$c")" = "700" ] || chmod 0700 "$$c"
+        for f in "$$c"/* "$$c"/.[!.]* "$$c"/..?*; do
+          if [ -L "$$f" ]; then echo "exchange-init: symlink refused in credentials/: $$f" >&2; exit 1; fi
+          [ -e "$$f" ] || continue
+          [ -f "$$f" ] && [ "$$(stat -c %h "$$f")" = 1 ] || { echo "exchange-init: expected a regular, single-link credential" >&2; exit 1; }
+          [ "$$(stat -c %u:%g "$$f")" = "$$uid:$$gid" ] || chown "$$uid:$$gid" "$$f"
+          [ "$$(stat -c %a "$$f")" = "600" ] || chmod 0600 "$$f"
+        done
+        if [ "$$source" = volume ]; then
+          echo EXCHANGE-READY
+        else
+          echo "BIND-UNCHANGED. Check access as the selected user before startup."
+        fi
+    volumes:
+      - signals-exchange:/provision/exchange
+      - signals-data:/provision/data
+      - ./credentials:/provision/credentials
+
+volumes:
+  signals-data:
+  signals-exchange:

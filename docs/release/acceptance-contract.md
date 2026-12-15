@@ -223,7 +223,8 @@ operates as independent BSD-3 OSS with **no commercial dependency** (no
 Analyzer/Workbench/Insight, no commercial license, no `registry.elevarq.com`),
 via **all three** installation methods, each monitoring 2 PostgreSQL + 1 MySQL
 and exercising first collection, manual + genuinely-scheduled export, a
-different-UID `0644` consumer read, and restart persistence:
+different-UID consumer read of the `0640` share-group handoff (revised
+SAR-R002 / RID-R003, #1036), and restart persistence:
 
 1. **Docker** — candidate image pulled anonymously from public ghcr (by digest).
 2. **Helm (kind)** — the candidate chart pulled **by digest** + candidate image.

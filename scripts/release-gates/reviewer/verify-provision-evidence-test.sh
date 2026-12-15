@@ -67,13 +67,13 @@ expect "missing-target evidence REJECTED" 1 --require-assertions snapshot_freshn
 EV="${tmp}/g5.json"
 cat > "${EV}" <<JSON
 {"candidate_image_digest":"${DIG}",
- "assertions":{"real_export_written":true,"mode_0644":true,"consumer_read_ok":true,"no_root_no_0777":true},
+ "assertions":{"real_export_written":true,"mode_0640":true,"consumer_read_ok":true,"no_root_no_0777":true},
  "backends":["bind-022","bind-077","nfs","smb"]}
 JSON
-expect "full g5 evidence (incl. nfs+smb) accepted" 0 --require-assertions real_export_written,mode_0644,consumer_read_ok --require-backends bind-022,nfs,smb
+expect "full g5 evidence (incl. nfs+smb) accepted" 0 --require-assertions real_export_written,mode_0640,consumer_read_ok --require-backends bind-022,nfs,smb
 # nfs/smb backend missing -> reject (the exact thing G5_NFS_SMB_WIRED used to assert)
 cat > "${EV}" <<JSON
-{"candidate_image_digest":"${DIG}","assertions":{"real_export_written":true,"mode_0644":true,"consumer_read_ok":true,"no_root_no_0777":true},"backends":["bind-022"]}
+{"candidate_image_digest":"${DIG}","assertions":{"real_export_written":true,"mode_0640":true,"consumer_read_ok":true,"no_root_no_0777":true},"backends":["bind-022"]}
 JSON
 expect "missing nfs/smb backend REJECTED" 1 --require-assertions real_export_written --require-backends nfs,smb
 

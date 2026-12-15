@@ -23,6 +23,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/elevarq/signals/internal/db"
 )
 
 // snapshotSource is the narrow slice of *Builder the scheduled exporter
@@ -298,12 +300,8 @@ func (e *ScheduledExporter) ExportLatest(ctx context.Context) ([]string, error) 
 	}
 	// Filesystem mode ensures the directory exists; S3 has no directories.
 	if e.s3 == nil {
-		_, statErr := os.Stat(e.dest)
-		if err := os.MkdirAll(e.dest, 0o755); err != nil {
+		if err := db.EnsureExportDir(e.dest); err != nil {
 			return nil, fmt.Errorf("scheduled export: mkdir %s: %w", e.dest, err)
-		}
-		if os.IsNotExist(statErr) {
-			_ = os.Chmod(e.dest, 0o755) // #882: defeat umask on a self-provisioned dir
 		}
 	}
 	ids, err := e.builder.LatestTargetIDs()
@@ -389,7 +387,7 @@ func (e *ScheduledExporter) exportOne(ctx context.Context, targetID int64) (stri
 	// SAR-R002. Set the cross-UID handoff mode only on the completed
 	// descriptor, before a consumer can move the published archive.
 	if werr == nil {
-		werr = f.Chmod(0o644)
+		werr = f.Chmod(0o640)
 	}
 	if link != nil {
 		// Linking needs the descriptor open. Flush outstanding writes

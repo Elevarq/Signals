@@ -4,7 +4,7 @@ This is the canonical Docker installation for Elevarq Signals. It needs **only
 Docker** — no source checkout, no compiler, no manual image changes, no root or
 privileged containers, and no undocumented environment variables.
 
-Signals runs as a non-root user (uid 10001) and connects to your existing
+Signals runs as a non-root user (default uid 10001 — the identity is customer-selectable, never required) and connects to your existing
 databases with least-privilege, read-only credentials.
 
 ## Prerequisites
@@ -119,12 +119,17 @@ directory and mount that directory into the container:
 
 Requirements and behaviour:
 
-- Signals creates the export directory **world-traversable (0755)** when it
-  provisions it, and writes each handoff ZIP **0644 regardless of the process
-  umask**, so a consumer running under a **different UID** can traverse the
-  directory and read the ZIP with no cross-UID ownership setup. The ZIP carries
-  no secrets; its authenticity is the signed manifest, not filesystem
-  permissions.
+- **Access rides on one shared group** (default GID 2000, the image's
+  `elevarq-share`): provision the export directory setgid group-writable
+  (`chgrp <share-gid> /srv/signals/exports && chmod 2770 /srv/signals/exports`)
+  and run both Signals and the consumer with that group (compose `group_add:`;
+  the image's default user already carries it). Signals writes each handoff
+  ZIP **group-read 0640 regardless of the process umask**, with the group
+  inherited from the setgid directory, so a consumer under a **different UID**
+  reads it via its group membership — never via world-read. If Signals has to
+  self-provision a missing export directory it creates it setgid `2770` (no
+  world access). The ZIP carries no secrets; its authenticity is the signed
+  manifest.
 - An **existing, operator-managed** export directory keeps its own mode —
   Signals does not widen it. It must be writable by the Signals runtime
   identity; Signals probes writability at startup and **fails loud** with the
@@ -135,9 +140,10 @@ Requirements and behaviour:
   `runAsUser`/`fsGroup` (Kubernetes). Signals does not require a fixed uid.
 - Works with Docker named volumes, local bind mounts, and shared
   (NFS / SMB-CIFS) mounts. For NFS/SMB, ensure the export mount is writable by
-  the Signals runtime uid/gid (NFS: matching uid or `all_squash`/`anonuid`;
-  SMB: `uid=`/`gid=`/`file_mode=0644`,`dir_mode=0755` mount options) and that
-  the consumer can read under its own identity.
+  the Signals runtime uid/gid (NFS: matching uid or `all_squash`/`anonuid` +
+  `anongid=<share-gid>`; SMB: `uid=`/`gid=<share-gid>`/`file_mode=0640`,
+  `dir_mode=0770` mount options) and that the consumer can read under its own
+  identity via the shared group.
 
 ## 6. Diagnose installation problems
 

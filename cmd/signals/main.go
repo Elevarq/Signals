@@ -54,6 +54,13 @@ func main() {
 }
 
 func run() error {
+	if os.Geteuid() == 0 {
+		return fmt.Errorf("refusing to run as root (uid 0): select a non-root uid:gid and supplementary share group")
+	}
+	// Private SQLite, key and temporary files must be private from creation.
+	// The handoff writer explicitly grants group read before publication.
+	syscall.Umask(0o077)
+
 	configPath := flag.String("config", "", "path to config file")
 	flag.Parse()
 

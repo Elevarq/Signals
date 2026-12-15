@@ -98,9 +98,9 @@ func boundedClickHouseRunner(base clickhouse.QueryRunner, queryTimeout time.Dura
 
 // mapClickHouseCollection maps ClickHouse collector results onto the
 // engine-neutral persistence records (snapshot engine=clickhouse, one query_run
-// per collector, one query_result per run). Pure; unit-testable without a DB or
+// per collector, one query_result per in-limit run). Pure; unit-testable without a DB or
 // a server.
-func mapClickHouseCollection(snapID string, targetID int64, version, collectedAt string, results []clickhouse.Result) (db.Snapshot, []db.QueryRun, []db.QueryResult, error) {
+func mapClickHouseCollection(snapID string, targetID int64, version, collectedAt string, results []clickhouse.Result, maxBytes int) (db.Snapshot, []db.QueryRun, []db.QueryResult, error) {
 	runs := make([]db.QueryRun, 0, len(results))
 	payloads := make([]db.QueryResult, 0, len(results))
 	for i, r := range results {
@@ -116,18 +116,19 @@ func mapClickHouseCollection(snapID string, targetID int64, version, collectedAt
 				reason = classifyRunError(r.Err)
 			}
 		}
-		payload, compressed, size, err := db.EncodeNDJSON(r.Rows)
-		if err != nil {
-			return db.Snapshot{}, nil, nil, fmt.Errorf("encode %s: %w", r.CollectorID, err)
-		}
-		runs = append(runs, db.QueryRun{
+		run := db.QueryRun{
 			ID: runID, TargetID: targetID, SnapshotID: snapID,
 			QueryID: r.CollectorID, CollectedAt: collectedAt, PGVersion: version,
 			DurationMS: r.DurationMS,
 			RowCount:   len(r.Rows), Error: r.Err, CreatedAt: collectedAt,
 			Status: status, Reason: reason,
-		})
-		payloads = append(payloads, db.QueryResult{RunID: runID, Payload: payload, Compressed: compressed, SizeBytes: size})
+		}
+		var err error
+		payloads, err = appendBoundedPayload(payloads, &run, r.Rows, maxBytes)
+		if err != nil {
+			return db.Snapshot{}, nil, nil, fmt.Errorf("encode %s: %w", r.CollectorID, err)
+		}
+		runs = append(runs, run)
 	}
 	mono, err := json.Marshal(map[string]any{
 		"engine": config.EngineClickHouse, "engine_version": version, "collectors": len(results),
@@ -194,7 +195,7 @@ func (c *Collector) collectClickHouse(ctx context.Context, tgt config.TargetConf
 		}
 	}
 
-	snap, mappedRuns, payloads, mapErr := mapClickHouseCollection(snapID, targetID, version, collectedAt, results)
+	snap, mappedRuns, payloads, mapErr := mapClickHouseCollection(snapID, targetID, version, collectedAt, results, c.maxQueryResultBytes)
 	if mapErr != nil {
 		return snapID, nil, mapErr
 	}

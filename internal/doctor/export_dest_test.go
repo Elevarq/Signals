@@ -73,9 +73,14 @@ func TestCheckExportDestWritable_SelfProvisionsMissingDir(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dest not created: %v", err)
 	}
-	// World-traversable despite the restrictive umask (consumer must traverse).
-	if fi.Mode().Perm()&0o005 != 0o005 {
-		t.Errorf("self-provisioned dir not world-traversable: %o", fi.Mode().Perm())
+	// Setgid group-writable 2770 despite the restrictive umask (RID-R004,
+	// #1036): share-group consumers traverse via group membership; no world
+	// bits — consistent with the daemon's EDW self-provisioning.
+	if got := fi.Mode().Perm(); got != 0o770 {
+		t.Errorf("self-provisioned dir mode = %o, want 0770 (group rwx, no world bits)", got)
+	}
+	if fi.Mode()&os.ModeSetgid == 0 {
+		t.Errorf("self-provisioned dir lacks the setgid bit (RID-R004 group inheritance)")
 	}
 }
 
