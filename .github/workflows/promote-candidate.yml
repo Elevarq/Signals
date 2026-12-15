@@ -268,7 +268,7 @@ jobs:
           set -euo pipefail
           if [ "${DOCKERHUB_PUBLISH}" = "false" ]; then
             echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Docker Hub publishing intentionally disabled (DOCKERHUB_PUBLISH=false) — GHCR only."
+            echo "::warning::Docker Hub publishing intentionally disabled (DOCKERHUB_PUBLISH=false) — GHCR and direct download remain mandatory."
             exit 0
           fi
           echo "enabled=true" >> "$GITHUB_OUTPUT"
@@ -283,6 +283,101 @@ jobs:
           registry: docker.io
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Install ORAS (pinned; OCI artifact copy-by-digest)
+        run: |
+          set -euo pipefail
+          bash scripts/install-pinned-tool.sh \
+            https://github.com/oras-project/oras/releases/download/v1.2.0/oras_1.2.0_linux_amd64.tar.gz \
+            5b3f1cbb86d869eee68120b9b45b9be983f3738442f87ee5f06b00edd0bab336 \
+            oras /usr/local/bin
+          oras version
+      # #1004. Check the customer-facing reader and the pre-existing copy
+      # project's OIDC binding before writing any customer tags.
+      - name: Require the approved direct-download project binding
+        id: direct_binding
+        env:
+          COPY_ROLE: ${{ secrets.ELEVARQ_REGISTRY_COPY_ROLE_ARN }}
+          COPY_PROJECT: ${{ secrets.ELEVARQ_REGISTRY_COPY_PROJECT }}
+          COPY_REGION: ${{ secrets.ELEVARQ_REGISTRY_COPY_REGION }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" = Elevarq/Signals && "$GITHUB_REF" = refs/heads/main ]] ||
+            { echo "::error::Registry copy requires the canonical main harness" >&2; exit 1; }
+          [[ "$COPY_PROJECT" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{1,149}$ && "$COPY_REGION" =~ ^[a-z]{2}(-[a-z0-9]+)+-[0-9]+$ ]] ||
+            { echo "::error::Missing or invalid production copy project or region" >&2; exit 1; }
+          [[ "$COPY_ROLE" =~ ^arn:aws:iam::[0-9]{12}:role/[a-zA-Z0-9+=,.@_/-]+$ ]] ||
+            { echo "::error::Missing or invalid production registry-copy role" >&2; exit 1; }
+      - name: Log in as a customer download reader
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: registry.elevarq.com
+          username: ${{ secrets.ELEVARQ_REGISTRY_PULL_USER }}
+          password: ${{ secrets.ELEVARQ_REGISTRY_PULL_TOKEN }}
+      - name: Assume the registry-copy invoker role for this step only
+        id: direct_auth
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e  # v6.3.2
+        with:
+          role-to-assume: ${{ secrets.ELEVARQ_REGISTRY_COPY_ROLE_ARN }}
+          aws-region: ${{ secrets.ELEVARQ_REGISTRY_COPY_REGION }}
+          mask-aws-account-id: true
+          output-env-credentials: false
+          output-credentials: true
+      - name: Copy the qualified index and signatures through the existing registry project
+        id: direct_copy
+        timeout-minutes: 30
+        env:
+          AWS_REGION: ${{ secrets.ELEVARQ_REGISTRY_COPY_REGION }}
+          COPY_PROJECT: ${{ secrets.ELEVARQ_REGISTRY_COPY_PROJECT }}
+          AWS_ACCESS_KEY_ID: ${{ steps.direct_auth.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.direct_auth.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.direct_auth.outputs.aws-session-token }}
+        run: |
+          set -euo pipefail
+          : "${AWS_ACCESS_KEY_ID:?}" "${AWS_SECRET_ACCESS_KEY:?}" "${AWS_SESSION_TOKEN:?}"
+          dec=decision/qualification-decision.json
+          want=$(jq -er 'select(.decision == "qualified" and .all_mandatory_satisfied == true) | .candidate.image_digest' "$dec")
+          [[ "$want" =~ ^sha256:[0-9a-f]{64}$ ]] ||
+            { echo "::error::Malformed decision digest" >&2; exit 1; }
+          [[ "$IMAGE_DIGEST" = "$want" || "$IMAGE_DIGEST" = "ghcr.io/elevarq/signals@$want" ]] ||
+            { echo "::error::Registry copy input differs from the decision" >&2; exit 1; }
+          [[ "$REL" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9][a-zA-Z0-9.-]*)?$ && ${#REL} -le 128 ]] ||
+            { echo "::error::Invalid release version for registry copy" >&2; exit 1; }
+          test "$(jq -er .release_version dist/inventory.json)" = "$REL"
+          build=$(aws codebuild start-build --project-name "$COPY_PROJECT" \
+            --buildspec-override file://scripts/release-gates/qualification/registry-copy.yml \
+            --environment-variables-override "name=SIGNALS_DIGEST,value=$want,type=PLAINTEXT" \
+              "name=SIGNALS_VERSION,value=$REL,type=PLAINTEXT" --query build.id --output text)
+          [[ "$build" = "$COPY_PROJECT:"* && "${build#*:}" =~ ^[a-f0-9-]+$ ]] ||
+            { echo "::error::Unexpected CodeBuild identity" >&2; exit 1; }
+          echo "Registry copy build ${build#*:}"
+          while :; do
+            status=$(aws codebuild batch-get-builds --ids "$build" --query 'builds[0].buildStatus' --output text)
+            case "$status" in
+              SUCCEEDED) break ;;
+              IN_PROGRESS) sleep 15 ;;
+              *) echo "::error::Registry copy did not succeed ($status)" >&2; exit 1 ;;
+            esac
+          done
+      - name: Verify direct-download index, platforms, customer pull and signature
+        id: verify_direct
+        run: |
+          set -euo pipefail
+          repo=registry.elevarq.com/elevarq/signals
+          digest="${IMAGE_DIGEST##*@}"
+          test "$(oras resolve "$repo:$REL")" = "$digest"
+          # Download the entire index and all images into a fresh layout so
+          # a cached GHCR layer or a matching child digest cannot pass.
+          tmp=$(mktemp -d)
+          trap 'rm -rf -- "${tmp:?}"' EXIT
+          oras cp --to-oci-layout "$repo@$digest" "$tmp/image:verified"
+          test "$(oras resolve --oci-layout "$tmp/image:verified")" = "$digest"
+          oras manifest fetch --oci-layout "$tmp/image:verified" | jq -e '
+            [.manifests[].platform | select(.os == "linux") | .architecture]
+            | sort == ["amd64","arm64"]' >/dev/null
+          cosign verify \
+            --certificate-identity 'https://github.com/Elevarq/Signals/.github/workflows/release-staged.yml@refs/heads/main' \
+            --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
+            "$repo@$digest" >/dev/null
       # 1) Container image — retag the EXACT qualified digest (no rebuild).
       - name: Promote the qualified image digest to GHCR release tags (no rebuild)
         run: |
@@ -322,14 +417,6 @@ jobs:
       #    registry). helm push re-ingests a .tgz and only preserves the digest if
       #    the bytes are byte-identical to the qualified staged chart (#1002); copy
       #    by digest is the only faithful publish. Verify published digest == qualified.
-      - name: Install ORAS (pinned; OCI artifact copy-by-digest)
-        run: |
-          set -euo pipefail
-          bash scripts/install-pinned-tool.sh \
-            https://github.com/oras-project/oras/releases/download/v1.2.0/oras_1.2.0_linux_amd64.tar.gz \
-            5b3f1cbb86d869eee68120b9b45b9be983f3738442f87ee5f06b00edd0bab336 \
-            oras /usr/local/bin
-          oras version
       - name: Promote the qualified chart to the customer OCI repo (copy by digest, no repackage)
         id: publish_chart
         env:
@@ -372,12 +459,16 @@ jobs:
       #    assets as a GitHub release (no compile, no SBOM regeneration).
       - name: Extract release notes
         env:
+          COPY_OUTCOME: ${{ steps.direct_copy.outcome }}
+          DIRECT_OUTCOME: ${{ steps.verify_direct.outcome }}
           HUB_ENABLED: ${{ steps.dockerhub.outputs.enabled }}
           HUB_OUTCOME: ${{ steps.mirror.outcome }}
           GHCR_OUTCOME: ${{ steps.verify_ghcr.outcome }}
           CHART_OUTCOME: ${{ steps.publish_chart.outcome }}
         run: |
           set -euo pipefail
+          test "$COPY_OUTCOME:$DIRECT_OUTCOME" = success:success ||
+            { echo "::error::Direct-download channel missing or unverified." >&2; exit 1; }
           # Only include completed channels. A missing result is not an opt-out.
           case "${GHCR_OUTCOME}:${CHART_OUTCOME}:${HUB_ENABLED}:${HUB_OUTCOME}" in
             success:success:false:skipped|success:success:true:success) ;;
@@ -398,6 +489,8 @@ jobs:
           verify_tag "$ghcr"
           if [ "$HUB_ENABLED" = true ]; then verify_tag "$hub"; fi
 
+          direct="registry.elevarq.com/elevarq/signals:${REL}"
+          verify_tag "$direct"
           cat candidate-notes.md > release-notes.md
           {
             echo ""
@@ -407,6 +500,7 @@ jobs:
             if [ "$HUB_ENABLED" = true ]; then
               printf -- "- Docker Hub image: \`%s@%s\`\n" "$hub" "${IMAGE_DIGEST##*@}"
             fi
+            printf -- "- Direct download: \`%s@%s\`\n" "$direct" "${IMAGE_DIGEST##*@}"
             printf -- "- Chart digest (oci://ghcr.io/elevarq/charts): \`%s\`\n" "${CHART_DIGEST##*@}"
             echo "- Promoted from the qualified candidate by the qualification-decision contract (#936) — no rebuild, no repackage."
           } >> release-notes.md

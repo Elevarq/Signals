@@ -122,6 +122,9 @@ func hasCustomerPublishOp(lines []string) bool {
 		if strings.Contains(ln, "docker.io/${DOCKERHUB_IMAGE}") {
 			return true // Docker Hub mirror
 		}
+		if (strings.Contains(ln, "codebuild start-build") && strings.Contains(ln, "COPY_PROJECT")) || strings.Contains(ln, "qualification/registry-copy.yml") {
+			return true // direct-download registry promotion (#1004)
+		}
 		if strings.Contains(ln, "MOVE_LATEST") {
 			return true // moving the latest/stable pointer
 		}

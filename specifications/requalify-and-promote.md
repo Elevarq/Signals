@@ -79,8 +79,8 @@ gate's own contract or the aggregate.
   consumer so no path can publish without the mandatory evidence contract.
 - **RQ-R008** — Complete immutable inventory promoted, no rebuild. Promotion
   distributes the COMPLETE original inventory from the already-built artifacts:
-  the container image (GHCR retag + optional Docker Hub mirror of the exact
-  digest), the OCI Helm chart (the identical packaged `.tgz`, same bytes → same
+  the container image (GHCR, the mandatory registry.elevarq.com mirror
+  and Docker Hub under #499, all at the exact digest), the OCI Helm chart (the identical packaged `.tgz`, same bytes → same
   digest, verified == the qualified chart digest), the binary distributions, the
   SBOM and SHA-256 checksums (published as GitHub release assets), and the image
   signature (cosign). It never rebuilds, recompiles, regenerates the SBOM, or
@@ -110,6 +110,23 @@ gate's own contract or the aggregate.
   before any publication. Use its contents for the final notes.
   An existing tag must resolve to that commit, including annotated tags.
   The promotion workflow may run from a newer approved harness.
+  For #1004, the authorized workflow alone invokes the existing copy
+  project selected by the protected production environment. Copy the full GHCR index
+  by qualified digest with its Cosign signatures. Do not replace a different
+  published version. Verify registry.elevarq.com/elevarq/signals as a
+  customer using independent read-only access. Require the same index,
+  Linux amd64 and arm64, a complete download and a valid destination
+  signature issued by GitHub Actions to this repository's
+  release-staged.yml on refs/heads/main. Missing or failed verification stops promotion and release
+  notes, including when Docker Hub is explicitly disabled. Registries do
+  not share a transaction. A partially completed copy is a failed release.
+  Operations must confirm the protected production secrets
+  ELEVARQ_REGISTRY_COPY_ROLE_ARN, ELEVARQ_REGISTRY_COPY_PROJECT,
+  ELEVARQ_REGISTRY_COPY_REGION, ELEVARQ_REGISTRY_PULL_USER and
+  ELEVARQ_REGISTRY_PULL_TOKEN. Use read-only customer access for the download test.
+  The project supplies its existing storage role, REGISTRY_BUCKET,
+  REGISTRY_PREFIX and secret-backed GHCR_PULL_USER and GHCR_PULL_TOKEN.
+  Keep standalone downloads independent of these credentials.
 - **RQ-R009** — No alternative production publication path. Across ALL workflows,
   the qualification decision is the single authoritative release-acceptance
   contract: `release.yml` production publish is retired (fail-closed

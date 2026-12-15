@@ -168,8 +168,9 @@ workflow publishes production artifacts outside the decision contract — only
 **Rule** RQ-R008 (#1046, #1032).
 
 Run the actual notes step with isolated registry metadata. With the mirror
-disabled, verify only GHCR is queried and listed. With it enabled, verify both
-tags independently and list each exact tag and digest. Reject an unknown mode,
+disabled, verify GHCR and the mandatory direct-download channel are queried
+and listed. With it enabled, verify all three tags independently and list
+each exact tag and digest. Reject an unknown mode,
 unexpected skips, failed steps, unreadable manifests and an index with a wrong
 digest even if it contains a matching child. In these cases no successful notes
 may be produced. Check that qualification asks for the build artifact version
@@ -208,3 +209,18 @@ empty or duplicate release heading in the candidate changelog. Verify that
 ORAS receives its token through standard input and never in its arguments.
 
 test: TestPromoteReleaseSource, TestPromoteRegistryLogin
+
+
+### TC-RQ-13 — Verify the direct-download mirror (#1004)
+
+Exercise the actual promotion steps with isolated registry and CodeBuild
+fixtures. Reject a wrong decision digest, unsafe version, failed build,
+missing platform, failed customer download or invalid destination signature.
+Verify the exact main-branch staging workflow identity. Missing or malformed
+protected project and storage settings must stop before any copy.
+Check the copy uses the entire index and both OCI referrers and legacy
+Cosign signature tags when present. An occupied tag cannot be replaced.
+Skip the direct channel, change its digest or fail its verification and
+confirm the workflow refuses to produce release notes.
+
+test: TestPromoteDirectRegistry, TestPromoteReleaseNotes

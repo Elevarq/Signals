@@ -32,10 +32,12 @@ func TestPromoteReleaseNotes(t *testing.T) {
 		if step.Name == "Extract release notes" {
 			script = step.Run
 			for key, want := range map[string]string{
-				"HUB_ENABLED":   "steps.dockerhub.outputs.enabled",
-				"HUB_OUTCOME":   "steps.mirror.outcome",
-				"GHCR_OUTCOME":  "steps.verify_ghcr.outcome",
-				"CHART_OUTCOME": "steps.publish_chart.outcome",
+				"HUB_ENABLED":    "steps.dockerhub.outputs.enabled",
+				"HUB_OUTCOME":    "steps.mirror.outcome",
+				"GHCR_OUTCOME":   "steps.verify_ghcr.outcome",
+				"CHART_OUTCOME":  "steps.publish_chart.outcome",
+				"DIRECT_OUTCOME": "steps.verify_direct.outcome",
+				"COPY_OUTCOME":   "steps.direct_copy.outcome",
 			} {
 				if step.Env[key] != "${{ "+want+" }}" {
 					t.Errorf("notes lack binding to %s", want)
@@ -49,6 +51,7 @@ func TestPromoteReleaseNotes(t *testing.T) {
 	const version = "2.3.4-rc.7"
 	const ghcr = "ghcr.io/elevarq/signals"
 	const hub = "docker.io/elevarq/signals"
+	const direct = "registry.elevarq.com/elevarq/signals"
 	digest := "sha256:" + strings.Repeat("a", 64)
 	chart := "sha256:" + strings.Repeat("b", 64)
 	other := "sha256:" + strings.Repeat("c", 64)
@@ -59,6 +62,7 @@ echo "$4" >> lookups
 case "$4" in
   ghcr.io/elevarq/signals:*) got=$GHCR_DIGEST ;;
   docker.io/elevarq/signals:*) got=$HUB_DIGEST ;;
+  registry.elevarq.com/elevarq/signals:*) got=$DIRECT_DIGEST ;;
   *) exit 1 ;;
 esac
 [ -n "$got" ] || exit 1
@@ -70,6 +74,9 @@ printf '{"digest":"%s","manifests":[{"digest":"%s"}]}\n' "$got" "${IMAGE_DIGEST#
 	}{
 		{"disabled", "false", "skipped", "success", "success", digest, "", true},
 		{"enabled", "true", "success", "success", "success", digest, digest, true},
+		{"missing copy", "true", "success", "success", "success", digest, digest, false},
+		{"skipped direct", "false", "skipped", "success", "success", digest, "", false},
+		{"wrong direct", "true", "success", "success", "success", digest, digest, false},
 		{"required but skipped", "true", "skipped", "success", "success", digest, digest, false},
 		{"failed mirror", "true", "failure", "success", "success", digest, digest, false},
 		{"unknown mode", "", "skipped", "success", "success", digest, "", false},
@@ -90,12 +97,22 @@ printf '{"digest":"%s","manifests":[{"digest":"%s"}]}\n' "$got" "${IMAGE_DIGEST#
 					t.Fatal(err)
 				}
 			}
+			copyState, verifyState, directDigest := "success", "success", digest
+			switch tc.name {
+			case "missing copy":
+				copyState = ""
+			case "skipped direct":
+				verifyState = "skipped"
+			case "wrong direct":
+				directDigest = other
+			}
 			cmd := exec.Command("bash", "-c", script)
 			cmd.Dir = dir
 			cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"),
 				"IMAGE_NAME=" + ghcr, "DOCKERHUB_IMAGE=elevarq/signals", "REL=" + version,
 				"IMAGE_DIGEST=" + ghcr + "@" + digest, "CHART_DIGEST=" + chart,
 				"GHCR_OUTCOME=" + tc.ghcr, "HUB_OUTCOME=" + tc.mirror, "HUB_ENABLED=" + tc.mode, "CHART_OUTCOME=" + tc.chart,
+				"DIRECT_DIGEST=" + directDigest, "DIRECT_OUTCOME=" + verifyState, "COPY_OUTCOME=" + copyState,
 				"GHCR_DIGEST=" + tc.ghcrDigest, "HUB_DIGEST=" + tc.hubDigest}
 			output, err := cmd.CombinedOutput()
 			body, readErr := os.ReadFile(filepath.Join(dir, "release-notes.md"))
@@ -120,6 +137,10 @@ printf '{"digest":"%s","manifests":[{"digest":"%s"}]}\n' "$got" "${IMAGE_DIGEST#
 				}
 			} else if strings.Contains(notes, "Docker Hub") || strings.Contains(notes, "docker.io/") {
 				t.Fatalf("unpublished channel advertised: %s", notes)
+			}
+			queries += direct + ":" + version + "\n"
+			if !strings.Contains(notes, direct+":"+version+"@"+digest) {
+				t.Fatal("missing verified direct-download channel")
 			}
 			if got, err := os.ReadFile(filepath.Join(dir, "lookups")); err != nil || string(got) != queries {
 				t.Fatalf("registry lookups %s, want %s (%v)", got, queries, err)
