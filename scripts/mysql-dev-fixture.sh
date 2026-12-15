@@ -35,6 +35,14 @@ HOST_PORT="${MYSQL_FIXTURE_PORT:-3306}"
 say() { printf '>> %s\n' "$*"; }
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 
+# The first-boot server can answer VERSION() over its temporary socket.
+# Use the final TCP endpoint for both the probe and the single seed. Docker
+# forwards the named variables from the environment, keeping them off argv.
+mysql_tcp() {
+  MYSQL_PWD="${ROOT_PW}" docker exec -i -e MYSQL_PWD "${CONTAINER}" \
+    mysql --protocol=TCP -h127.0.0.1 -P3306 -uroot "$@"
+}
+
 cmd_up() {
   [ -f "${INIT_SQL}" ] || die "seed not found: ${INIT_SQL}"
   # #588: never silently remove a container this script did not create. If the
@@ -48,22 +56,16 @@ cmd_up() {
   # long adversarial statement produces a DIGEST_TEXT that actually exceeds the
   # cap, exercising Signals' truncation live (the server otherwise caps DIGEST_TEXT
   # at performance_schema_max_digest_length, default 1024).
-  docker run -d --name "${CONTAINER}" -e MYSQL_ROOT_PASSWORD="${ROOT_PW}" \
-    -p "${HOST_PORT}:3306" "${MYSQL_IMAGE}" \
+  MYSQL_ROOT_PASSWORD="${ROOT_PW}" docker run -d --name "${CONTAINER}" -e MYSQL_ROOT_PASSWORD \
+    -p "127.0.0.1:${HOST_PORT}:3306" "${MYSQL_IMAGE}" \
     --max-digest-length=8192 --performance-schema-max-digest-length=8192 >/dev/null
   say "waiting for MySQL to accept connections"
-  # Wait for REAL query readiness (a non-empty SELECT VERSION()), not just
-  # `mysqladmin ping`. During first-boot init the entrypoint runs a temporary
-  # server that answers ping seconds before it will answer a real query (and it
-  # restarts once init finishes), so a ping-then-VERSION readiness check races:
-  # VERSION() comes back empty and the version check dies "unexpected version ''"
-  # — observed in CI once this fixture drove the live matrix. Polling VERSION()
-  # itself removes the race (the `|| true` guards the transient failure). Mirrors
-  # the MariaDB fixture hardening (#638).
   local ok="" ver=""
   for _ in $(seq 1 90); do
-    ver="$(docker exec "${CONTAINER}" mysql -uroot -p"${ROOT_PW}" -N -B -e "SELECT VERSION()" 2>/dev/null | tr -d '[:space:]')" || true
-    if [ -n "${ver}" ]; then ok=1; break; fi
+    if ver="$(mysql_tcp -N -B -e "SELECT VERSION()" </dev/null 2>/dev/null | tr -d '[:space:]')" && [ -n "${ver}" ]; then
+      ok=1
+      break
+    fi
     sleep 2
   done
   [ -n "${ok}" ] || { docker logs "${CONTAINER}" 2>&1 | tail -30; die "MySQL did not become ready"; }
@@ -72,12 +74,7 @@ cmd_up() {
     *) die "unexpected MySQL version '${ver}' (want ${EXPECTED_VERSION_PREFIX}x from the pinned image)" ;;
   esac
   say "applying deterministic seed (user + grants + schema + seed + workload)"
-  # #588: fail closed. The benign "Using a password on the command line" warning
-  # is filtered from stderr via process substitution so the mysql client's exit
-  # status still propagates — a failed grant/seed stops cmd_up (no false
-  # "seed applied"), it is no longer masked by a pipe + `|| true`.
-  if ! docker exec -i "${CONTAINER}" mysql -uroot -p"${ROOT_PW}" < "${INIT_SQL}" \
-      2> >(grep -v 'Using a password on the command line' >&2); then
+  if ! mysql_tcp < "${INIT_SQL}"; then
     die "seed failed — required setup SQL did not apply cleanly (see errors above)"
   fi
   say "seed applied — MySQL ${ver} ready on 127.0.0.1:${HOST_PORT}"

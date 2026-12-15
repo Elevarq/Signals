@@ -76,3 +76,19 @@ routes through the same terminal gate as PostgreSQL and cannot add a
 PostgreSQL-free green path).
 
 **Expected Result:** Pass when `integration-mysql` is wired into the gate.
+
+---
+
+### TC-MLQ-05: cold start and seed failure (offline)
+
+**Rule:** MLQ-R006
+
+**Given:** a temporary socket server that answers VERSION() before it
+shuts down, while the final server still refuses TCP.
+
+**When:** the real fixture runs against a simulated Docker client.
+
+**Then:** only a successful authenticated loopback TCP query with a matching
+version permits one TCP seed. A failed query with partial output does not
+qualify. Timeout and wrong version prevent seeding. A seed error stops setup
+with no retry or success message. Passwords stay out of arguments and output.
