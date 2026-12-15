@@ -328,15 +328,25 @@ or rerun can publish an artifact that was not qualified at its exact digest. GA
 distribution is migrated, not dropped. End-to-end validation is the owner-gated
 staged run; no customer artifact publishes without the `production` approval.
 
-## Analyzer compatibility — publication gate
+## Analyzer compatibility and commercial integration
 
-Compatibility with the **exact currently distributed Analyzer artifact** is a
-publication gate (not merely source-level). The manifest `files` array→map
-change (v3) is non-breaking for the Analyzer ingest contract per the read-only
-finding recorded in `docs/release/analyzer-compat-review-notes.md`, BUT that was
-confirmed against a development worktree. Before publication the finding is
-re-confirmed against the released Analyzer artifact in tomorrow's Analyzer
-review. Analyzer is not modified here.
+Signals is an independent BSD-3-Clause product. For standalone Signals publication,
+require G1–G6, G_CLEANROOM, CI at the authorized source commit, Trivy scanning,
+cosign signature and attestation, release identity, the qualified digests without
+rebuilding, and all existing supply-chain and owner approvals. Standalone
+installation and operation require no Elevarq account, license, commercial
+registry credentials or other Elevarq product.
+
+Commercial integration publication requires separate evidence (#948). Test the
+exact distributed Analyzer with fresh, signed Signals exports. Trace each
+snapshot and source through ingestion, analysis, Insight enrichment and the
+authenticated Workbench report. A source review or a successful pull alone
+cannot establish compatibility. Record the downstream versions and digests.
+
+Keep commercial download and onboarding evidence (#969) separate from licensed
+Analyzer operation. The publisher remains responsible for all required
+distribution channels and their digest and signature checks (#1004). These
+obligations place no commercial prerequisite on standalone customers.
 
 ## Reviewer coordination — acceptance-test entrypoint interface (G4/G5)
 
