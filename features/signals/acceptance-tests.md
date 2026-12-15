@@ -704,6 +704,8 @@ or never-run one from the export alone.
 - Export the same target through scheduled delivery. Verify the ZIP
   signature and a single snapshot, then check both sets of status entries
   against the original collection times and the three cases below.
+- Include a PostgreSQL collector with no explicit cadence. Its recent
+  observation must be fresh with a one-hour cadence in both exports.
 
 **Expected Behavior:**
 - Each `collector_status.json` entry carries `collected_at`, `cadence`,

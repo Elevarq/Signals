@@ -21,10 +21,12 @@ func TestScheduledMixedCadenceFreshness(t *testing.T) {
 	fast := pickByCadence(t, pgqueries.Cadence5m)
 	slow := pickByCadence(t, pgqueries.CadenceDaily)
 	never := pickByCadence(t, pgqueries.Cadence1h)
+	defaulted := pickByCadence(t, 0)
 	now := time.Now().UTC()
 	recent := now.Add(-30 * time.Second).Format(time.RFC3339)
 	old := now.Add(-72 * time.Hour).Format(time.RFC3339)
 	seedRun(t, store, "old", id, slow, old, "success")
+	seedRun(t, store, "implicit", id, defaulted, recent, "success")
 	seedRun(t, store, "current", id, fast, recent, "success")
 	// The manual-export fixtures otherwise have no captured source.
 	if _, err := store.SQL().Exec("UPDATE snapshots SET source_host='postgres', source_port=5432, source_db='sample', source_user='monitor' WHERE target_id=?", id); err != nil {
@@ -59,6 +61,7 @@ func TestScheduledMixedCadenceFreshness(t *testing.T) {
 	}
 	for _, x := range []struct{ id, at, cad, fresh string }{
 		{fast, recent, "5m", "fresh"}, {slow, old, "24h", "stale"}, {never, "", "1h", "never_run"},
+		{defaulted, recent, "1h", "fresh"},
 	} {
 		for scope, table := range map[string]map[string]map[string]any{"manual": plain, "scheduled": scheduled} {
 			row := table[x.id]

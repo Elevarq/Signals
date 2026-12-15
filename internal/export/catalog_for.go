@@ -32,7 +32,7 @@ func catalogFor(engine string) []reportCollector {
 		for _, q := range all {
 			out = append(out, reportCollector{
 				ID:            q.ID,
-				Cadence:       time.Duration(q.Cadence),
+				Cadence:       q.Cadence.Duration(),
 				CadenceString: q.Cadence.String(),
 			})
 		}

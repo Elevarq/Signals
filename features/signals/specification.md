@@ -370,6 +370,10 @@ collector entry in `collector_status.json`, the export shall carry:
 | `cadence` | The collector's expected cadence as a duration string (`"5m"`, `"15m"`, `"1h"`, `"6h"`, `"24h"`). |
 | `freshness` | One of `fresh`, `stale`, `never_run` (defined below). |
 
+For a PostgreSQL collector with no explicit cadence, use the scheduler's
+one-hour default for both the displayed cadence and the age comparison.
+This applies to manual and scheduled latest-per-collector exports.
+
 Freshness classification:
 
 - `fresh` — the latest run's age (`now - collected_at`) is at most

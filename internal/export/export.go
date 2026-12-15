@@ -997,9 +997,7 @@ func (b *Builder) applyFreshness(statuses []collector.CollectorStatus, runs []db
 		}
 		statuses[i].Cadence = qd.CadenceString
 		// Skip freshness for gated/not-run entries and for engines with no
-		// cadence concept (CadenceString == ""; SingleStore). A PostgreSQL
-		// collector with a zero cadence still renders "0s", so its prior
-		// fresh/stale behavior is preserved (byte-identical).
+		// cadence concept. PostgreSQL defaults are resolved by catalogFor.
 		if statuses[i].Status == "skipped" || statuses[i].CollectedAt == "" || qd.CadenceString == "" {
 			continue
 		}
