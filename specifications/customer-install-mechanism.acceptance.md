@@ -85,6 +85,22 @@ store, and credentials, no manual repair. **Expected:** Pass.
 
 ---
 
+### TC-CIM-11 — Protect existing installations (#1038)
+
+**Rules** CIM-R002, CIM-R004, CIM-R005, CIM-R006, CIM-R007, INV-CIM-04.
+
+Exercise the shipped installer with isolated Docker calls. Omit the
+image and repeat a custom installation without its identity settings.
+Both must stop before provisioning. Rotate `db` with an existing `db.tmp`
+credential and run the write probe alongside an existing probe filename.
+Check that both existing files survive with their original content, that
+the intended credential changes privately, and that temporary files are
+cleaned up.
+
+Test coverage is in `TestInstallerStorageSafeguards`.
+
+---
+
 ### TC-CIM-07: different-uid consumer reads exported snapshots (normal)
 
 **Rule:** CIM-R005, CIM-R007 (+ SAR handoff mode)

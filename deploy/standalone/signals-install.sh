@@ -14,6 +14,8 @@
 # no secret is ever written to config.yaml, argv, shell history, logs, or
 # diagnostics. Credential files are NEVER share-group readable.
 #
+# Set SIGNALS_IMAGE to the verified image reference supplied with the kit.
+# Repeat the same identity settings when updating or rotating credentials.
 # Usage, run from THIS directory:
 #   ./signals-install.sh up                 # provision missing credentials + start
 #   ./signals-install.sh set-credential REF # (re)provision/rotate one credential
@@ -29,9 +31,8 @@ COMPOSE="${STATE_DIR}/docker-compose.yml"
 CRED_VOLUME="signals-credentials"
 DATA_VOLUME="signals-data"
 CRED_MOUNT="/run/signals/credentials"
-# Pinned, immutable release image. Override with SIGNALS_IMAGE for a specific
-# digest/tag; the customer kit ships this preset.
-IMAGE="${SIGNALS_IMAGE:-registry.elevarq.com/elevarq/signals:2.0.0-beta.5}"
+# A frozen kit may insert a verified digest. Never default to an older image.
+IMAGE="${SIGNALS_IMAGE:-}"
 # Runtime identity knobs (runtime-identity.md RID-R007, #1036). The container
 # runs as the SELECTED non-root identity; uid/gid 10001:10001 is only the
 # default. ELEVARQ_SHARE_GID is the ONE share group that carries shared-storage
@@ -68,6 +69,27 @@ require_tooling() {
 	fi
 	[ -f "${CONFIG}" ] || die "config.yaml not found in ${INSTALL_DIR}. Create it, then re-run."
 	validate_identity
+	case "${verb}" in
+		up|set-credential)
+			case "${IMAGE}" in
+				""|-*|*[!A-Za-z0-9._/:@-]*) die "Set SIGNALS_IMAGE to the verified Signals image reference." ;;
+			esac
+			# Match our own generated directives. Never run a root helper with
+			# default IDs against an existing custom installation.
+			if [ -f "${COMPOSE}" ]; then
+				# Older generated projects inherited the fixed image UID.
+				# Permit an in-place upgrade only with that identity.
+				if [ "${verb}" = up ] && [ "${SIGNALS_UID}:${SIGNALS_GID}" = 10001:10001 ] &&
+				   grep -Fxq "      - ${DATA_VOLUME}:/data" "${COMPOSE}" &&
+				   ! grep -Fq '    user:' "${COMPOSE}"; then
+					return 0
+				fi
+				if ! grep -Fxq "    user: \"${SIGNALS_UID}:${SIGNALS_GID}\"" "${COMPOSE}" ||
+				   ! grep -Fxq "      - \"${ELEVARQ_SHARE_GID}\"" "${COMPOSE}"; then
+					die "Settings do not match the installed identity in ${COMPOSE}. Set SIGNALS_UID, SIGNALS_GID and ELEVARQ_SHARE_GID to their original values. Nothing was changed."
+				fi
+			fi ;;
+	esac
 }
 
 # valid_ref rejects any credential reference that is not a safe filename, so a
@@ -119,7 +141,7 @@ Nothing was started."
 	[ -d "${ed}" ] || die "export_directory ${ed} does not exist on this host. Create it and grant the Signals runtime identity (uid ${SIGNALS_UID}, share group ${ELEVARQ_SHARE_GID}) write access, then re-run. Nothing was started."
 	if ! docker run --rm --entrypoint sh -u "${SIGNALS_UID}:${SIGNALS_GID}" --group-add "${ELEVARQ_SHARE_GID}" \
 		-v "${ed}:${ed}" "${IMAGE}" \
-		-c 'f="$1/.signals-write-probe.$$" && : >"$f" && rm -f "$f"' _ "${ed}" >/dev/null 2>&1; then
+		-c 'f=$(mktemp "$1/.signals-write-probe.XXXXXX") && rm -f "$f"' _ "${ed}" >/dev/null 2>&1; then
 		die "export_directory ${ed} is not writable by the Signals runtime identity (uid ${SIGNALS_UID}, share group ${ELEVARQ_SHARE_GID}).
 Fix (an administrator adjusts YOUR directory; Signals never changes it): share-group model, e.g. chgrp ${ELEVARQ_SHARE_GID} '${ed}' && chmod 2770 '${ed}' (consumers join the group too), or chown ${SIGNALS_UID} '${ed}', or grant an ACL write.
 Nothing was started."
@@ -147,7 +169,17 @@ provision_credential() {
 	# this one-shot container only; the daemon container never runs as root
 	# (INV-RID-03 — one-shot admin provisioning, not a root daemon).
 	printf '%s' "${secret}" | docker run --rm -i -u 0 --entrypoint sh -v "${CRED_VOLUME}:/creds" "${IMAGE}" \
-		-c 'umask 077; r=$1; cat >"/creds/${r}.tmp" && chmod 600 "/creds/${r}.tmp" && chown "$2:$3" "/creds/${r}.tmp" && mv "/creds/${r}.tmp" "/creds/${r}"' \
+		-ec 'umask 077
+			dest="/creds/$1"
+			[ ! -d "$dest" ] && [ ! -L "$dest" ] || exit 1
+			tmp=$(mktemp /creds/.signals-credential.XXXXXX)
+			trap "rm -f \"$tmp\"" EXIT
+			cat >"$tmp"
+			[ -s "$tmp" ]
+			chmod 600 "$tmp"
+			chown "$2:$3" "$tmp"
+			mv "$tmp" "$dest"
+			trap - EXIT' \
 		_ "${ref}" "${SIGNALS_UID}" "${SIGNALS_GID}" \
 		|| { unset secret; die "failed to provision credential ${ref}"; }
 	unset secret

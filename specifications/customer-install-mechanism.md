@@ -40,6 +40,17 @@ model 2a).
 Out of scope: the `config.yaml` schema and its parse/translate (that is #1015);
 the published image contents; marketplace/registry distribution.
 
+## Optional installer safeguards (#1038)
+
+Provisioning requires an explicit `SIGNALS_IMAGE` or a frozen kit image
+digest. A source checkout must never silently select an older release.
+On re-entry, reject a changed UID, GID or share group before modifying
+storage. An unchanged selection supports both `up` and credential rotation.
+The probe and credential writer must create exclusive, unique temporary
+files. Probing must leave existing customer content intact. Rotating a
+credential must preserve every other reference, including names ending
+in `.tmp`. Clean temporary files on failure.
+
 ## Locations (documented, deterministic)
 
 - The customer authors and keeps `config.yaml` in the **install directory** (the
