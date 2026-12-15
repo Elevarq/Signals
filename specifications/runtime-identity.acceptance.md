@@ -94,3 +94,13 @@ and the shipped no-installer compose artifact with its contract tests.
   then: empty volume ownership survives mounting, each new parent is 2770, existing parents are untouched and running the daemon as root fails before loading config
   test: TestStandaloneComposeVolumeInit, TestPreflightNestedUmask, TestScheduledExport_DirAndFileSurviveRestrictiveUmask, installer-e2e.sh
 ```
+
+### TC-RID-G5 (#1039, #1042)
+
+With a real target and an existing autonomous delivery, explicitly request
+a collection in the disposable storage fixture. Require a successful event
+with a positive collector count for that exact request. A different UID
+must read the published ZIP containing that snapshot and joined results.
+Reject a command that prints usage, dropped requests, only skipped queries,
+a previous archive and mismatched payloads. The local cross-UID check alone
+does not qualify NFS or SMB server-side identity isolation.

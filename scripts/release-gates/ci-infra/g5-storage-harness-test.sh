@@ -37,6 +37,14 @@ else
   ok "G5 collect is fail-loud (no '|| true' swallow)"
 fi
 
+# TC-RID-G5. Bare "collect" prints help and returns zero. Require a real
+# command and match successful evidence with the actual delivered snapshot.
+if grep -q 'signalsctl .*collect now --force' <<<"$code" && grep -q 'g5-current.py' <<<"$code"; then
+  ok "G5 checks the requested collection against its delivered ZIP"
+else
+  bad "G5 accepts help output or a previous delivery"
+fi
+
 # 4) target registration verified before expecting an export
 if printf '%s' "$code" | grep -q 'signalsctl .*status'; then ok "G5 verifies target registration (signalsctl status) before export"; else bad "G5 does not verify target registration"; fi
 
@@ -44,7 +52,7 @@ if printf '%s' "$code" | grep -q 'signalsctl .*status'; then ok "G5 verifies tar
 if printf '%s' "$code" | grep -q 'grep -c . || echo 0'; then
   bad "G5 still uses the 'grep -c . || echo 0' double-zero count (integer-expression bug)"
 else
-  ok "G5 uses a robust export count (no double-zero bug)"
+  ok "G5 rejects the ambiguous count fallback"
 fi
 
 # 6) candidate container START is FAIL-LOUD — the `docker run` of the candidate
@@ -58,11 +66,11 @@ fi
 
 # 6b) zip resolution must not expand a `*.zip` glob in the UNPRIVILEGED shell on a
 #     0750 signals-owned dir (that leaves a literal glob -> ls error under set -e);
-#     resolve via `sudo find`, consistent with the count.
+#     match and open the ZIP inside the consumer process.
 if printf '%s' "$code" | grep -qE 'sudo ls .*\*\.zip'; then
   bad "G5 resolves the zip via a pre-sudo glob ('sudo ls \${dir}/*.zip') — use sudo find"
 else
-  ok "G5 resolves the zip via sudo find (no pre-sudo glob on the signals-owned dir)"
+  ok "G5 avoids pre-sudo expansion on the signals-owned directory"
 fi
 
 # 6c) NFS/SMB mount points under root-owned /mnt must be created with sudo
@@ -94,6 +102,8 @@ if printf '%s' "$code" | grep -q 'acl_supported' && ! printf '%s' "$code" | grep
 else
   bad "G5 hard-depends on setfacl (should detect capability + assert the access outcome)"
 fi
+
+python3 "$here/g5-current-test.py" || bad "G5 request-to-ZIP rejection checks failed"
 
 echo "G5-STORAGE-HARNESS SELFTEST: ${pass} passed, ${fail} failed"
 [ "${fail}" = 0 ] || exit 1
