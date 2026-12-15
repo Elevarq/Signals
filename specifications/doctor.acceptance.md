@@ -196,6 +196,9 @@ installed.
 **Then:**
 - C5 emits WARN with detail `skipped (target_reachable / role_safe failed)`.
 - C5 does NOT FAIL — C4 is already reporting the root cause.
+- On MySQL and other non-PostgreSQL engines a C4 scope skip must produce a
+  C5 PostgreSQL-only warning naming the engine without claiming C4 failed.
+  See TestCollectorPrerequisitesEngineScope (#1033).
 
 ---
 

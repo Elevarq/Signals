@@ -651,3 +651,18 @@ func TestCheckRoleSafe_NonPGEngineUnsupported(t *testing.T) {
 		t.Errorf("detail should explain the engine is unsupported: %q", r.Detail)
 	}
 }
+
+func TestCollectorPrerequisitesEngineScope(t *testing.T) {
+	for _, engine := range []string{"mysql", "mariadb", "singlestore", "clickhouse"} {
+		tgt := config.TargetConfig{Name: "report", Engine: engine, Enabled: true}
+		role := CheckRoleSafe(context.Background(), tgt, true)
+		check := CheckCollectorPrerequisites(context.Background(), tgt, role.Status == StatusOK, false)
+		if check.Status != StatusWarn || !strings.Contains(check.Detail, engine) || !strings.Contains(check.Detail, "PostgreSQL-only") || strings.Contains(check.Detail, "failed") {
+			t.Errorf("%s C5 after role skip: %+v", engine, check)
+		}
+	}
+	pg := CheckCollectorPrerequisites(context.Background(), config.TargetConfig{Engine: "postgresql"}, false, false)
+	if pg.Status != StatusWarn || !strings.Contains(pg.Detail, "failed") {
+		t.Errorf("lost upstream failure: %+v", pg)
+	}
+}
