@@ -11,7 +11,7 @@ import (
 // Elevarq/Signals#675 — scripts/cosign-sign-idempotent.sh must wrap
 // `cosign sign --yes <ref>` so that a Rekor transparency-log 409
 // ("an equivalent entry already exists") on a re-run / unchanged digest
-// is treated as success (the ref is already signed = desired end state),
+// is accepted only after verifying a signature at the destination,
 // while any OTHER cosign failure still fails. These tests drive the
 // script with a fake `cosign` on PATH so no real signing or network is
 // needed.
@@ -61,7 +61,7 @@ func TestCosignIdempotent_Rekor409Tolerated(t *testing.T) {
 		`uploading to tlog: POST https://rekor.sigstore.dev/api/v1/log/entries: ` +
 		`409 Conflict: {"code":409,"message":"An equivalent entry already exists ` +
 		`in the transparency log"}` + "\ncreateLogEntryConflict"
-	out, err := runCosignWrapper(t, "echo '"+body+"' >&2\nexit 1\n")
+	out, err := runCosignWrapper(t, "if [[ $1 == verify ]]; then exit 0; fi\necho '"+body+"' >&2\nexit 1\n")
 	if err != nil {
 		t.Fatalf("expected exit 0 on tolerated Rekor 409, got err=%v\noutput:\n%s", err, out)
 	}
@@ -79,5 +79,48 @@ func TestCosignIdempotent_OtherFailurePropagates(t *testing.T) {
 	}
 	if _, ok := err.(*exec.ExitError); !ok {
 		t.Fatalf("expected an ExitError, got %T: %v", err, err)
+	}
+}
+
+// TC-RQ-10. A duplicate in Rekor does not prove a signature exists at
+// this registry. Exercise success and failure for both publication paths.
+func TestCosignIdempotent_DestinationVerification(t *testing.T) {
+	const duplicate = "createLogEntryConflict: An equivalent entry already exists in the transparency log"
+	for _, tc := range []struct {
+		name, failure               string
+		verifyFails, wantVerify, ok bool
+	}{
+		{"digest contains 409", "denied signing image@sha256:f409abcdef", false, false, false},
+		{"registry conflict", "registry HTTP 409 Conflict", false, false, false},
+		{"bare conflict code", "createLogEntryConflict", false, false, false},
+		{"signed and verified", "", false, true, true},
+		{"signed but unverifiable", "", true, true, false},
+		{"duplicate and verified", duplicate, false, true, true},
+		{"duplicate but absent at mirror", duplicate, true, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			verify := "exit 0"
+			if tc.verifyFails {
+				verify = "exit 1"
+			}
+			out, err := runCosignWrapper(t, `set -eu
+if [[ "$1" == sign ]]; then
+  failure='`+tc.failure+`'
+  if [[ -n "$failure" ]]; then echo "$failure" >&2; exit 1; fi
+  exit 0
+fi
+[[ "$1" == verify ]]
+echo "checking destination" >&2
+[[ "$2" == --certificate-identity-regexp ]]
+[[ "https://github.com/Elevarq/Signals/.github/workflows/promote-candidate.yml@refs/heads/main" =~ $3 ]]
+[[ "https://github.com/Elevarq/Signals/.github/workflows/release-staged.yml@refs/heads/main" =~ $3 ]]
+if [[ "https://github.com/other/Signals/.github/workflows/promote-candidate.yml@refs/heads/main" =~ $3 ]]; then exit 1; fi
+[[ "$4" == --certificate-oidc-issuer && "$5" == https://token.actions.githubusercontent.com ]]
+[[ "$6" == ghcr.io/elevarq/signals@sha256:deadbeef && $# == 6 ]]
+`+verify)
+			if (err == nil) != tc.ok || strings.Contains(out, "checking destination") != tc.wantVerify || (!tc.ok && strings.Contains(out, "treating as success")) {
+				t.Fatalf("err=%v output=%q", err, out)
+			}
+		})
 	}
 }

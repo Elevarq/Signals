@@ -185,6 +185,36 @@ jobs:
           path: dist/
           run-id: ${{ inputs.build_run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
+      # Requalification may run a newer harness. Its checkout is not the
+      # source of the qualified build, release notes or GitHub release tag.
+      - name: Verify the release source and any existing tag before publication
+        id: release_source
+        env:
+          SRC_SHA: ${{ steps.refs.outputs.src_sha }}
+          IMAGE_VERSION: ${{ steps.relctl.outputs.identity }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, re, subprocess
+          src, version = os.environ["SRC_SHA"], os.environ["REL"]
+          decision = json.loads(pathlib.Path("decision/qualification-decision.json").read_text())
+          raw = pathlib.Path("dist/inventory.json").read_bytes()
+          if hashlib.sha256(raw).hexdigest() != decision["artifact_inventory_sha256"]:
+              raise SystemExit("Downloaded inventory does not match the qualified inventory")
+          inv = json.loads(raw)
+          if not re.fullmatch(r"[0-9a-f]{40}", src) or src != decision["candidate"]["build_source_sha"] or inv["source_sha"] != src:
+              raise SystemExit("Release source differs from the qualified build")
+          if version != inv["release_version"] or version != os.environ["IMAGE_VERSION"]:
+              raise SystemExit("Release, inventory and baked image versions must agree")
+          tag = "refs/tags/v" + version
+          # Annotated tags resolve to the peeled commit, lightweight tags directly.
+          lines = subprocess.check_output(["git", "ls-remote", "origin", tag, tag + "^{}"], text=True)
+          refs = {name: sha for sha, name in (line.split() for line in lines.splitlines())}
+          if refs and refs.get(tag + "^{}", refs.get(tag)) != src:
+              raise SystemExit("Existing release tag does not resolve to the qualified commit")
+          PY
+          git fetch --no-tags --depth=1 origin "$SRC_SHA"
+          git show "${SRC_SHA}:CHANGELOG.md" > candidate-CHANGELOG.md
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
         with:
@@ -335,7 +365,7 @@ jobs:
           verify_tag "$ghcr"
           if [ "$HUB_ENABLED" = true ]; then verify_tag "$hub"; fi
 
-          awk -v heading="## [${REL}]" 'index($0,heading)==1 {f=1;next} /^## \[/{if(f)exit} f{print}' CHANGELOG.md > release-notes.md
+          awk -v heading="## [${REL}]" 'index($0,heading)==1 {f=1;next} /^## \[/{if(f)exit} f{print}' candidate-CHANGELOG.md > release-notes.md
           [ -s release-notes.md ] || echo "Release ${REL}" > release-notes.md
           {
             echo ""
@@ -352,6 +382,7 @@ jobs:
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60  # v3
         with:
           tag_name: v${{ inputs.release_version }}
+          target_commitish: ${{ steps.refs.outputs.src_sha }}
           body_path: release-notes.md
           files: |
             dist/sbom.spdx.json
