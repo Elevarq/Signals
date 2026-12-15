@@ -45,9 +45,13 @@ set; otherwise it is a no-op (existing behaviour unchanged).
   to `[A-Za-z0-9._-]` (other runs of characters collapse to `_`); a blank
   instance-id falls back to `signals`.
 - **SE-R012** — The write is **atomic**: the export is written to a temporary
-  file and renamed into place, so a process watching the destination never
-  observes a partially-written ZIP. A temporary file is never left behind on
-  success or failure.
+  file and published in one atomic operation. Linux filesystems supporting
+  anonymous temporary files use a link from the completed descriptor.
+  The file has no directory entry until then, so process exit reclaims an
+  interrupted transfer. Other destinations retain the named temporary file
+  and rename path. A temporary file is never left behind on success or
+  failure. Never sweep temporary names after a crash, since another writer
+  may still own them.
 - **SE-R013** — A failed export (build error, unwritable destination) is
   **logged and skipped**; it MUST NOT disrupt or fail the collection cycle.
 - **SE-R014 (archive finalization is the success signal — #717 / F11)** — The
@@ -181,6 +185,10 @@ set; otherwise it is a no-op (existing behaviour unchanged).
   and cleanup, then verify the latest archive and joinable payloads on
   recovery and restart. Exercise shutdown cancellation, failed staging and
   S3 deadline handling separately.
+- **SE-AC-12 (abrupt exit, #1045)** — On a Linux filesystem supporting
+  anonymous transfer, terminate a writer mid-copy repeatedly. No temporary
+  or partial file may survive. Leave unrelated files untouched. A new
+  process can publish the complete artifact as a non-root user.
 - **SE-AC-9 (single-snapshot — #865)** — For an on-collect export of one target
   whose collectors span cadences (runs exist across several snapshots), the
   delivered ZIP carries exactly **one** distinct `snapshot_id` in

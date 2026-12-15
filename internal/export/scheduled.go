@@ -288,8 +288,8 @@ func (e *ScheduledExporter) exportFilenameAt(targetID int64, t time.Time) string
 // ZIP into the destination directory (#350) — one file per database. A
 // combined multi-target export is read by a downstream consumer (the
 // Analyzer inbox sweeper) as a single database, so each target is exported
-// separately with Options{TargetID}. Every write is atomic (temp-file +
-// rename), so a consumer watching the directory never observes a
+// separately with Options{TargetID}. Publication is atomic, so a consumer
+// watching the directory never observes a
 // partially-written ZIP. Returns the paths written. On a per-target failure
 // it returns the files already written plus the error, leaving no partial
 // final file; the caller (the collector hook) logs and continues — a failed
@@ -336,7 +336,7 @@ func (e *ScheduledExporter) ExportLatest(ctx context.Context) ([]string, error) 
 }
 
 // exportOne writes one target's latest-snapshot export ZIP atomically
-// (temp-file + rename) and returns the final path. It leaves no partial
+// and returns the final path. It leaves no partial
 // final file on error.
 func (e *ScheduledExporter) exportOne(ctx context.Context, targetID int64) (string, error) {
 	// Capture one instant so the filename ts and any date-partition prefix
@@ -369,42 +369,46 @@ func (e *ScheduledExporter) exportOne(ctx context.Context, targetID int64) (stri
 		return e.s3.put(ctx, objectName, buf.Bytes())
 	}
 	final := filepath.Join(e.dest, name)
-
-	// SAR-R002 (revised by #1036, epic #1014; supersedes #871's world-read
-	// 0644): the scheduled export is a HANDOFF artifact a consumer (e.g. the
-	// Analyzer, running as a DIFFERENT identity) reads from a shared exchange
-	// directory. Access rides on the ONE configurable share group: the
-	// exchange dir is setgid group-writable (2770), so this temp file —
-	// created INSIDE the destination dir precisely so setgid inheritance
-	// covers the temp->rename path — and the final ZIP inherit the share
-	// group, and the ZIP is GROUP-read 0640, never world-read. The snapshot
-	// still carries no secrets and its authenticity remains the signed
-	// manifest (SAR-R003/R004), but its moderately-sensitive metadata is no
-	// longer exposed to every uid on a shared volume. The private at-rest
-	// files (db + sidecars + signing key + manual CLI `-o` output) stay 0600.
-	f, err := os.CreateTemp(e.dest, "."+name+"-*.tmp")
+	// A killed process cannot clean up a named transfer. Prefer a file
+	// without a directory entry. Retain atomic rename on filesystems
+	// without this capability (including NFS). Never sweep shared files.
+	f, link, err := anonymousHandoff(e.dest)
+	if err == nil && f == nil {
+		f, err = os.CreateTemp(e.dest, "."+name+"-*.tmp")
+	}
 	if err != nil {
 		return "", fmt.Errorf("create temp: %w", err)
 	}
-	tmp := f.Name()
-	// Never follow a final path after publication. A consumer can rename
-	// the ZIP as soon as it appears. Keep incomplete bytes private.
 	var dest io.Writer = f
 	if e.wrapHandoff != nil {
 		dest = e.wrapHandoff(dest)
 	}
 	werr := e.writeDirectory(ctx, dest, opts)
+	// SAR-R002. Set the cross-UID handoff mode only on the completed
+	// descriptor, before a consumer can move the published archive.
 	if werr == nil {
 		werr = f.Chmod(0o640)
 	}
-	cerr := f.Close()
-	if err := errors.Join(werr, cerr); err != nil {
-		return "", errors.Join(fmt.Errorf("write handoff: %w", err), os.Remove(tmp))
+	if link != nil {
+		// Linking needs the descriptor open. Flush outstanding writes
+		// first so delayed errors prevent publication.
+		if werr == nil {
+			werr = f.Sync()
+		}
+		if werr == nil {
+			werr = ctx.Err()
+		}
+		if werr == nil {
+			werr = link(final)
+		}
+		if err := errors.Join(werr, f.Close()); err != nil {
+			return "", fmt.Errorf("publish handoff: %w", err)
+		}
+		return final, nil
 	}
-	// Cancellation can arrive while closing the temporary file.
-	if err := ctx.Err(); err != nil {
-		_ = os.Remove(tmp)
-		return "", err
+	tmp := f.Name()
+	if err := errors.Join(werr, f.Close(), ctx.Err()); err != nil {
+		return "", errors.Join(fmt.Errorf("write handoff: %w", err), os.Remove(tmp))
 	}
 	if err := os.Rename(tmp, final); err != nil {
 		return "", errors.Join(fmt.Errorf("rename: %w", err), os.Remove(tmp))
