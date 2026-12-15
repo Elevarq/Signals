@@ -1235,13 +1235,29 @@ jobs:
           SIGNALS_DISPOSABLE_HOST: "true" # Hosted VM. The test restarts Docker.
         run: bash scripts/release-gates/ci-infra/installer-e2e.sh signals:installer-e2e
 
+  verify-action-pins:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version: "1.26.12"
+      - name: Resolve every public action commit without credentials
+        run: bash scripts/release-gates/verify-action-pins.sh
+
   ci-gate:
-    needs: [test, integration-pg, integration-timescaledb, integration-mysql, integration-mariadb, integration-clickhouse, integration-clickhouse-replicated, integration-singlestore, built-image-smoke, security-scan, g3-verifier-negatives, g3-producer-verifier-compat, integration-mysql-replica-lag, gate-diagnostics-selftest, deploy-resolver-selftest, jkl-export-match-selftest, jkl-clear-exports-selftest, jkl-db-readiness-selftest, qualification-selftest, qualification-orchestration-selftest, promote-authz-negatives-selftest, g5-storage-harness-selftest, g1-inbound-listener-selftest, provision-evidence-selftest, g3-producer-readiness-selftest, g6-upgrade-helpers-selftest, g3-fixture-client-selftest, g3-collect-verb-selftest, g3-matrix-completeness-selftest, g3-replay-regression-selftest, g3-fixture-id-binding-selftest, g6-k8s-pvc-upgrade-selftest, helm-target-engine-render-selftest, helm-heterogeneous-runtime, docker-cleanroom, helm-cleanroom, native-cleanroom, cleanroom-readiness-selftest, premerge-artifact-guard-selftest, staged-chart-retrieval-selftest, chart-promotion-copy-selftest, installer-e2e]
+    needs: [test, verify-action-pins, integration-pg, integration-timescaledb, integration-mysql, integration-mariadb, integration-clickhouse, integration-clickhouse-replicated, integration-singlestore, built-image-smoke, security-scan, g3-verifier-negatives, g3-producer-verifier-compat, integration-mysql-replica-lag, gate-diagnostics-selftest, deploy-resolver-selftest, jkl-export-match-selftest, jkl-clear-exports-selftest, jkl-db-readiness-selftest, qualification-selftest, qualification-orchestration-selftest, promote-authz-negatives-selftest, g5-storage-harness-selftest, g1-inbound-listener-selftest, provision-evidence-selftest, g3-producer-readiness-selftest, g6-upgrade-helpers-selftest, g3-fixture-client-selftest, g3-collect-verb-selftest, g3-matrix-completeness-selftest, g3-replay-regression-selftest, g3-fixture-id-binding-selftest, g6-k8s-pvc-upgrade-selftest, helm-target-engine-render-selftest, helm-heterogeneous-runtime, docker-cleanroom, helm-cleanroom, native-cleanroom, cleanroom-readiness-selftest, premerge-artifact-guard-selftest, staged-chart-retrieval-selftest, chart-promotion-copy-selftest, installer-e2e]
     if: always()
     runs-on: ubuntu-24.04
     steps:
       - name: Require every gate (PostgreSQL mandatory, #528)
         env:
+          RESULT_ACTION_PINS: ${{ needs.verify-action-pins.result }}
           RESULT_TEST: ${{ needs.test.result }}
           RESULT_PG: ${{ needs.integration-pg.result }}
           RESULT_TSDB: ${{ needs.integration-timescaledb.result }}
@@ -1289,6 +1305,7 @@ jobs:
           echo "test=$RESULT_TEST integration-pg=$RESULT_PG integration-timescaledb=$RESULT_TSDB integration-mysql=$RESULT_MYSQL integration-mariadb=$RESULT_MARIADB integration-clickhouse=$RESULT_CLICKHOUSE integration-clickhouse-replicated=$RESULT_CLICKHOUSE_REPL integration-singlestore=$RESULT_SINGLESTORE built-image-smoke=$RESULT_SMOKE security-scan=$RESULT_SECURITY"
           fail=0
           for pair in \
+            "verify-action-pins:$RESULT_ACTION_PINS" \
             "test:$RESULT_TEST" \
             "integration-pg:$RESULT_PG" \
             "integration-timescaledb:$RESULT_TSDB" \
