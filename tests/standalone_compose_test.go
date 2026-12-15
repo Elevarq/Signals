@@ -123,7 +123,7 @@ func TestStandaloneComposeInitIsProfileGatedOneShot(t *testing.T) {
 // TestStandaloneComposeMountsAndPorts pins the input/exposure posture:
 // customer inputs and credentials are read-only for the daemon, the API is
 // published on host loopback only, and the exchange mounts at the
-// config.yaml export_directory path variable.
+// fixed config.yaml export_directory path.
 func TestStandaloneComposeMountsAndPorts(t *testing.T) {
 	cf := loadStandaloneCompose(t)
 	svc := cf.Services["signals"]
@@ -145,12 +145,12 @@ func TestStandaloneComposeMountsAndPorts(t *testing.T) {
 	}
 	foundExchange := false
 	for _, v := range svc.Volumes {
-		if strings.Contains(v, "${SIGNALS_EXCHANGE_SOURCE:-signals-exchange}:${SIGNALS_EXPORT_DIR:-") {
+		if v == "${SIGNALS_EXCHANGE_SOURCE:-signals-exchange}:/srv/signals/exchange" {
 			foundExchange = true
 		}
 	}
 	if !foundExchange {
-		t.Errorf("signals MUST mount the exchange source at the configurable export_directory path (got %v)", svc.Volumes)
+		t.Errorf("signals MUST mount the exchange source at the fixed exchange path, separate from /data (got %v)", svc.Volumes)
 	}
 	foundPort := false
 	for _, p := range svc.Ports {
@@ -181,6 +181,9 @@ func TestStandaloneComposeVolumeInit(t *testing.T) {
 		if !strings.Contains(item.contents, ":/data:nocopy") {
 			t.Errorf("%s permits image copy-up to reset a provisioned empty volume", item.name)
 		}
+	}
+	if !strings.Contains(strings.Join(cf.Services["exchange-init"].Command, " "), "invalid exchange source") {
+		t.Error("init must reject internal volume aliases")
 	}
 	if strings.Contains(strings.Join(cf.Services["exchange-init"].Command, " "), "${SIGNALS_UID:-") {
 		t.Error("compose must pass numeric identity inputs as data, outside shell source")

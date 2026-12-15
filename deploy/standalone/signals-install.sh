@@ -159,10 +159,16 @@ provision_credential() {
 	ref=$1
 	valid_ref "${ref}" || die "unsafe credential reference: ${ref}"
 	printf 'Password for database credential "%s": ' "${ref}" >&2
-	old_stty=$(stty -g 2>/dev/null || echo "")
-	if [ -n "${old_stty}" ]; then stty -echo 2>/dev/null || true; fi
+	if [ -t 0 ]; then
+		old_stty=$(stty -g) || die "cannot read terminal settings"
+		trap 'stty "$old_stty"; exit 1' HUP INT TERM
+		stty -echo || die "cannot hide password input"
+	fi
 	IFS= read -r secret || secret=""
-	if [ -n "${old_stty}" ]; then stty "${old_stty}" 2>/dev/null || true; fi
+	if [ -t 0 ]; then
+		stty "$old_stty" || die "cannot restore terminal settings"
+		trap - HUP INT TERM
+	fi
 	printf '\n' >&2
 	[ -n "${secret}" ] || die "empty password for ${ref}; nothing was provisioned."
 	# -u 0 because the chown to the SELECTED runtime identity needs root INSIDE
