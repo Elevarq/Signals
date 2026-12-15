@@ -267,6 +267,7 @@ func run() error {
 
 	// Initialize exporter (no license gating).
 	exporter := export.NewBuilder(store, instanceID)
+	exporter.SetScheduledTargets(coll.Targets)
 	// #864 (SAR-R005): resolve/persist the export-signing key beside the
 	// database so the signed manifest's public_key is stable across
 	// restarts (a consumer can pin it). SIGNALS_EXPORT_SIGNING_KEY overrides.
