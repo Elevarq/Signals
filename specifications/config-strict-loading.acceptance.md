@@ -25,4 +25,11 @@
   when: config.Load runs
   then: it returns an error naming the unsupported field
   test: TestConfigLoader_RejectsWrongTLSFields
+
+- id: AC-CFG-04
+  ref: [CFG-R001, INV-CFG-02]
+  given: the advanced reference example, annotated signals.yaml and field inventory
+  when: loaded and validated in production mode with synthetic secrets
+  then: all engines validate, credential references resolve, environment settings override or append as documented and fields match the loader
+  test: TestAdvancedReferenceExample, TestAdvancedReferenceInventory
 ```
