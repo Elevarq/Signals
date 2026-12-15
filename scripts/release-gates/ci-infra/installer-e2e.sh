@@ -423,6 +423,22 @@ start_databases() {
   mysql_server_ready "${MYSQL_C}" root "${MYSQL_ROOT_PW}" 90 \
     || die "fixture ${MYSQL_C} never became ready"
 
+  # #1040. Only database infrastructure exists at this point. The test
+  # extracts the actual grant and Compose commands from the customer guide.
+  # Freeze one internal kit independently of the guide test. The local image
+  # is checked by image ID and is never pushed or presented as a release.
+  export SIGNALS_TEST_KIT="${WORK}/standalone"
+  mkdir "${SIGNALS_TEST_KIT}"
+  (
+    cd "${SIGNALS_TEST_KIT}"
+    cp "${REPO_ROOT}"/deploy/standalone/{INSTALL.md,STORAGE.md,config.yaml,compose.bind.yaml,docker-compose.yml} .
+    sed "s|^SIGNALS_IMAGE=.*|SIGNALS_IMAGE=${IMAGE}|" "${REPO_ROOT}/deploy/standalone/.env.example" > .env.example
+    sha256sum INSTALL.md STORAGE.md config.yaml compose.bind.yaml docker-compose.yml .env.example > CHECKSUMS.txt
+  )
+  python3 "${REPO_ROOT}/scripts/release-gates/ci-infra/customer-guide-test.py" \
+    "${WORK}" "${IMAGE}" "${HOST_IP}" "${PG1_C}" "${PG2_C}" "${MYSQL_C}" \
+    "${PG1_PORT}" "${PG2_PORT}" "${MYSQL_PORT}" "${TLS_DIR}/ca.crt"
+
   log "Provision least-privilege monitoring roles (#934 fail-loud helpers)"
   pg_provision_ro "${PG1_C}" postgres "${PG_SUPER_PW}" signals "${PW_PG1}" \
     || die "could not provision pg monitoring role on ${PG1_C}"

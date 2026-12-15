@@ -7,7 +7,15 @@ services:
   signals:
     volumes:
       - type: bind
-        source: /srv/elevarq/exchange
+        source: &exchange /srv/elevarq/exchange
         target: /srv/signals/exchange
+        bind:
+          create_host_path: false
+  reader:
+    volumes:
+      - type: bind
+        source: *exchange
+        target: /in
+        read_only: true
         bind:
           create_host_path: false

@@ -121,6 +121,38 @@ services:
       - signals-data:/provision/data
       - ./credentials:/provision/credentials
 
+  # A read-only example consumer with no network or application secrets.
+  reader:
+    profiles: ["check"]
+    image: ${SIGNALS_IMAGE:?set SIGNALS_IMAGE}
+    user: "${SIGNALS_READER_UID:-23001}:23001"
+    group_add: ["${ELEVARQ_SHARE_GID:-2000}"]
+    network_mode: none
+    cap_drop: [ALL]
+    volumes:
+      - signals-exchange:/in:ro
+    entrypoint: ["/bin/sh", "-euc"]
+    command:
+      - |
+        [ "$$(id -u)" != 0 ] && [ "$$(id -u)" != "$$writer" ] || { echo "Choose a distinct non-root reader UID" >&2; exit 1; }
+        set -- /in/*.zip
+        [ -f "$$1" ] || { echo "No exports found" >&2; exit 1; }
+        for file do
+          [ "$$(stat -c %a "$$file")" = 640 ] || { echo "Unexpected ZIP mode" >&2; exit 1; }
+          unzip -p "$$file" metadata.json > /tmp/meta
+          unzip -p "$$file" query_results.ndjson > /tmp/results
+          test -s /tmp/results || { echo "No successful payloads in $$file" >&2; exit 1; }
+          echo "$$file"
+          unzip -p "$$file" snapshots.ndjson > /tmp/snapshot
+          for key in target_name engine collection_status; do
+            grep -Eo "\"$$key\":\"[^\"]+\"" /tmp/meta
+          done
+          grep -Eo '"id":"[^"]+"' /tmp/snapshot
+          grep -Eo '"collected_at":"[^"]+"' /tmp/snapshot
+        done
+    environment:
+      writer: "${SIGNALS_UID:-10001}"
+
 volumes:
   signals-data:
   signals-exchange:

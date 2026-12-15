@@ -94,3 +94,27 @@ and the shipped no-installer compose artifact with its contract tests.
   then: empty volume ownership survives mounting, each new parent is 2770, existing parents are untouched and running the daemon as root fails before loading config
   test: TestStandaloneComposeVolumeInit, TestPreflightNestedUmask, TestScheduledExport_DirAndFileSurviveRestrictiveUmask, installer-e2e.sh
 ```
+
+### Literal standalone installation (#1040, #1034)
+
+Use only the shipped guide, config, image, Compose file and environment example.
+With empty local volumes and umask 077, execute the documented commands on a
+clean Linux Docker host. Exercise the default identity and a distinct UID,
+primary GID and supplementary GID. Two PostgreSQL targets with pg_monitor
+and one MySQL target with SELECT and PROCESS must each produce a fresh,
+successful collection and a readable signed archive. Verify the identities,
+credential and store modes, consumer read access, restart, recreation and
+bounded export history. Never change an existing installation's retention
+unless its operator explicitly chooses a limit.
+
+For the initial check, use the shipped hourly poll interval. Wait through the
+first minute after startup before verifying the latest completion for each
+target. A short poll can retry only optional permission skips while all
+successful PostgreSQL queries are still inside their minimum five-minute
+cadence. Keep rejecting zero-success attempts, stale archives and empty IDs.
+Exercise restart and recreation after the minimum snapshot interval.
+
+TestStandaloneProjectIsolation exercises the documented new-install setup
+under an inherited Compose project name. Fresh directories with the same
+basename must never select the same volumes. Repeating the setup must
+preserve the first project's settings.

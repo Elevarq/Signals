@@ -200,6 +200,51 @@ func mustReadInstaller(t *testing.T) []byte {
 	return b
 }
 
+func TestStandaloneInstallInputs(t *testing.T) {
+	dir := filepath.Dir(standaloneComposePath())
+	read := func(name string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	guide := read("INSTALL.md")
+	if lines := strings.Count(guide, "\n"); lines > 100 {
+		t.Errorf("standard installation has %d lines", lines)
+	}
+	for _, required := range []string{"pg_monitor", "SELECT, PROCESS", "docker compose --profile init run --rm exchange-init", "docker compose up -d", "docker compose --profile check run --rm reader", "collectors_success", "tls: false"} {
+		if !strings.Contains(guide, required) {
+			t.Errorf("missing %q", required)
+		}
+	}
+	var cfg struct {
+		Defaults struct {
+			CollectionInterval string `yaml:"collection_interval"`
+		}
+		Databases []struct{ Name, Engine, Host, Username string }
+	}
+	if err := yaml.Unmarshal([]byte(read("config.yaml")), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Defaults.CollectionInterval != "1h" || !strings.Contains(guide, "collection_interval: "+cfg.Defaults.CollectionInterval) || strings.Contains(guide, "collection_interval: 1m") {
+		t.Error("the guide must keep the shipped hourly cadence for the startup collection")
+	}
+	if len(cfg.Databases) != 3 {
+		t.Fatal("standard example must exercise three targets")
+	}
+	for _, d := range cfg.Databases {
+		if d.Host == "" || d.Username == "" || !strings.Contains(guide, d.Name) {
+			t.Errorf("missing example or credential prompt for %s", d.Name)
+		}
+	}
+	reader := loadStandaloneCompose(t).Services["reader"]
+	if len(reader.Volumes) != 1 || !strings.HasSuffix(reader.Volumes[0], ":/in:ro") || len(reader.GroupAdd) != 1 || len(reader.Profiles) != 1 || reader.Profiles[0] != "check" || reader.User == "" || reader.User == "0:0" {
+		t.Fatalf("reader must be separate, unprivileged and have only the exchange mounted read-only: %+v", reader)
+	}
+}
+
 // The default project must never interpolate a host path or private volume
 // into the exchange. Binds are an explicit, typed overlay (RID-R008).
 func TestStandaloneExchangeIsSeparate(t *testing.T) {
@@ -253,5 +298,55 @@ readonly PG1_PORT=`
 				t.Fatalf("unsafe refusal, mutation stat %v, output %s", mutation, out)
 			}
 		})
+	}
+}
+
+// TC-RID-Guide. Different folders with the same basename would otherwise
+// share Compose volumes. An interrupted installation must not lose its .env.
+func TestStandaloneProjectIsolation(t *testing.T) {
+	guide, err := os.ReadFile(filepath.Join(filepath.Dir(standaloneComposePath()), "INSTALL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, tail, ok := strings.Cut(string(guide), "```bash\n")
+	if !ok {
+		t.Fatal("setup missing")
+	}
+	setup, _, _ := strings.Cut(tail, "\n```")
+	projects := map[string]bool{}
+	for _, parent := range []string{"a", "b"} {
+		dir := filepath.Join(t.TempDir(), parent, "signals")
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".env.example"), []byte("SIGNALS_UID=10001\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		execute := func() ([]byte, error) {
+			cmd := exec.Command("bash", "-c", "sha256sum() { return 0; }\n"+setup+"\nprintf '%s' \"${COMPOSE_PROJECT_NAME:-}\"")
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(), "COMPOSE_PROJECT_NAME=existing-installation")
+			return cmd.CombinedOutput()
+		}
+		out, err := execute()
+		if err != nil {
+			t.Fatalf("%s: %v", out, err)
+		}
+		current := func() string {
+			b, err := os.ReadFile(filepath.Join(dir, ".env"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(b)
+		}
+		env := current()
+		_, project, found := strings.Cut(env, "COMPOSE_PROJECT_NAME=signals-")
+		if len(out) > 0 || !found || len(strings.TrimSpace(project)) != 32 || projects[project] {
+			t.Errorf("missing or reused project, inherited %q", out)
+		}
+		projects[project] = true
+		if _, err := execute(); err == nil || current() != env {
+			t.Error("repeat setup overwrote existing installation")
+		}
 	}
 }
