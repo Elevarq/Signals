@@ -10,7 +10,8 @@
 #
 # #944: the NFS + SMB/CIFS legs are proven by VERIFYING the digest-bound evidence
 # that provision-storage.sh writes ONLY on its real success path (a real Signals
-# export onto each backend, 0644, different-uid consumer read) — NOT by trusting
+# export onto each backend, 0640 share-group read, different-uid consumer read
+# via the shared group — revised SAR-R002, #1036) — NOT by trusting
 # the bare G5_NFS_SMB_WIRED env flag. A missing/mismatched evidence file, or one
 # that did not exercise nfs+smb, fails closed. The reviewer-owned bind/named-volume
 # black box (g2_shared_storage_write.sh) still runs here independently.
@@ -36,7 +37,7 @@ fi
 if ! python3 "$here/verify-provision-evidence.py" --label "G5.storage(NFS+SMB)" \
       --expect-digest "$DIGEST" \
       --evidence "${DIAG}/g5-storage/g5-storage-evidence.json" \
-      --require-assertions real_export_written,mode_0644,consumer_read_ok,no_root_no_0777 \
+      --require-assertions real_export_written,mode_0640,consumer_read_ok,no_root_no_0777 \
       --require-backends bind-022,bind-077,nfs,smb; then
   echo "G5: REJECT — NFS and SMB/CIFS backends not verified against the digest (mandatory per contract)." >&2
   rc=1

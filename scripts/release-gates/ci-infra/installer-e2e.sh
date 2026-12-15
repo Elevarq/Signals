@@ -40,13 +40,49 @@
 # target against the plaintext fixture must FAIL collection), and the
 # cross-uid consumer (TC-CIM-07).
 #
+# WAVE 2 (#1039, epic #1014) — the multi-identity matrix, appended after the
+# default-identity flow (database fixtures are reused; the default deployment
+# and its volumes are torn down first):
+#   TC-RID-E2E-PlainCompose   — the SHIPPED no-installer compose path
+#     (deploy/standalone/docker-compose.yml + .env, RID-R008/#1038): customer
+#     artifacts + the DOCUMENTED commands only (credential one-shots + the
+#     `--profile init` exchange-init one-shot ARE the storage setup; the
+#     exchange starts UNPREPARED as a plain `mkdir`), init idempotence proven
+#     by a second run over a marker file, default identity 10001+2000,
+#     clean collections for all 4 targets, ZIP 0640 group 2000, cross-uid
+#     consumer read via group_add only.
+#   TC-RID-E2E-CustomIdentity — the WHOLE install flow at CUSTOM knobs
+#     (SIGNALS_UID=4242 SIGNALS_GID=4242 ELEVARQ_SHARE_GID=7700, RID-R002/
+#     R005/R007). Storage starts UNPREPARED; the ONLY preparation is the
+#     DOCUMENTED new-directory procedure (install -d -m 2770 -g <share-gid>).
+#     No [TEST-INFRA] chown/chmod of the exchange — the docs are the literal
+#     input. Asserts: uid 4242 process, /data + credentials provisioned for
+#     4242, ZIP 0640 group 7700, consumer (uid 12345, group_add 7700) reads,
+#     unzips AND rename-retires (directory group-write, RID-R003).
+#   TC-RID-E2E-ExistingDir    — PRE-EXISTING customer storage owned by a
+#     fixture service account (3000:3000, creating it IS the test-infra Given)
+#     granted via the DOCUMENTED zero-ownership-touch ACL procedure
+#     (setfacl -m/-dm g:<share-gid>:rwx); collection + export + consumer read
+#     proven with ownership UNCHANGED (stat before/after).
+#   TC-RID-E2E-PersistenceCustom — container recreation (up --force-recreate)
+#     AND a Docker ENGINE restart under the CUSTOM identity: unattended
+#     return, anchored clean collections, same instance identity, exports +
+#     credentials persisted (empty-stdin re-up, no re-prompt).
+# umask leg note (#1039 (c)): the daemon's umask cannot be overridden from
+# outside, so umask-independence is proven by the unit tests
+# (TestScheduledExport_DirAndFileSurviveRestrictiveUmask, umask 077) and by
+# the EXACT final-mode asserts here (ZIP exactly 0640, exchange exactly 2770)
+# — explicit-chmod-driven modes ARE the umask-proof observable.
+#
 # Usage: installer-e2e.sh [IMAGE_REF]     (or SIGNALS_IMAGE=<ref>)
 # The image is the locally built, source-traceable candidate (ci.yml builds it
 # with `docker build` exactly like built-image-smoke). Fail-closed if missing.
 #
 # Contract facts verified against the repo at this commit:
 #   - installer verbs / preflight / provisioning: deploy/standalone/
-#     signals-install.sh (SIGNALS_IMAGE override; uid-10001 preflight probes;
+#     signals-install.sh (SIGNALS_IMAGE override; selected-identity preflight
+#     probes -u ${SIGNALS_UID}:${SIGNALS_GID} --group-add ${ELEVARQ_SHARE_GID},
+#     defaults 10001:10001 + 2000;
 #     per-missing-credential prompt via `IFS= read -r` on stdin — in a non-tty
 #     the stty calls are best-effort no-ops, so passwords are fed by piping
 #     one line per prompt; credentials volume `signals-credentials`;
@@ -56,8 +92,9 @@
 #     database name -> /run/signals/credentials/<ref>; sslmode pinned
 #     verify-full; export_directory -> scheduled per-cycle export).
 #   - scheduled export: internal/export/scheduled.go (one
-#     `<instance>-t<targetID>-<ts>.zip` per target per cycle, forced 0644 for
-#     cross-uid pickup; unbounded by default).
+#     `<instance>-t<targetID>-<ts>.zip` per target per cycle, forced 0640 —
+#     group-read via the share group inherited from the setgid exchange dir
+#     (revised SAR-R002 / RID-R003, #1036); unbounded by default).
 #   - logs: SIGNALS_LOG_JSON=true -> slog JSON; per-target audit event
 #     `collection_completed` carries target/status/collectors_failed
 #     (internal/collector/collector.go, internal/safety/audit.go); the
@@ -98,6 +135,13 @@ if ! sudo -n true 2>/dev/null; then
   exit 1
 fi
 
+# setfacl drives the DOCUMENTED existing-directory procedure of
+# TC-RID-E2E-ExistingDir (INSTALL.md zero-ownership-touch path, #1039).
+if ! command -v setfacl >/dev/null 2>&1; then
+  printf 'FAIL: setfacl required (documented existing-storage ACL procedure under test). Install the acl package.\n' >&2
+  exit 1
+fi
+
 # Reuse the #934-proven authenticated-TCP readiness + fail-loud provisioning
 # helpers (same code path the mandatory jkl-db-readiness-selftest proves).
 # shellcheck source=scripts/release-gates/ci-infra/jkl-db-readiness.sh
@@ -114,6 +158,19 @@ readonly PGL_PORT="35434"
 readonly MYSQL_PORT="33306"
 readonly API_BASE="http://127.0.0.1:8081"
 readonly RUNTIME_UID="10001"
+# The ONE configurable share group of the shared-storage contract
+# (runtime-identity.md RID-R003, #1036) — the installer default.
+readonly SHARE_GID="2000"
+# Wave-2 (#1039) custom knobs: a customer-selected identity and share group
+# that exist NOWHERE in the image or defaults — proving RID-R002/R007 at
+# non-default values. The consumer uid is a third, unrelated identity.
+readonly CUSTOM_UID="4242"
+readonly CUSTOM_GID="4242"
+readonly CUSTOM_SHARE_GID="7700"
+readonly CONSUMER_UID="12345"
+# The fixture "customer service account" that owns the PRE-EXISTING storage
+# of TC-RID-E2E-ExistingDir (creating that dir IS the test-infra Given).
+readonly FIXTURE_OWNER_UID="3000"
 readonly CRED_VOLUME="signals-credentials"
 readonly DATA_VOLUME="signals-data"
 readonly PG1_C="sie2e-db-pg1"
@@ -146,6 +203,27 @@ readonly LOCKED_EXPORT_DIR="${WORK}/exports-locked"
 readonly LOCKED_CA="${WORK}/ca-locked.pem"
 readonly COMPOSE="${INSTALL_DIR}/.signals/docker-compose.yml"
 readonly CONFIG="${INSTALL_DIR}/config.yaml"
+# Wave-2 (#1039) storage + project locations.
+readonly PLAIN_DIR="${WORK}/plain-compose"
+readonly PLAIN_EXCHANGE="${WORK}/plain-exchange"
+readonly PLAIN_PROJECT="sie2e-plain"
+readonly CUSTOM_EXPORT_DIR="${WORK}/exports-custom"
+readonly EXISTING_DIR="${WORK}/exports-existing"
+
+# ACTIVE_EXPORT_DIR is the exchange directory the CURRENT leg delivers to —
+# the default-identity flow uses EXPORT_DIR; wave-2 legs repoint it. All ZIP
+# helpers read it (via sudo: the existing-dir fixture is 0750 service-account
+# owned, so harness OBSERVATION needs root — the product/consumer never does).
+ACTIVE_EXPORT_DIR="${EXPORT_DIR}"
+
+# The compose project the observability helpers address (signals_cid, logs).
+# Default: the installer's generated project; the plain-compose leg repoints
+# it to the shipped deploy/standalone project and restores it afterwards.
+SIGNALS_COMPOSE_ARGS=(-f "${COMPOSE}")
+
+# Identity env the installer is invoked with. Empty = the installer defaults
+# (10001:10001 + 2000); the wave-2 custom legs set the non-default knobs.
+E2E_IDENTITY_ENV=()
 
 HOST_IP="$(hostname -I | awk '{print $1}')"
 readonly HOST_IP
@@ -179,7 +257,10 @@ assert_ge() {
 
 assert_grep() {
   # assert_grep <pattern(fixed)> <file> <message>
-  if ! grep -qF "$1" "$2"; then
+  # `--` ends option parsing: a pattern starting with `-` (e.g. a YAML list
+  # item like `- "7700"`) is otherwise read as grep OPTIONS (rc=2, reported as
+  # not-found) — exactly how the first CI run of the identity matrix failed.
+  if ! grep -qF -- "$1" "$2"; then
     die "$3 (pattern '$1' not found in $2)"
   fi
   info "OK: $3"
@@ -214,8 +295,13 @@ cleanup() {
   if [ -f "${COMPOSE}" ]; then
     docker compose -f "${COMPOSE}" down >/dev/null 2>&1 || true
   fi
+  if [ -f "${PLAIN_DIR}/docker-compose.yml" ]; then
+    docker compose -p "${PLAIN_PROJECT}" --project-directory "${PLAIN_DIR}" \
+      -f "${PLAIN_DIR}/docker-compose.yml" down -v >/dev/null 2>&1 || true
+  fi
   docker rm -f "${PG1_C}" "${PG2_C}" "${PGL_C}" "${MYSQL_C}" >/dev/null 2>&1 || true
   docker volume rm "${CRED_VOLUME}" "${DATA_VOLUME}" >/dev/null 2>&1 || true
+  docker volume rm "${PLAIN_PROJECT}_signals-data" "${PLAIN_PROJECT}_signals-exchange" >/dev/null 2>&1 || true
   sudo rm -rf "${WORK}" >/dev/null 2>&1 || true
   if [ "${rc}" -ne 0 ]; then
     printf '\ninstaller-e2e.sh FAILED (rc=%s)\n' "${rc}" >&2
@@ -490,7 +576,7 @@ run_installer() {
   local transcript="$1"
   shift
   local rc=0
-  ( cd "${INSTALL_DIR}" && SIGNALS_IMAGE="${IMAGE}" ./signals-install.sh "$@" ) \
+  ( cd "${INSTALL_DIR}" && env SIGNALS_IMAGE="${IMAGE}" "${E2E_IDENTITY_ENV[@]}" ./signals-install.sh "$@" ) \
     >"${transcript}" 2>&1 || rc=$?
   return "${rc}"
 }
@@ -563,7 +649,7 @@ tc_cim_05() {
 # ---------------------------------------------------------------------------
 # Observability helpers over CUSTOMER-VISIBLE surfaces.
 # ---------------------------------------------------------------------------
-signals_cid() { docker compose -f "${COMPOSE}" ps -q signals; }
+signals_cid() { docker compose "${SIGNALS_COMPOSE_ARGS[@]}" ps -q signals; }
 
 wait_ready() {
   # /readyz is auth-exempt on the published 127.0.0.1:8081.
@@ -581,20 +667,31 @@ wait_ready() {
 
 distinct_target_ids() {
   # Scheduled handoff ZIPs are <instance>-t<targetID>-<ts>.zip; print the
-  # distinct target ids present in the export dir, one per line.
-  find "${EXPORT_DIR}" -maxdepth 1 -type f -name '*.zip' -printf '%f\n' 2>/dev/null \
+  # distinct target ids present in the ACTIVE export dir, one per line.
+  # sudo = harness OBSERVATION only (the existing-dir fixture is 0750).
+  sudo find "${ACTIVE_EXPORT_DIR}" -maxdepth 1 -type f -name '*.zip' -printf '%f\n' 2>/dev/null \
     | sed -nE 's/^.*-t([0-9]+)-.*\.zip$/\1/p' | sort -u
 }
 
 zips_for_id() {
   # zips_for_id <target-id> — count of export ZIPs for one target id.
-  find "${EXPORT_DIR}" -maxdepth 1 -type f -name "*-t$1-*.zip" 2>/dev/null | wc -l | tr -d '[:space:]'
+  sudo find "${ACTIVE_EXPORT_DIR}" -maxdepth 1 -type f -name "*-t$1-*.zip" 2>/dev/null | wc -l | tr -d '[:space:]'
 }
 
 instance_token_of_zips() {
   # The <instance> filename component (identical across this instance's ZIPs).
-  find "${EXPORT_DIR}" -maxdepth 1 -type f -name '*.zip' -printf '%f\n' 2>/dev/null \
+  sudo find "${ACTIVE_EXPORT_DIR}" -maxdepth 1 -type f -name '*.zip' -printf '%f\n' 2>/dev/null \
     | sed -nE 's/^(.*)-t[0-9]+-.*\.zip$/\1/p' | sort -u
+}
+
+newest_zip_name() {
+  # The most recently delivered handoff ZIP in the ACTIVE export dir.
+  sudo find "${ACTIVE_EXPORT_DIR}" -maxdepth 1 -type f -name '*.zip' -printf '%T@ %f\n' \
+    | sort -n | tail -n1 | cut -d' ' -f2
+}
+
+count_zips() {
+  sudo find "${ACTIVE_EXPORT_DIR}" -maxdepth 1 -type f -name '*.zip' | wc -l | tr -d '[:space:]'
 }
 
 wait_distinct_ids() {
@@ -948,7 +1045,7 @@ tc_cim_06() {
   local inst_before inst_after zips_before zips_after eng_anchor
   inst_before="$(instance_token_of_zips)"
   assert_eq "$(printf '%s\n' "${inst_before}" | grep -c .)" "1" "TC-CIM-06d: a single instance identity in the export dir before restart"
-  zips_before="$(find "${EXPORT_DIR}" -maxdepth 1 -type f -name '*.zip' | wc -l | tr -d '[:space:]')"
+  zips_before="$(count_zips)"
   eng_anchor="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   # Restart the Docker ENGINE itself (the acceptance's host/engine-restart
   # semantics): the signals service must come back UNATTENDED via its
@@ -980,7 +1077,7 @@ tc_cim_06() {
   assert_collections_clean "TC-CIM-06d" "${eng_anchor}"
   inst_after="$(instance_token_of_zips)"
   assert_eq "${inst_after}" "${inst_before}" "TC-CIM-06d: instance identity survived the engine restart (same internal store)"
-  zips_after="$(find "${EXPORT_DIR}" -maxdepth 1 -type f -name '*.zip' | wc -l | tr -d '[:space:]')"
+  zips_after="$(count_zips)"
   assert_ge "${zips_after}" "${zips_before}" "TC-CIM-06d: prior export ZIPs persisted across the engine restart"
 }
 
@@ -1061,14 +1158,18 @@ tc_ccf_no_downgrade() {
 # TC-CIM-07: a different-uid non-root consumer reads + unzips an export.
 # ---------------------------------------------------------------------------
 tc_cim_07() {
-  log "TC-CIM-07: different-uid (2000:2000) consumer reads + unzips a scheduled export"
-  local newest mode
-  newest="$(find "${EXPORT_DIR}" -maxdepth 1 -type f -name '*.zip' -printf '%T@ %f\n' \
-    | sort -n | tail -n1 | cut -d' ' -f2)"
+  log "TC-CIM-07: different-uid consumer IN THE SHARE GROUP reads + unzips a scheduled export (RID-R003, revised SAR-R002)"
+  local newest mode grp
+  newest="$(newest_zip_name)"
   [ -n "${newest}" ] || die "TC-CIM-07: no scheduled export ZIP to hand off"
   mode="$(stat -c '%a' "${EXPORT_DIR}/${newest}")"
-  assert_eq "${mode}" "644" "TC-CIM-07: handoff ZIP is world-readable 0644"
-  docker run --rm --user 2000:2000 -v "${EXPORT_DIR}:/in:ro" "${BUSYBOX}" sh -c '
+  assert_eq "${mode}" "640" "TC-CIM-07: handoff ZIP is group-read 0640 (revised SAR-R002, never world-read)"
+  grp="$(stat -c '%g' "${EXPORT_DIR}/${newest}")"
+  assert_eq "${grp}" "${SHARE_GID}" "TC-CIM-07: handoff ZIP group inherited from the setgid exchange dir (share group ${SHARE_GID})"
+  # The consumer is a DIFFERENT uid whose ONLY route to the ZIP is its
+  # supplementary membership of the share group (group_add) — the contract's
+  # access mechanism, never uid matching, never world-read.
+  docker run --rm --user 12345:12345 --group-add "${SHARE_GID}" -v "${EXPORT_DIR}:/in:ro" "${BUSYBOX}" sh -c '
     set -e
     id
     cp "/in/$1" /tmp/handoff.zip
@@ -1082,6 +1183,427 @@ tc_cim_07() {
 }
 
 # ---------------------------------------------------------------------------
+# WAVE 2 (#1039, epic #1014): the multi-identity matrix. The database fixtures
+# are reused; the default-identity deployment and its named volumes are torn
+# down first so every leg starts from unprovisioned Signals state.
+# ---------------------------------------------------------------------------
+wave2_teardown_default() {
+  log "Wave 2: tear down the default-identity deployment (fixture databases stay)"
+  docker compose -f "${COMPOSE}" down >/dev/null 2>&1 || true
+  docker volume rm "${CRED_VOLUME}" "${DATA_VOLUME}" >/dev/null
+  rm -rf "${INSTALL_DIR}/.signals"
+  info "OK: default deployment, credentials and data volumes removed"
+}
+
+# plain_compose — drive the SHIPPED deploy/standalone compose project. The
+# project directory is PLAIN_DIR (its .env is loaded by compose), the project
+# name is fixed so cleanup can always find it.
+plain_compose() {
+  docker compose -p "${PLAIN_PROJECT}" --project-directory "${PLAIN_DIR}" \
+    -f "${PLAIN_DIR}/docker-compose.yml" "$@"
+}
+
+# plain_provision_credential <ref> <password> — the DOCUMENTED no-host-root
+# credential one-shot from INSTALL.md (password via stdin, never argv; file
+# 0600 owned by the selected identity; NEVER share-group readable).
+plain_provision_credential() {
+  local ref="$1" pw="$2"
+  printf '%s' "${pw}" | docker run --rm -i -u 0 --entrypoint sh \
+    -v "${PLAIN_DIR}/credentials:/creds" "${IMAGE}" \
+    -c 'umask 077; r=$1; cat >"/creds/${r}.tmp" && chmod 600 "/creds/${r}.tmp" && chown "$2:$3" "/creds/${r}.tmp" && mv "/creds/${r}.tmp" "/creds/${r}"' \
+    _ "${ref}" "${RUNTIME_UID}" "${RUNTIME_UID}" \
+    || die "TC-RID-PLAIN: documented credential one-shot failed for ${ref}"
+}
+
+# ---------------------------------------------------------------------------
+# TC-RID-E2E-PlainCompose (#1038, RID-R008): the shipped no-installer compose
+# path, driven with the DOCUMENTED customer commands ONLY. The exchange starts
+# UNPREPARED (a plain customer mkdir) — the documented `--profile init`
+# one-shot IS the storage setup.
+# ---------------------------------------------------------------------------
+tc_rid_plain_compose() {
+  log "TC-RID-E2E-PlainCompose: shipped docker-compose.yml, no installer, documented commands only (RID-R008, #1038)"
+  mkdir -p "${PLAIN_DIR}/credentials" "${PLAIN_DIR}/ca"
+  cp "${REPO_ROOT}/deploy/standalone/docker-compose.yml" "${PLAIN_DIR}/docker-compose.yml"
+  cp "${TLS_DIR}/ca.crt" "${PLAIN_DIR}/ca/db-ca.pem"
+  # The customer's .env: the shipped .env.example with the documented edits
+  # (image under test; the exchange as a host directory the consumer reads).
+  sed -e "s|^SIGNALS_IMAGE=.*|SIGNALS_IMAGE=${IMAGE}|" \
+      -e "s|^SIGNALS_EXCHANGE_SOURCE=.*|SIGNALS_EXCHANGE_SOURCE=${PLAIN_EXCHANGE}|" \
+      -e "s|^SIGNALS_EXPORT_DIR=.*|SIGNALS_EXPORT_DIR=/srv/signals/exchange|" \
+      "${REPO_ROOT}/deploy/standalone/.env.example" > "${PLAIN_DIR}/.env"
+  # The customer config.yaml: same 4 fixture databases; the CA at its
+  # container mount path; export_directory == SIGNALS_EXPORT_DIR (documented).
+  cat >"${PLAIN_DIR}/config.yaml" <<EOF
+defaults:
+  ca_file: /etc/signals/ca/db-ca.pem
+  collection_interval: 30s
+
+export_directory: /srv/signals/exchange
+
+databases:
+  - name: pg-primary
+    engine: postgresql
+    host: ${HOST_IP}
+    port: ${PG1_PORT}
+    database: postgres
+    username: signals
+  - name: pg-analytics
+    engine: postgresql
+    host: ${HOST_IP}
+    port: ${PG2_PORT}
+    database: postgres
+    username: signals
+  - name: mysql-reporting
+    engine: mysql
+    host: ${HOST_IP}
+    port: ${MYSQL_PORT}
+    database: signals_fixture
+    username: signals_ro
+  - name: pg-legacy
+    engine: postgresql
+    host: ${HOST_IP}
+    port: ${PGL_PORT}
+    database: postgres
+    username: signals
+    tls: false
+EOF
+  # UNPREPARED exchange: the customer's plain mkdir, nothing else.
+  mkdir "${PLAIN_EXCHANGE}"
+
+  # The shipped file must render (the cheapest artifact validation).
+  plain_compose config -q || die "TC-RID-PLAIN: shipped docker-compose.yml does not render (docker compose config)"
+  info "OK: TC-RID-PLAIN: shipped compose file renders"
+
+  # Credentials via the DOCUMENTED no-host-root one-shots (pg-primary uses
+  # the rotated fixture password from TC-CIM-06c).
+  plain_provision_credential pg-primary "${PW_PG1_ROTATED}"
+  plain_provision_credential pg-analytics "${PW_PG2}"
+  plain_provision_credential mysql-reporting "${PW_MYSQL}"
+  plain_provision_credential pg-legacy "${PW_PGL}"
+
+  # The DOCUMENTED administrative init one-shot IS the storage setup.
+  local t="${TSCRIPT_DIR}/tc-rid-plain-init.log"
+  plain_compose --profile init run --rm exchange-init >"${t}" 2>&1 \
+    || { sed 's/^/  | /' "${t}"; die "TC-RID-PLAIN: exchange-init one-shot failed"; }
+  assert_grep "EXCHANGE-READY" "${t}" "TC-RID-PLAIN: exchange-init reports EXCHANGE-READY"
+  assert_eq "$(stat -c '%g:%a' "${PLAIN_EXCHANGE}")" "${SHARE_GID}:2770" \
+    "TC-RID-PLAIN: init provisioned the exchange setgid 2770, group ${SHARE_GID}"
+
+  # Idempotence + non-destructiveness: a marker file placed by the customer
+  # must be owner/mode/mtime/size-identical after a SECOND init run.
+  printf 'customer-data\n' > "${PLAIN_EXCHANGE}/marker.txt"
+  local marker_before marker_after
+  marker_before="$(stat -c '%u:%g:%a:%Y:%s' "${PLAIN_EXCHANGE}/marker.txt")"
+  plain_compose --profile init run --rm exchange-init >"${t}.rerun" 2>&1 \
+    || { sed 's/^/  | /' "${t}.rerun"; die "TC-RID-PLAIN: exchange-init re-run failed (must be idempotent)"; }
+  assert_grep "EXCHANGE-READY" "${t}.rerun" "TC-RID-PLAIN: exchange-init re-run reports EXCHANGE-READY"
+  marker_after="$(stat -c '%u:%g:%a:%Y:%s' "${PLAIN_EXCHANGE}/marker.txt")"
+  assert_eq "${marker_after}" "${marker_before}" \
+    "TC-RID-PLAIN: re-run touched NO existing data (test-before-set is idempotent)"
+  rm -f "${PLAIN_EXCHANGE}/marker.txt"
+
+  # Start the daemon from the shipped file; observe via the plain project.
+  plain_compose up -d signals >"${TSCRIPT_DIR}/tc-rid-plain-up.log" 2>&1 \
+    || die "TC-RID-PLAIN: docker compose up -d signals failed"
+  SIGNALS_COMPOSE_ARGS=(-p "${PLAIN_PROJECT}" --project-directory "${PLAIN_DIR}" -f "${PLAIN_DIR}/docker-compose.yml")
+  ACTIVE_EXPORT_DIR="${PLAIN_EXCHANGE}"
+  wait_ready
+
+  # Identity posture: default non-root uid, share group carried, image
+  # entrypoint not overridden (no root path).
+  local cid uid groups centry ientry
+  cid="$(signals_cid)"
+  [ -n "${cid}" ] || die "TC-RID-PLAIN: no signals container after up"
+  uid="$(plain_compose exec -T signals id -u | tr -d '[:space:]')"
+  assert_eq "${uid}" "${RUNTIME_UID}" "TC-RID-PLAIN: container process runs as uid ${RUNTIME_UID}"
+  groups="$(plain_compose exec -T signals id -G | tr -d '\r')"
+  case " ${groups} " in
+    *" ${SHARE_GID} "*) info "OK: TC-RID-PLAIN: process carries the share group ${SHARE_GID}" ;;
+    *) die "TC-RID-PLAIN: process groups '${groups}' do not include the share group ${SHARE_GID}" ;;
+  esac
+  centry="$(docker inspect --format '{{json .Config.Entrypoint}}' "${cid}")"
+  ientry="$(docker inspect --format '{{json .Config.Entrypoint}}' "${IMAGE}")"
+  assert_eq "${centry}" "${ientry}" "TC-RID-PLAIN: image entrypoint not overridden (no root entrypoint)"
+
+  # All four targets collect and export; the handoff contract holds exactly
+  # (exact modes = the umask-proof observable, #1039 (c)).
+  wait_distinct_ids 4 "TC-RID-PLAIN"
+  assert_collections_clean "TC-RID-PLAIN"
+  local newest
+  newest="$(newest_zip_name)"
+  assert_eq "$(sudo stat -c '%a:%g' "${ACTIVE_EXPORT_DIR}/${newest}")" "640:${SHARE_GID}" \
+    "TC-RID-PLAIN: handoff ZIP is exactly 0640, group ${SHARE_GID}"
+  # Cross-uid consumer: ONLY route is the share group.
+  docker run --rm --user "${CONSUMER_UID}:${CONSUMER_UID}" --group-add "${SHARE_GID}" \
+    -v "${PLAIN_EXCHANGE}:/in:ro" "${BUSYBOX}" sh -c '
+    set -e
+    cp "/in/$1" /tmp/handoff.zip
+    mkdir -p /tmp/out
+    unzip -o /tmp/handoff.zip -d /tmp/out >/dev/null
+    [ "$(find /tmp/out -type f | wc -l)" -ge 1 ]
+  ' _ "${newest}" || die "TC-RID-PLAIN: cross-uid consumer could not read + unzip via the share group"
+  info "OK: TC-RID-PLAIN: cross-uid consumer read via group_add ${SHARE_GID} only"
+
+  # Secret sweep over this leg's surfaces (credential FILES are 0600 secrets
+  # by design and are excluded; everything observable must be clean).
+  local sweep="${WORK}/sweep-plain.txt" pw
+  {
+    cat "${PLAIN_DIR}/.env" "${PLAIN_DIR}/config.yaml" "${PLAIN_DIR}/docker-compose.yml"
+    cat "${TSCRIPT_DIR}/tc-rid-plain-init.log" "${TSCRIPT_DIR}/tc-rid-plain-init.log.rerun" "${TSCRIPT_DIR}/tc-rid-plain-up.log"
+    docker inspect "${cid}"
+    docker logs "${cid}" 2>&1
+  } >"${sweep}"
+  for pw in "${PW_PG1_ROTATED}" "${PW_PG2}" "${PW_PGL}" "${PW_MYSQL}"; do
+    assert_not_grep "${pw}" "${sweep}" "TC-RID-PLAIN: a password leaked into env/config/compose/inspect/logs"
+  done
+  info "OK: TC-RID-PLAIN: zero password hits across every observable surface"
+
+  # Leg teardown: free the API port and the project volumes for the next leg.
+  plain_compose down -v >/dev/null 2>&1 || die "TC-RID-PLAIN: compose down failed"
+  SIGNALS_COMPOSE_ARGS=(-f "${COMPOSE}")
+  ACTIVE_EXPORT_DIR="${EXPORT_DIR}"
+}
+
+# ---------------------------------------------------------------------------
+# TC-RID-E2E-CustomIdentity (#1039 (a), RID-R002/R005/R007): the WHOLE install
+# flow at CUSTOM knobs, from UNPREPARED storage — the ONLY preparation is the
+# DOCUMENTED new-directory procedure. No [TEST-INFRA] chown/chmod of the
+# exchange.
+# ---------------------------------------------------------------------------
+tc_rid_custom_identity() {
+  log "TC-RID-E2E-CustomIdentity: uid ${CUSTOM_UID}:${CUSTOM_GID}, share group ${CUSTOM_SHARE_GID} (RID-R002/R005/R007)"
+  E2E_IDENTITY_ENV=("SIGNALS_UID=${CUSTOM_UID}" "SIGNALS_GID=${CUSTOM_GID}" "ELEVARQ_SHARE_GID=${CUSTOM_SHARE_GID}")
+
+  # DOCUMENTED CUSTOMER PROCEDURE (kit INSTALL.md, new exchange directory):
+  # one admin command, numeric share GID (the docs state the group NAME is a
+  # convenience; the GID is the contract). <DIR_OWNER> is the harness user —
+  # a documented replace-table value; the owner is irrelevant to Signals.
+  sudo install -d -m 2770 -o "$(id -u)" -g "${CUSTOM_SHARE_GID}" "${CUSTOM_EXPORT_DIR}"
+  local dir_before
+  dir_before="$(sudo stat -c '%u:%g:%a' "${CUSTOM_EXPORT_DIR}")"
+
+  write_config "${CUSTOM_EXPORT_DIR}" "${CA_FILE}" "30s"
+  ACTIVE_EXPORT_DIR="${CUSTOM_EXPORT_DIR}"
+  local t="${TSCRIPT_DIR}/tc-rid-custom-up.log"
+  # Fresh volumes (wave2_teardown_default removed them): all 4 credentials
+  # re-prompt in sorted order; pg-primary uses the rotated fixture password.
+  printf '%s\n%s\n%s\n%s\n' "${PW_MYSQL}" "${PW_PG2}" "${PW_PGL}" "${PW_PG1_ROTATED}" \
+    | run_installer "${t}" up \
+    || { sed 's/^/  | /' "${t}"; die "TC-RID-E2E-CustomIdentity: up failed"; }
+  sed 's/^/  | /' "${t}"
+  local prompt_seq
+  prompt_seq="$(grep -o 'Password for database credential "[^"]*"' "${t}" \
+    | sed 's/.*"\(.*\)"/\1/' | paste -sd, -)"
+  assert_eq "${prompt_seq}" "mysql-reporting,pg-analytics,pg-legacy,pg-primary" \
+    "TC-RID-E2E-CustomIdentity: prompt order matches the sorted CredentialRefs the feed assumes"
+  assert_grep "uid ${CUSTOM_UID} (share group ${CUSTOM_SHARE_GID})" "${t}" \
+    "TC-RID-E2E-CustomIdentity: preflight probed AS the selected identity"
+
+  # Generated compose carries the selected identity + share group (RID-R007).
+  assert_grep "user: \"${CUSTOM_UID}:${CUSTOM_GID}\"" "${COMPOSE}" \
+    "TC-RID-E2E-CustomIdentity: generated compose user: is the selected identity"
+  assert_grep "- \"${CUSTOM_SHARE_GID}\"" "${COMPOSE}" \
+    "TC-RID-E2E-CustomIdentity: generated compose group_add carries the share group"
+
+  # The process IS the selected identity, carrying the share group.
+  local uid groups
+  uid="$(docker compose -f "${COMPOSE}" exec -T signals id -u | tr -d '[:space:]')"
+  assert_eq "${uid}" "${CUSTOM_UID}" "TC-RID-E2E-CustomIdentity: container process runs as uid ${CUSTOM_UID}"
+  groups="$(docker compose -f "${COMPOSE}" exec -T signals id -G | tr -d '\r')"
+  case " ${groups} " in
+    *" ${CUSTOM_SHARE_GID} "*) info "OK: TC-RID-E2E-CustomIdentity: process carries share group ${CUSTOM_SHARE_GID}" ;;
+    *) die "TC-RID-E2E-CustomIdentity: process groups '${groups}' do not include ${CUSTOM_SHARE_GID}" ;;
+  esac
+
+  # Credentials: 0600, owned by the SELECTED identity, never share-group
+  # readable (INV-RID-04 / CIM-R003).
+  local ref om
+  for ref in pg-primary pg-analytics mysql-reporting pg-legacy; do
+    om="$(docker run --rm -u 0 --entrypoint sh -v "${CRED_VOLUME}:/creds:ro" "${IMAGE}" \
+      -c 'stat -c "%a %u" "/creds/$1"' _ "${ref}" | tr -d '\r')"
+    assert_eq "${om}" "600 ${CUSTOM_UID}" "TC-RID-E2E-CustomIdentity: credential '${ref}' is 0600 owned by uid ${CUSTOM_UID}"
+  done
+  # /data provisioned for the custom knobs by the installer's one-shot init
+  # (RID-R005): group = the share group, setgid 2770.
+  om="$(docker run --rm -u 0 --entrypoint sh -v "${DATA_VOLUME}:/d:ro" "${IMAGE}" \
+    -c 'stat -c "%g:%a" /d' | tr -d '\r')"
+  assert_eq "${om}" "${CUSTOM_SHARE_GID}:2770" "TC-RID-E2E-CustomIdentity: /data volume is setgid 2770, group ${CUSTOM_SHARE_GID} (RID-R005)"
+
+  wait_ready
+  wait_distinct_ids 4 "TC-RID-E2E-CustomIdentity"
+  assert_collections_clean "TC-RID-E2E-CustomIdentity"
+
+  # Exchange contract under the custom share group: dir untouched since the
+  # documented procedure; ZIP exactly 0640 group 7700 (umask-proof exact-mode
+  # observable, AC-RID-05's e2e face).
+  assert_eq "$(sudo stat -c '%u:%g:%a' "${CUSTOM_EXPORT_DIR}")" "${dir_before}" \
+    "TC-RID-E2E-CustomIdentity: exchange dir owner/group/mode untouched by Signals"
+  local newest
+  newest="$(newest_zip_name)"
+  [ -n "${newest}" ] || die "TC-RID-E2E-CustomIdentity: no handoff ZIP delivered"
+  assert_eq "$(sudo stat -c '%a:%g' "${CUSTOM_EXPORT_DIR}/${newest}")" "640:${CUSTOM_SHARE_GID}" \
+    "TC-RID-E2E-CustomIdentity: handoff ZIP exactly 0640, group ${CUSTOM_SHARE_GID}"
+
+  # Cross-uid consumer IN THE CUSTOM SHARE GROUP: read + unzip + RENAME-retire
+  # (directory group-write is part of the RID-R003 contract) — rw mount, then
+  # the retire is reverted so later legs see a stable dir.
+  docker run --rm --user "${CONSUMER_UID}:${CONSUMER_UID}" --group-add "${CUSTOM_SHARE_GID}" \
+    -v "${CUSTOM_EXPORT_DIR}:/in" "${BUSYBOX}" sh -c '
+    set -e
+    cp "/in/$1" /tmp/handoff.zip
+    mkdir -p /tmp/out
+    unzip -o /tmp/handoff.zip -d /tmp/out >/dev/null
+    [ "$(find /tmp/out -type f | wc -l)" -ge 1 ]
+    mv "/in/$1" "/in/$1.consumed"
+    mv "/in/$1.consumed" "/in/$1"
+  ' _ "${newest}" || die "TC-RID-E2E-CustomIdentity: consumer (uid ${CONSUMER_UID}, group ${CUSTOM_SHARE_GID}) could not read+unzip+rename-retire"
+  info "OK: TC-RID-E2E-CustomIdentity: consumer read + rename-retire via the share group only"
+}
+
+# ---------------------------------------------------------------------------
+# TC-RID-E2E-ExistingDir (#1039 (b)): PRE-EXISTING customer storage, granted
+# via the DOCUMENTED zero-ownership-touch ACL procedure; ownership UNCHANGED.
+# ---------------------------------------------------------------------------
+tc_rid_existing_dir() {
+  log "TC-RID-E2E-ExistingDir: existing ${FIXTURE_OWNER_UID}:${FIXTURE_OWNER_UID} storage via documented setfacl, ownership unchanged"
+  # TEST INFRASTRUCTURE: the Given — storage that already belongs to a
+  # customer service account, with NO world access. This creation IS the
+  # pre-existing customer storage, not a setup step of the procedure.
+  sudo install -d -m 0750 -o "${FIXTURE_OWNER_UID}" -g "${FIXTURE_OWNER_UID}" "${EXISTING_DIR}"
+  local own_before
+  own_before="$(sudo stat -c '%u:%g' "${EXISTING_DIR}")"
+
+  # DOCUMENTED CUSTOMER PROCEDURE (kit INSTALL.md, existing directory — the
+  # ACL path: ownership and base mode stay untouched):
+  sudo setfacl -m "g:${CUSTOM_SHARE_GID}:rwx" -dm "g:${CUSTOM_SHARE_GID}:rwx" "${EXISTING_DIR}"
+  # The documented validate step:
+  sudo getfacl -n "${EXISTING_DIR}" 2>/dev/null | grep -q "group:${CUSTOM_SHARE_GID}:rwx" \
+    || die "TC-RID-E2E-ExistingDir: documented getfacl validation failed"
+  info "OK: TC-RID-E2E-ExistingDir: documented ACL grant applied + validated"
+
+  # The customer repoints export_directory and re-runs up (no re-prompt).
+  write_config "${EXISTING_DIR}" "${CA_FILE}" "30s"
+  local t="${TSCRIPT_DIR}/tc-rid-existing-up.log" rc=0 anchor
+  anchor="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  run_installer "${t}" up </dev/null || rc=$?
+  sed 's/^/  | /' "${t}"
+  assert_eq "${rc}" "0" "TC-RID-E2E-ExistingDir: up against the ACL-granted existing dir succeeds with EMPTY stdin"
+  wait_ready
+  ACTIVE_EXPORT_DIR="${EXISTING_DIR}"
+  wait_distinct_ids 4 "TC-RID-E2E-ExistingDir"
+  assert_collections_clean "TC-RID-E2E-ExistingDir" "${anchor}"
+
+  # The consumer reads via the share-group ACL (no world bits anywhere).
+  local newest
+  newest="$(newest_zip_name)"
+  [ -n "${newest}" ] || die "TC-RID-E2E-ExistingDir: no handoff ZIP delivered"
+  assert_eq "$(sudo stat -c '%a:%u' "${EXISTING_DIR}/${newest}")" "640:${CUSTOM_UID}" \
+    "TC-RID-E2E-ExistingDir: handoff ZIP exactly 0640, written by the selected identity"
+  docker run --rm --user "${CONSUMER_UID}:${CONSUMER_UID}" --group-add "${CUSTOM_SHARE_GID}" \
+    -v "${EXISTING_DIR}:/in:ro" "${BUSYBOX}" sh -c '
+    set -e
+    cp "/in/$1" /tmp/handoff.zip
+    mkdir -p /tmp/out
+    unzip -o /tmp/handoff.zip -d /tmp/out >/dev/null
+    [ "$(find /tmp/out -type f | wc -l)" -ge 1 ]
+  ' _ "${newest}" || die "TC-RID-E2E-ExistingDir: consumer could not read+unzip via the ACL share-group grant"
+  info "OK: TC-RID-E2E-ExistingDir: consumer read via the share-group ACL"
+
+  # The whole point: the customer storage's OWNERSHIP is unchanged.
+  assert_eq "$(sudo stat -c '%u:%g' "${EXISTING_DIR}")" "${own_before}" \
+    "TC-RID-E2E-ExistingDir: existing storage ownership UNCHANGED (${own_before})"
+}
+
+# ---------------------------------------------------------------------------
+# TC-RID-E2E-PersistenceCustom (#1039 (e)): container recreation + Docker
+# ENGINE restart under the CUSTOM identity — unattended return, same store,
+# same credentials, exports persisted.
+# ---------------------------------------------------------------------------
+tc_rid_persistence_custom() {
+  log "TC-RID-E2E-PersistenceCustom (1/2): docker compose up --force-recreate under the custom identity"
+  local cid_before cid_after anchor zips_before
+  cid_before="$(signals_cid)"
+  zips_before="$(count_zips)"
+  anchor="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  docker compose -f "${COMPOSE}" up -d --force-recreate signals >/dev/null 2>&1 \
+    || die "TC-RID-E2E-PersistenceCustom: force-recreate failed"
+  cid_after="$(signals_cid)"
+  if [ "${cid_after}" = "${cid_before}" ]; then
+    die "TC-RID-E2E-PersistenceCustom: container was not recreated"
+  fi
+  wait_ready
+  assert_eq "$(docker compose -f "${COMPOSE}" exec -T signals id -u | tr -d '[:space:]')" "${CUSTOM_UID}" \
+    "TC-RID-E2E-PersistenceCustom: recreated container still runs as uid ${CUSTOM_UID}"
+  assert_collections_clean "TC-RID-E2E-PersistenceCustom(recreate)" "${anchor}"
+  assert_ge "$(count_zips)" "${zips_before}" \
+    "TC-RID-E2E-PersistenceCustom: exports persisted across the recreation"
+
+  log "TC-RID-E2E-PersistenceCustom (2/2): Docker ENGINE restart — unattended return under the custom identity"
+  local inst_before inst_after eng_anchor
+  inst_before="$(instance_token_of_zips)"
+  assert_eq "$(printf '%s\n' "${inst_before}" | grep -c .)" "1" \
+    "TC-RID-E2E-PersistenceCustom: a single instance identity before the engine restart"
+  zips_before="$(count_zips)"
+  eng_anchor="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  sudo systemctl restart docker \
+    || die "TC-RID-E2E-PersistenceCustom: test infra could not restart the Docker engine"
+  # TEST INFRA: the fixture databases have no restart policy — bring them back
+  # (the datacenter's own database layer recovering, not a customer action).
+  docker start "${PG1_C}" "${PG2_C}" "${PGL_C}" "${MYSQL_C}" >/dev/null \
+    || die "TC-RID-E2E-PersistenceCustom: test infra could not restart the fixture databases"
+  pg_server_ready "${PG1_C}" postgres "${PG_SUPER_PW}" 60 || die "TC-RID-E2E-PersistenceCustom: pg1 fixture not ready after engine restart"
+  pg_server_ready "${PG2_C}" postgres "${PG_SUPER_PW}" 60 || die "TC-RID-E2E-PersistenceCustom: pg2 fixture not ready after engine restart"
+  pg_server_ready "${PGL_C}" postgres "${PG_SUPER_PW}" 60 || die "TC-RID-E2E-PersistenceCustom: pg-legacy fixture not ready after engine restart"
+  mysql_server_ready "${MYSQL_C}" root "${MYSQL_ROOT_PW}" 90 || die "TC-RID-E2E-PersistenceCustom: mysql fixture not ready after engine restart"
+  local i found=""
+  for i in $(seq 1 30); do
+    if [ -n "$(signals_cid)" ]; then found=yes; break; fi
+    sleep 2
+  done
+  [ -n "${found}" ] || die "TC-RID-E2E-PersistenceCustom: signals did not return unattended after the engine restart"
+  wait_ready
+  assert_eq "$(docker compose -f "${COMPOSE}" exec -T signals id -u | tr -d '[:space:]')" "${CUSTOM_UID}" \
+    "TC-RID-E2E-PersistenceCustom: returned container still runs as uid ${CUSTOM_UID}"
+  assert_collections_clean "TC-RID-E2E-PersistenceCustom(engine)" "${eng_anchor}"
+  inst_after="$(instance_token_of_zips)"
+  assert_eq "${inst_after}" "${inst_before}" \
+    "TC-RID-E2E-PersistenceCustom: instance identity survived the engine restart (same internal store)"
+  assert_ge "$(count_zips)" "${zips_before}" \
+    "TC-RID-E2E-PersistenceCustom: prior export ZIPs persisted across the engine restart"
+
+  # Credentials + config persisted: an empty-stdin re-up converges with NO
+  # re-prompt and recognizes all 4 credentials as provisioned.
+  local t="${TSCRIPT_DIR}/tc-rid-persist-reup.log" rc=0
+  run_installer "${t}" up </dev/null || rc=$?
+  sed 's/^/  | /' "${t}"
+  assert_eq "${rc}" "0" "TC-RID-E2E-PersistenceCustom: empty-stdin re-up succeeds (no re-prompt)"
+  assert_eq "$(grep -c 'already provisioned' "${t}" || true)" "4" \
+    "TC-RID-E2E-PersistenceCustom: all 4 credentials persisted across the engine restart"
+}
+
+# wave2_final_sweep — the INV-CIM-03 sweep across every wave-2 surface: all
+# transcripts (incl. the wave-2 legs), the current config + generated compose,
+# docker inspect, and the current daemon logs, for ALL FIVE passwords.
+wave2_final_sweep() {
+  log "Wave 2 final sweep: no password on any wave-2 surface"
+  local cid sweep="${WORK}/sweep-wave2.txt" pw
+  cid="$(signals_cid)"
+  {
+    cat "${TSCRIPT_DIR}"/*.log
+    cat "${CONFIG}"
+    cat "${COMPOSE}"
+    docker inspect "${cid}" "${PG1_C}" "${PG2_C}" "${PGL_C}" "${MYSQL_C}"
+    docker logs "${cid}" 2>&1
+  } >"${sweep}"
+  for pw in "${PW_PG1}" "${PW_PG2}" "${PW_PGL}" "${PW_MYSQL}" "${PW_PG1_ROTATED}"; do
+    assert_not_grep "${pw}" "${sweep}" \
+      "wave-2 sweep: a password leaked into a wave-2 surface (transcripts/config/compose/inspect/logs)"
+  done
+  info "OK: wave-2 sweep: zero hits for all 5 passwords across every surface"
+}
+
+# ---------------------------------------------------------------------------
 # Main.
 # ---------------------------------------------------------------------------
 main() {
@@ -1091,10 +1613,14 @@ main() {
   assert_pristine
   make_tls_fixtures
   setup_install_dir
-  # The TC-CIM-01 Given: an admin-prepared shared export directory the runtime
-  # uid can write (mode set AT CREATION as part of the Given — the customer
-  # install flow itself issues no chown/chmod).
-  install -d -m 0777 "${EXPORT_DIR}"
+  # The TC-CIM-01 Given: an admin-prepared shared EXCHANGE directory per the
+  # share-group contract (RID-R003, #1036) — setgid group-writable 2770, group
+  # = the share group, NEVER 0777 (INV-RID-02). This IS the DOCUMENTED
+  # new-directory procedure (kit INSTALL.md): one admin `install -d -m 2770
+  # -g <share-gid>` command; <DIR_OWNER> = the harness user (a documented
+  # replace-table value — the owner is irrelevant to Signals). The customer
+  # install flow itself still issues no chown/chmod.
+  sudo install -d -m 2770 -o "$(id -u)" -g "${SHARE_GID}" "${EXPORT_DIR}"
   start_databases
 
   # Negatives FIRST (pristine: nothing may have been started/provisioned).
@@ -1119,7 +1645,16 @@ main() {
   # TC-CIM-02 first swept.
   final_secret_sweep
 
-  log "installer-e2e PASS — TC-CIM-01..07 + TC-CCF-11 (tls: false opt-out + no-downgrade) executed against ${IMAGE}"
+  # WAVE 2 (#1039): the multi-identity matrix. The fixtures are reused; the
+  # default deployment + volumes are torn down so each leg starts clean.
+  wave2_teardown_default
+  tc_rid_plain_compose
+  tc_rid_custom_identity
+  tc_rid_existing_dir
+  tc_rid_persistence_custom
+  wave2_final_sweep
+
+  log "installer-e2e PASS — TC-CIM-01..07 + TC-CCF-11 + wave-2 identity matrix (PlainCompose, CustomIdentity, ExistingDir, PersistenceCustom) executed against ${IMAGE}"
 }
 
 final_secret_sweep() {

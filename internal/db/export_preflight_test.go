@@ -21,8 +21,11 @@ func TestPreflightExportDirWritable_WritableDir(t *testing.T) {
 	}
 }
 
-// TC-EDW-02 (boundary): a missing directory is self-provisioned (mkdir -p) and
-// then passes — the export destination is an output directory Signals owns.
+// TC-EDW-02 / AC-RID-06 (boundary): a missing directory is self-provisioned
+// (mkdir -p) and then passes — the export destination is an output directory
+// Signals owns. Per RID-R004 (#1036) a SELF-PROVISIONED exchange dir is setgid
+// group-writable 2770: group access for the share group, no world bits, and
+// setgid so handoff ZIPs inherit the share group.
 func TestPreflightExportDirWritable_SelfProvisionsMissingDir(t *testing.T) {
 	dir := t.TempDir()
 	dest := filepath.Join(dir, "nested", "out")
@@ -35,6 +38,12 @@ func TestPreflightExportDirWritable_SelfProvisionsMissingDir(t *testing.T) {
 	}
 	if !info.IsDir() {
 		t.Fatalf("preflight should have created a directory at %s", dest)
+	}
+	if got := info.Mode().Perm(); got != 0o770 {
+		t.Errorf("self-provisioned export dir mode = %o, want 0770 (group rwx, no world bits — RID-R004)", got)
+	}
+	if info.Mode()&os.ModeSetgid == 0 {
+		t.Errorf("self-provisioned export dir lacks the setgid bit (RID-R004 group inheritance)")
 	}
 }
 

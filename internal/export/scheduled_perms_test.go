@@ -15,12 +15,12 @@ import (
 	"time"
 )
 
-// AC-SAR-03 (normal): the scheduled export's final file is the cross-uid
-// HANDOFF artifact, created mode 0644 (world-read so a different-uid Analyzer
-// picks it up from a shared inbox with zero cross-uid config; safe because it
-// holds no secrets and authenticity is the signed manifest), and no temp file
-// remains (#871, SAR-R002).
-func TestScheduledExport_FinalFileIs0644(t *testing.T) {
+// AC-SAR-03 (normal): the scheduled export's final file is the shared-storage
+// HANDOFF artifact, created mode 0640 — GROUP-read via the one configurable
+// share group, inherited from the setgid exchange directory (revised SAR-R002,
+// #1036 / epic #1014; supersedes #871's world-read 0644) — and no temp file
+// remains. The explicit post-rename chmod makes the mode umask-proof.
+func TestScheduledExport_FinalFileIs0640(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("running as root defeats file permission checks")
 	}
@@ -41,8 +41,8 @@ func TestScheduledExport_FinalFileIs0644(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat final: %v", err)
 	}
-	if got := info.Mode().Perm(); got != 0o644 {
-		t.Errorf("final handoff file mode = %o, want 0644 (world-read for cross-uid pickup)", got)
+	if got := info.Mode().Perm(); got != 0o640 {
+		t.Errorf("final handoff file mode = %o, want 0640 (group-read for share-group pickup, SAR-R002)", got)
 	}
 
 	// No temp file (dotfile .*.tmp) left behind.
@@ -57,19 +57,19 @@ func TestScheduledExport_FinalFileIs0644(t *testing.T) {
 	}
 }
 
-// #871/#882 (SAR-R002): the export destination directory must be
-// world-traversable and the handoff ZIP world-readable INDEPENDENT of the
-// process umask, so a different-UID consumer can traverse the directory and
-// read the ZIP with zero cross-UID ownership config. The prior directory mode
-// (0700 preflight) and umask-masked MkdirAll/OpenFile broke cross-UID pickup
-// under a restrictive umask. This reproduces the JKL "cannot write snapshots to
-// the shared disk" failure shape and guards the fix.
+// AC-SAR-10 / AC-RID-05 (boundary): the handoff contract survives a hostile
+// umask (revised SAR-R002 / RID-R004, #1036). A directory the exporter
+// SELF-PROVISIONS is setgid group-writable 2770 (group access for the share
+// group, NO world bits — the pre-#1036 world-traversable 0755 is gone), and
+// the final ZIP is 0640 regardless of umask, because both modes are applied
+// via explicit chmod (umask-masked MkdirAll/OpenFile alone would strip the
+// group bits under umask 0077 and break share-group pickup).
 func TestScheduledExport_DirAndFileSurviveRestrictiveUmask(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("running as root defeats permission checks")
 	}
-	// A hostile umask that, without an explicit chmod, would mask 0755->0700
-	// (dir) and 0644->0600 (file), both of which block a different-UID consumer.
+	// A hostile umask that, without an explicit chmod, would mask the dir to
+	// 0700 and the file to 0600, both of which block a share-group consumer.
 	old := syscall.Umask(0o077)
 	defer syscall.Umask(old)
 
@@ -90,16 +90,18 @@ func TestScheduledExport_DirAndFileSurviveRestrictiveUmask(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat dest dir: %v", err)
 	}
-	// Others must have r-x on the directory (traversal + listing).
-	if got := di.Mode().Perm(); got&0o005 != 0o005 {
-		t.Errorf("export dir mode = %o, want world-traversable (o+rx); a different-UID consumer cannot reach the handoff ZIP", got)
+	if got := di.Mode().Perm(); got != 0o770 {
+		t.Errorf("self-provisioned export dir mode = %o, want 0770 (group rwx, no world bits — RID-R004)", got)
+	}
+	if di.Mode()&os.ModeSetgid == 0 {
+		t.Errorf("self-provisioned export dir lacks the setgid bit — group inheritance for handoff ZIPs is broken (RID-R004)")
 	}
 
 	fi, err := os.Stat(paths[0])
 	if err != nil {
 		t.Fatalf("stat handoff file: %v", err)
 	}
-	if got := fi.Mode().Perm(); got != 0o644 {
-		t.Errorf("handoff file mode = %o, want 0644 regardless of umask", got)
+	if got := fi.Mode().Perm(); got != 0o640 {
+		t.Errorf("handoff file mode = %o, want 0640 regardless of umask (SAR-R002)", got)
 	}
 }

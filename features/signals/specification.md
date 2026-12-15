@@ -26,7 +26,7 @@ acceptance against its exact digest (see `docs/release/acceptance-contract.md`).
 | Scheduled / unattended collection | SIGNALS-R031, scheduled-collection-anchor | all |
 | Registered targets + config survive restart/upgrade | SIGNALS-R036, config-apply-on-upgrade | all |
 | Export to existing customer-managed shared storage | SIGNALS-R127, scheduled-export, SAR-R002 | all |
-| Signals and Analyzer on separate hosts / different uids | SAR-R002 (cross-uid 0644 handoff) | all |
+| Signals and Analyzer on separate hosts / different uids | SAR-R002 (share-group 0640 handoff), RID-R003/R004 | all |
 | External authenticated administration | SIGNALS-R010/R011 | all |
 | No source/compiler/manual-edit/undocumented-env to install | SIGNALS-R027/28/30, CFG-R001 | all |
 

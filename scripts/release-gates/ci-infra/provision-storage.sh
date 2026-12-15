@@ -6,7 +6,8 @@
 # mounts it, then runs the CANDIDATE Signals image (as the runtime uid, against a
 # live PostgreSQL target) to perform an ACTUAL scheduled export onto the backend
 # — not a generic `printf`. It asserts: Signals wrote a snapshot ZIP as the
-# runtime uid under a hostile umask, the ZIP is mode 0644, and a DIFFERENT-uid
+# runtime uid under a hostile umask, the ZIP is group-read mode 0640 (revised
+# SAR-R002 / RID-R003, #1036), and a DIFFERENT-uid
 # consumer reads it (shared group + POSIX ACL). G5_NFS_SMB_WIRED is set by the
 # caller ONLY after the NFS and SMB real-export assertions pass here.
 #
@@ -83,7 +84,8 @@ trap on_exit EXIT
 
 # signals_export_onto: run the candidate Signals as the runtime uid, exporting a
 # REAL snapshot onto $1 (a mounted backend dir), then assert a Signals-written
-# ZIP appears (0644) and the consumer uid can read it. $2 = backend name,
+# ZIP appears (0640, share-group read) and the consumer uid can read it via
+# shared-group membership. $2 = backend name,
 # $3 = umask to impose.
 signals_export_onto() {
   local dir="$1" name="$2" umsk="$3" cname="g5sig-${2}"
@@ -161,7 +163,7 @@ signals_export_onto() {
   # traversal as root, consistent with the count above.
   local zip; zip="$(sudo find "${dir}" -maxdepth 1 -name '*.zip' -type f | head -1)"
   local mode; mode="$(sudo stat -c '%a' "${zip}")"
-  [ "${mode}" = "644" ] || { echo "G5[${name}]: FAIL — Signals export mode ${mode}, want 644" >&2; return 1; }
+  [ "${mode}" = "640" ] || { echo "G5[${name}]: FAIL — Signals export mode ${mode}, want 640 (revised SAR-R002: group-read, never world-read)" >&2; return 1; }
   # POSIX ACL is ONE access mechanism. DETECT whether THIS backend/mount actually
   # supports it (setfacl exit) rather than assuming by filesystem type — support
   # depends on server/protocol/fs/mount. Record the detected capability (surfaced
@@ -173,7 +175,7 @@ signals_export_onto() {
   echo "G5[${name}]: POSIX ACL support on this mount = ${acl_supported}"
   # MANDATORY on EVERY backend (NOT weakened): a DIFFERENT uid, under ITS OWN
   # identity, actually reads the export. Verified via the shared-group member
-  # g5consumer (0750 shared-group dir + 0644 zip) — the verified access OUTCOME,
+  # g5consumer (0750 shared-group dir + 0640 shared-group zip) — the verified access OUTCOME,
   # independent of the mechanism available on this mount.
   sudo -u g5consumer test -r "${zip}" \
     || { echo "G5[${name}]: FAIL — different-uid consumer (uid ${CONSUMER_UID}) cannot read the Signals export on ${name} (acl_support=${acl_supported})" >&2; return 1; }
@@ -265,7 +267,7 @@ sudo tee -a /etc/samba/smb.conf >/dev/null <<SMB
 SMB
 sudo systemctl restart smbd
 sudo mount -t cifs //localhost/g5share /mnt/g5-smb \
-  -o "username=root,password=smbpass,uid=${SIGNALS_UID},gid=${SHARED_GID},file_mode=0644,dir_mode=0755"
+  -o "username=root,password=smbpass,uid=${SIGNALS_UID},gid=${SHARED_GID},file_mode=0640,dir_mode=0770"
 signals_export_onto /mnt/g5-smb smb 077
 
 echo "G5: PASS — real Signals exports on bind + NFS + SMB, umask 022/077, different-uid consumer read via group+ACL, no 0777/root/privileged-container-for-signals"
@@ -273,10 +275,11 @@ echo "G5: PASS — real Signals exports on bind + NFS + SMB, umask 022/077, diff
 # #944: record REAL-execution evidence (digest-bound), replacing the bare
 # G5_NFS_SMB_WIRED env flag. Reaching this line means signals_export_onto
 # succeeded fail-loud for EVERY backend (bind umask 022/077 + NFS + SMB), each
-# with a real Signals export (0644) read by a different consumer uid. The
+# with a real Signals export (0640, share-group read — revised SAR-R002) read
+# by a different consumer uid in the shared group. The
 # reviewer entrypoint verifies this file (digest + nfs/smb backends present).
 python3 "$(dirname "$0")/emit-provision-evidence.py" \
   --out "${GATE_DIAG_DIR:-$(pwd)/gate-diagnostics}/g5-storage/g5-storage-evidence.json" \
   --digest "${CANDIDATE_IMAGE_DIGEST}" --gate G5.storage \
-  --assertions real_export_written,mode_0644,consumer_read_ok,no_root_no_0777 \
+  --assertions real_export_written,mode_0640,consumer_read_ok,no_root_no_0777 \
   --backends bind-022,bind-077,nfs,smb

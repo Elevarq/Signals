@@ -1,0 +1,89 @@
+# Acceptance — Runtime identity and shared-group storage (#1036, epic #1014)
+
+Spec: `runtime-identity.md`. Wave 1 (#1036) covers the unit-testable surface:
+handoff mode/umask behaviour (`internal/export/scheduled_perms_test.go`),
+self-provisioned directory mode (`internal/db/export_preflight_test.go`), and
+identity-aware guidance (`internal/db/preflight_guidance_test.go`). Wave 2
+(#1038/#1039, epic #1014) adds the cross-identity END-TO-END matrix on a
+native-Linux engine — the TC-RID-E2E-* legs of
+`scripts/release-gates/ci-infra/installer-e2e.sh` (CI job `installer-e2e`) —
+and the shipped no-installer compose artifact with its contract tests.
+
+```yaml
+- id: AC-RID-01            # normal — custom uid:gid collects and exports
+  ref: [RID-R002, RID-R007]
+  given: a deployment started with a custom non-root `user: <uid>:<gid>` and `group_add: [<share-gid>]`
+  when: a collection cycle and a scheduled export run
+  then: collection succeeds, /data is written, and the handoff ZIP lands in the exchange dir
+  test: installer-e2e.sh TC-RID-E2E-CustomIdentity (uid 4242:4242, share GID 7700, anchored clean collections + delivered ZIPs)
+
+- id: AC-RID-02            # normal — exchange access via supplementary group only
+  ref: [RID-R003, RID-R004]
+  given: an exchange directory setgid 2770 owned by the share group, and a Signals identity whose ONLY route to it is supplementary membership of that group
+  when: the scheduled exporter delivers
+  then: the ZIP is written, group = the share group, mode 0640
+  test: installer-e2e.sh TC-RID-E2E-CustomIdentity (exchange owner != the runtime identity; ZIP asserted exactly 0640 group 7700)
+
+- id: AC-RID-03            # normal — consumer in the share group reads the 0640 snapshot
+  ref: [RID-R003, SAR-R002]
+  given: a consumer process at a DIFFERENT uid that is a member of the share group
+  when: it opens the 0640 handoff ZIP from the exchange directory
+  then: the read succeeds via group membership (and rename-retire works via the 2770 directory)
+  test: installer-e2e.sh TC-CIM-07 + TC-RID-E2E-CustomIdentity (consumer uid 12345 reads, unzips AND rename-retires via group_add only; unit mode contract is TestScheduledExport_FinalFileIs0640)
+
+- id: AC-RID-04            # normal — /data usable under a custom identity
+  ref: [RID-R005, RID-R002]
+  given: a /data volume provisioned per RID-R005 (share group, 2770) and a custom non-root identity in the share group
+  when: the daemon opens its store
+  then: the DDW preflight passes and the store opens; db + sidecars remain 0600
+  test: installer-e2e.sh TC-RID-E2E-CustomIdentity (/data asserted 2770 group 7700; collections + persistence legs prove the store works)
+
+- id: AC-RID-05            # boundary — hostile umask cannot weaken the exchange contract
+  ref: [RID-R004]
+  given: a restrictive umask (0077) and a missing export destination
+  when: the exporter self-provisions and delivers
+  then: the directory is 2770 setgid and the ZIP is 0640 regardless of umask
+  test: TestScheduledExport_DirAndFileSurviveRestrictiveUmask
+
+- id: AC-RID-06            # boundary — self-provisioned export dir is never world-accessible
+  ref: [RID-R004]
+  given: a missing export destination at the config-validate phase
+  when: the EDW preflight self-provisions it
+  then: the directory is created setgid group-writable 2770 (no world bits)
+  test: TestPreflightExportDirWritable_SelfProvisionsMissingDir
+
+- id: AC-RID-07            # invalid — guidance names the ACTUAL identity, never a literal uid
+  ref: [RID-R001, RID-R006]
+  given: a data or export directory not writable by the current process identity
+  when: the preflight fails
+  then: the error names the actual runtime uid and the share-group remedy, and no Signals runtime error text hardcodes uid 10001
+  test: TestPreflightGuidance_NamesRuntimeIdentityAndShareGroup
+
+- id: AC-RID-08            # failure — wrong provisioning fails loud, no root self-heal
+  ref: [RID-R005, INV-RID-03]
+  given: a /data or exchange directory the selected identity cannot write
+  when: the daemon starts
+  then: startup aborts at the preflight with the remedy; nothing is chowned and no root process runs
+  test: TestPreflightExportDirWritable_NotWritable
+
+- id: AC-RID-09            # normal — the shipped no-installer compose path works end to end
+  ref: [RID-R008, RID-R002, RID-R003]
+  given: the shipped deploy/standalone/docker-compose.yml + .env, an UNPREPARED exchange directory, and ONLY the documented customer commands (credential one-shots + the `--profile init` exchange-init one-shot)
+  when: the admin runs the documented init one-shot and `docker compose up -d signals`
+  then: init reports EXCHANGE-READY and is idempotent/non-destructive on re-run; the daemon runs non-root with the share group; all targets collect; the ZIP is 0640 group <share-gid>; a cross-uid consumer reads via group membership
+  test: TestStandaloneComposePinsNonRootIdentity, TestStandaloneComposeInitIsProfileGatedOneShot, TestStandaloneComposeMountsAndPorts (artifact contract) + installer-e2e.sh TC-RID-E2E-PlainCompose (live)
+
+- id: AC-RID-10            # normal — existing customer storage granted with ownership untouched
+  ref: [RID-R003, INV-RID-01]
+  given: a pre-existing customer directory owned by a different service account (no world access) and the documented zero-ownership-touch ACL grant (setfacl -m/-dm g:<share-gid>:rwx)
+  when: Signals delivers scheduled exports there and a consumer in the share group reads them
+  then: collection, export, and the consumer read all succeed and the directory's owner uid:gid is byte-identical before and after
+  test: installer-e2e.sh TC-RID-E2E-ExistingDir
+
+- id: AC-RID-11            # normal — persistence across recreation and engine restart under a custom identity
+  ref: [RID-R002, RID-R005]
+  given: a running custom-identity deployment with stored credentials, snapshots, and delivered exports
+  when: the container is force-recreated and the Docker engine is restarted
+  then: the deployment returns unattended as the same identity, collections resume cleanly, the instance identity and prior exports persist, and no credential is re-prompted
+  test: installer-e2e.sh TC-RID-E2E-PersistenceCustom
+```

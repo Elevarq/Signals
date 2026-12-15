@@ -7,6 +7,9 @@ ACTIVE
 - **Prefix:** `SAR`
 - **Issue:** [#864](https://github.com/Elevarq/Signals/issues/864)
 - **Status:** ACTIVE
+- **Revision:** SAR-R002 revised 2026-12 by #1036 (epic #1014): the scheduled
+  handoff ZIP is now group-read `0640` under the shared-group storage contract
+  (`runtime-identity.md`), superseding the world-read `0644` rule from #871.
 
 ## Purpose
 
@@ -52,7 +55,7 @@ land in `elevarq-docs`; the in-repo operator docs state it too).
 |---|---|
 | db + sidecar files | mode `0600` after `Open`. |
 | CLI `-o` export output | mode `0600` (private at-rest). |
-| scheduled export temp + final ZIP (handoff artifact) | mode `0644` — world-read so a different-uid Analyzer picks it up from a shared inbox with zero cross-uid config; safe because it holds no secrets and authenticity is the signed manifest, not filesystem perms. |
+| scheduled export temp + final ZIP (handoff artifact) | final ZIP mode `0640` — group-read via the ONE configurable share group (default GID 2000, `runtime-identity.md` RID-R003), inherited from the setgid exchange directory; consumers join that group (`group_add`), never rely on world-read. The exporter applies an explicit post-rename `chmod 0640` so a restrictive umask can never strip the group-read bit. |
 | `manifest.json` (ZIP entry) | a JSON object: `manifest_version`, `signals_version`, `generated_at`, `public_key` (hex Ed25519 public key), and `files` — a map of every other ZIP entry name to its lowercase-hex SHA-256 digest. |
 | `manifest.json.sig` (ZIP entry) | the detached Ed25519 signature (lowercase hex) over the exact bytes of `manifest.json`. |
 
@@ -63,8 +66,8 @@ land in `elevarq-docs`; the in-repo operator docs state it too).
   created are mode `0600`.)
 - **B2 (Given** an export is written to a file **When** the write completes
   **Then** a CLI `-o` output is mode `0600`, a scheduled handoff ZIP is mode
-  `0644` (world-read for cross-uid pickup), and no temporary file is left
-  behind.)
+  `0640` (group-read for share-group pickup, group inherited from the setgid
+  exchange directory), and no temporary file is left behind.)
 - **B3 (Given** any export ZIP **When** it is built **Then** it contains a
   `manifest.json` digesting every other entry and a `manifest.json.sig`
   detached Ed25519 signature over `manifest.json`, and the `public_key` in
@@ -83,14 +86,28 @@ land in `elevarq-docs`; the in-repo operator docs state it too).
   sidecar it created to mode `0600`. Applying the mode is best-effort on the
   sidecars (they may not exist yet) but MUST succeed for the main db file or
   `Open` fails loud.
-- **SAR-R002** — The CLI `-o` export output file MUST be created mode `0600`
-  (private at-rest). The scheduled exporter's temp and final ZIPs are a
-  cross-container HANDOFF artifact and MUST be created mode `0644`: the
-  Analyzer runs as a different uid and reads the ZIP from a shared inbox, so
-  world-read eliminates all cross-uid ownership config. This is safe because
-  the snapshot carries no secrets (no customer rows, no credentials — targets
-  hold a `secret_ref` pointer) and its authenticity is the signed manifest
-  (SAR-R003/R004), not filesystem permissions.
+- **SAR-R002** *(REVISED 2026-12, #1036 / epic #1014 — supersedes the #871
+  world-read rule)* — The CLI `-o` export output file MUST be created mode
+  `0600` (private at-rest; unchanged). The scheduled exporter's final ZIP is a
+  shared-storage HANDOFF artifact and MUST be **group**-readable, never
+  world-readable: mode `0640`, with its group inherited from the setgid
+  shared exchange directory (the ONE configurable share group, default GID
+  2000 — `runtime-identity.md` RID-R003/R004). Consumers gain access through
+  membership of that share group (`group_add`), never through world-read and
+  never through uid matching; the consumer side additionally needs group
+  WRITE on the *directory* (2770) because the Analyzer rename-retires
+  consumed ZIPs (proven in its inbox runner) — directory write comes from the
+  setgid 2770 exchange dir, not from the file mode. Because `os.OpenFile`'s
+  create mode is umask-masked, the exporter MUST apply an explicit
+  `chmod 0640` to the final file after the atomic rename (umask 022/077
+  proof); the temp file is created inside the destination directory
+  (temp-file + rename, SE-R012) so setgid group inheritance covers the
+  temp→rename path. Rationale for superseding #871's world-read
+  justification: the group contract now carries cross-identity pickup, so the
+  "world-read eliminates all cross-uid ownership config" argument no longer
+  applies; the snapshot still carries no secrets and its authenticity remains
+  the signed manifest (SAR-R003/R004), but its moderately-sensitive metadata
+  is no longer exposed to every uid on a shared volume.
 - **SAR-R003** — Every export ZIP MUST include, as its final two entries, a
   `manifest.json` and a `manifest.json.sig`. `manifest.json.files` maps every
   other entry name to that entry's lowercase-hex SHA-256 digest. The manifest

@@ -1196,13 +1196,18 @@ jobs:
   # mechanism (customer-install-mechanism.md, #1016). Executes TC-CIM-01..07
   # against a LOCALLY BUILT image by driving the REAL customer artifacts
   # (deploy/standalone/signals-install.sh + a facade config.yaml) on a real
-  # Linux Docker Engine — the environment where the uid-10001 bind-mount
+  # Linux Docker Engine — the environment where the non-root bind-mount
   # permission semantics actually hold (macOS Docker Desktop masks them, which
   # is how the prior install acceptance falsely passed). 2 PostgreSQL + 1 MySQL
   # TLS fixtures with a private CA (the facade pins verify-full). Negatives
-  # (TC-CIM-04/05) run first against a pristine engine. CI-ONLY — never local.
+  # (TC-CIM-04/05) run first against a pristine engine. Wave 2 (#1038/#1039,
+  # runtime-identity.md): the TC-RID-E2E-* multi-identity matrix — the shipped
+  # no-installer compose path (deploy/standalone/docker-compose.yml), custom
+  # uid:gid + custom share GID from UNPREPARED storage via documented commands
+  # only, pre-existing customer storage via the documented ACL grant, and
+  # recreation + engine-restart persistence. CI-ONLY — never local.
   installer-e2e:
-    name: Installer e2e — native Linux (TC-CIM-01..07)
+    name: Installer e2e — native Linux (TC-CIM-01..07 + TC-RID-E2E matrix)
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout

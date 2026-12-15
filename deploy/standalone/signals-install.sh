@@ -5,10 +5,14 @@
 # into a running Signals deployment. You never edit Docker Compose, container
 # paths, UIDs, or secret mounts, and you never run chown/chmod yourself.
 #
-# The Signals container always runs as a NON-ROOT user (uid 10001). Credentials
-# are provisioned into a Docker-managed volume owned by that uid (via a one-shot
-# helper container), so no host chown is needed and no secret is ever written to
-# config.yaml, argv, shell history, logs, or diagnostics.
+# The Signals container always runs as a NON-ROOT user — the SELECTED runtime
+# identity (runtime-identity.md, #1036): SIGNALS_UID:SIGNALS_GID, default
+# 10001:10001, carrying the configurable share group ELEVARQ_SHARE_GID
+# (default 2000) as a supplementary group for shared-storage access.
+# Credentials are provisioned into a Docker-managed volume owned by that
+# identity (via a one-shot helper container), so no host chown is needed and
+# no secret is ever written to config.yaml, argv, shell history, logs, or
+# diagnostics. Credential files are NEVER share-group readable.
 #
 # Usage, run from THIS directory:
 #   ./signals-install.sh up                 # provision missing credentials + start
@@ -28,9 +32,34 @@ CRED_MOUNT="/run/signals/credentials"
 # Pinned, immutable release image. Override with SIGNALS_IMAGE for a specific
 # digest/tag; the customer kit ships this preset.
 IMAGE="${SIGNALS_IMAGE:-registry.elevarq.com/elevarq/signals:2.0.0-beta.5}"
+# Runtime identity knobs (runtime-identity.md RID-R007, #1036). The container
+# runs as the SELECTED non-root identity; uid/gid 10001:10001 is only the
+# default. ELEVARQ_SHARE_GID is the ONE share group that carries shared-storage
+# (export_directory) access as a supplementary group — configurable, default
+# 2000. These flow into the generated Compose `user:`/`group_add:`, the
+# credential-file ownership, the volume provisioning, and the preflight probes.
+SIGNALS_UID="${SIGNALS_UID:-10001}"
+SIGNALS_GID="${SIGNALS_GID:-10001}"
+ELEVARQ_SHARE_GID="${ELEVARQ_SHARE_GID:-2000}"
 
 log()  { printf '%s\n' "$*" >&2; }
 die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+# The identity knobs become Compose directives, chown arguments, and docker -u
+# flags — validate them as plain decimal ids and enforce the non-root contract
+# (INV-CIM-01 / INV-RID-03) before any use.
+valid_id() {
+	case "$1" in
+		*[!0-9]* | "") return 1 ;;
+		*) return 0 ;;
+	esac
+}
+validate_identity() {
+	valid_id "${SIGNALS_UID}" || die "SIGNALS_UID must be a decimal uid, got: ${SIGNALS_UID}"
+	valid_id "${SIGNALS_GID}" || die "SIGNALS_GID must be a decimal gid, got: ${SIGNALS_GID}"
+	valid_id "${ELEVARQ_SHARE_GID}" || die "ELEVARQ_SHARE_GID must be a decimal gid, got: ${ELEVARQ_SHARE_GID}"
+	[ "${SIGNALS_UID}" != "0" ] || die "SIGNALS_UID=0 is not supported: Signals never runs as root (runtime-identity.md INV-RID-03)."
+}
 
 require_tooling() {
 	command -v docker >/dev/null 2>&1 || die "Docker is required but not found on PATH."
@@ -38,6 +67,7 @@ require_tooling() {
 		die "The Docker Compose plugin is required (docker compose). Install it and retry."
 	fi
 	[ -f "${CONFIG}" ] || die "config.yaml not found in ${INSTALL_DIR}. Create it, then re-run."
+	validate_identity
 }
 
 # valid_ref rejects any credential reference that is not a safe filename, so a
@@ -66,37 +96,43 @@ cred_exists() {
 	docker run --rm --entrypoint sh -v "${CRED_VOLUME}:/creds:ro" "${IMAGE}" -c 'test -f "/creds/$1"' _ "$1" >/dev/null 2>&1
 }
 
-# preflight_probes implements CIM-R005: BEFORE anything is provisioned or
-# started, validate — as the actual runtime identity (uid 10001), via a real
+# preflight_probes implements CIM-R005 (revised by #1036 / RID-R006): BEFORE
+# anything is provisioned or started, validate — as the actual SELECTED runtime
+# identity (uid:gid + the share group as a supplementary group), via a real
 # access probe, never mode bits — that every referenced CA file is readable and
 # that the export directory is writable. On failure: stop with the path, the
-# uid, and the administrative fix. Nothing has been started or changed
-# (INV-CIM-04), and no customer path is ever modified (INV-CIM-02).
+# uid, and the administrative fix (leading with the share-group remedy).
+# Nothing has been started or changed (INV-CIM-04), and no customer path is
+# ever modified (INV-CIM-02).
 preflight_probes() {
 	for ca in ${SIGNALS_PLAN_CA_FILES}; do
 		[ -e "${ca}" ] || die "CA file ${ca} does not exist on this host. Fix the path in config.yaml (defaults.ca_file / ca_file). Nothing was started."
-		if ! docker run --rm --entrypoint sh -u 10001:10001 -v "${ca}:${ca}:ro" "${IMAGE}" \
+		if ! docker run --rm --entrypoint sh -u "${SIGNALS_UID}:${SIGNALS_GID}" --group-add "${ELEVARQ_SHARE_GID}" \
+			-v "${ca}:${ca}:ro" "${IMAGE}" \
 			-c 'test -r "$1"' _ "${ca}" >/dev/null 2>&1; then
-			die "CA file ${ca} is not readable by the Signals runtime user (uid 10001).
+			die "CA file ${ca} is not readable by the Signals runtime identity (uid ${SIGNALS_UID}).
 Fix (an administrator adjusts YOUR file; Signals never changes it): grant read, e.g. chmod o+r '${ca}'.
 Nothing was started."
 		fi
 	done
 	ed="${SIGNALS_PLAN_EXPORT_DIRECTORY}"
-	[ -d "${ed}" ] || die "export_directory ${ed} does not exist on this host. Create it and make it writable by uid 10001, then re-run. Nothing was started."
-	if ! docker run --rm --entrypoint sh -u 10001:10001 -v "${ed}:${ed}" "${IMAGE}" \
+	[ -d "${ed}" ] || die "export_directory ${ed} does not exist on this host. Create it and grant the Signals runtime identity (uid ${SIGNALS_UID}, share group ${ELEVARQ_SHARE_GID}) write access, then re-run. Nothing was started."
+	if ! docker run --rm --entrypoint sh -u "${SIGNALS_UID}:${SIGNALS_GID}" --group-add "${ELEVARQ_SHARE_GID}" \
+		-v "${ed}:${ed}" "${IMAGE}" \
 		-c 'f="$1/.signals-write-probe.$$" && : >"$f" && rm -f "$f"' _ "${ed}" >/dev/null 2>&1; then
-		die "export_directory ${ed} is not writable by the Signals runtime user (uid 10001).
-Fix (an administrator adjusts YOUR directory; Signals never changes it): e.g. chown 10001 '${ed}', or grant a group/ACL write.
+		die "export_directory ${ed} is not writable by the Signals runtime identity (uid ${SIGNALS_UID}, share group ${ELEVARQ_SHARE_GID}).
+Fix (an administrator adjusts YOUR directory; Signals never changes it): share-group model, e.g. chgrp ${ELEVARQ_SHARE_GID} '${ed}' && chmod 2770 '${ed}' (consumers join the group too), or chown ${SIGNALS_UID} '${ed}', or grant an ACL write.
 Nothing was started."
 	fi
-	log "preflight OK: CA file(s) readable and ${ed} writable as uid 10001"
+	log "preflight OK: CA file(s) readable and ${ed} writable as uid ${SIGNALS_UID} (share group ${ELEVARQ_SHARE_GID})"
 }
 
 # provision_credential prompts WITHOUT echo and writes the secret into the
-# credentials volume as mode 0600 owned by uid 10001, via a root one-shot
-# container reading the secret from STDIN (never argv). The host user needs no
-# root and no chown. The ref is passed as an argument, never interpolated.
+# credentials volume as mode 0600 owned by the SELECTED runtime identity
+# (CIM-R003 revised by #1036: credentials are read ONLY by Signals and are
+# NEVER share-group readable), via a root one-shot container reading the
+# secret from STDIN (never argv). The host user needs no root and no chown.
+# The ref and the identity are passed as arguments, never interpolated.
 provision_credential() {
 	ref=$1
 	valid_ref "${ref}" || die "unsafe credential reference: ${ref}"
@@ -107,19 +143,37 @@ provision_credential() {
 	if [ -n "${old_stty}" ]; then stty "${old_stty}" 2>/dev/null || true; fi
 	printf '\n' >&2
 	[ -n "${secret}" ] || die "empty password for ${ref}; nothing was provisioned."
-	# -u 0 because the pinned image defaults to uid 10001 and the chown to the
-	# runtime uid needs root INSIDE this one-shot container only; the daemon
-	# container never runs as root.
+	# -u 0 because the chown to the SELECTED runtime identity needs root INSIDE
+	# this one-shot container only; the daemon container never runs as root
+	# (INV-RID-03 — one-shot admin provisioning, not a root daemon).
 	printf '%s' "${secret}" | docker run --rm -i -u 0 --entrypoint sh -v "${CRED_VOLUME}:/creds" "${IMAGE}" \
-		-c 'umask 077; r=$1; cat >"/creds/${r}.tmp" && chmod 600 "/creds/${r}.tmp" && chown 10001:10001 "/creds/${r}.tmp" && mv "/creds/${r}.tmp" "/creds/${r}"' _ "${ref}" \
+		-c 'umask 077; r=$1; cat >"/creds/${r}.tmp" && chmod 600 "/creds/${r}.tmp" && chown "$2:$3" "/creds/${r}.tmp" && mv "/creds/${r}.tmp" "/creds/${r}"' \
+		_ "${ref}" "${SIGNALS_UID}" "${SIGNALS_GID}" \
 		|| { unset secret; die "failed to provision credential ${ref}"; }
 	unset secret
-	log "provisioned credential \"${ref}\" (mode 0600, owned by the Signals runtime uid)"
+	log "provisioned credential \"${ref}\" (mode 0600, owned by the Signals runtime identity ${SIGNALS_UID}:${SIGNALS_GID})"
 }
 
+# ensure_volumes creates the installer-owned volumes and provisions their
+# ownership for the SELECTED identity via a root one-shot (RID-R005 — the one
+# mechanism for both storages; installer-owned storage only, never a customer
+# path, INV-CIM-02):
+#   - data volume: owned <uid>:<share-gid>, setgid group-writable 2770, so the
+#     internal store works under the default identity AND any custom identity
+#     that joins the share group (the image default 10001:2000 covers only the
+#     default knobs; this re-provisions for custom ones). Store files inside
+#     stay 0600 owner-only (SAR-R001).
+#   - credentials volume: owned <uid>:<gid>, mode 0700 — never share-group
+#     accessible (CIM-R003).
+# Idempotent: re-running converges to the same ownership (CIM-R006).
 ensure_volumes() {
 	docker volume inspect "${CRED_VOLUME}" >/dev/null 2>&1 || docker volume create "${CRED_VOLUME}" >/dev/null
 	docker volume inspect "${DATA_VOLUME}" >/dev/null 2>&1 || docker volume create "${DATA_VOLUME}" >/dev/null
+	docker run --rm -u 0 --entrypoint sh \
+		-v "${DATA_VOLUME}:/provision/data" -v "${CRED_VOLUME}:/provision/creds" "${IMAGE}" \
+		-c 'chown "$1:$2" /provision/data && chmod 2770 /provision/data && chown "$1:$3" /provision/creds && chmod 700 /provision/creds' \
+		_ "${SIGNALS_UID}" "${ELEVARQ_SHARE_GID}" "${SIGNALS_GID}" \
+		|| die "could not provision volume ownership for the runtime identity ${SIGNALS_UID}:${SIGNALS_GID} (share group ${ELEVARQ_SHARE_GID})"
 }
 
 # config_fingerprint prints the sha256 of config.yaml, computed inside the
@@ -132,9 +186,13 @@ config_fingerprint() {
 
 # write_compose generates the internal Compose project. Customer-owned inputs
 # (config.yaml, each CA file, the export directory) are bind-mounted at the SAME
-# path the daemon expects, read-only where they are inputs. We never set a
-# 'user:' override (the image already runs uid 10001) and never modify the
-# ownership/permissions of any customer-owned path (INV-CIM-01/02).
+# path the daemon expects, read-only where they are inputs. The service runs as
+# the SELECTED non-root runtime identity with the share group as a
+# supplementary group (CIM-R007 revised by #1036: user: + group_add from the
+# SIGNALS_UID/SIGNALS_GID/ELEVARQ_SHARE_GID knobs, defaults 10001:10001 +
+# 2000), and we never modify the ownership/permissions of any customer-owned
+# path (INV-CIM-01/02). The knob values were validated as plain decimal ids
+# (validate_identity), so they cannot inject Compose directives.
 #
 # CIM-R006 (apply-on-edit): the service carries a label with the sha256 of
 # config.yaml. Compose recreates a container only when the SERVICE definition
@@ -165,6 +223,9 @@ write_compose() {
 		printf '    image: %s\n' "${IMAGE}"
 		printf '    pull_policy: missing\n'
 		printf '    restart: unless-stopped\n'
+		printf '    user: "%s:%s"\n' "${SIGNALS_UID}" "${SIGNALS_GID}"
+		printf '    group_add:\n'
+		printf '      - "%s"\n' "${ELEVARQ_SHARE_GID}"
 		printf '    labels:\n'
 		printf '      com.elevarq.signals.config-sha256: "%s"\n' "${cfg_sha}"
 		printf '    environment:\n'
@@ -176,15 +237,16 @@ write_compose() {
 		printf '      - %s:%s:ro\n' "${CRED_VOLUME}" "${CRED_MOUNT}"
 		printf '      - %s:/data\n' "${DATA_VOLUME}"
 		# Shared storage: bind the customer's export_directory at the same path
-		# the daemon writes to. Writability as uid 10001 was proven by
-		# preflight_probes BEFORE start (CIM-R005); the daemon's EDW preflight
-		# re-checks at startup as defense in depth (never chowned here).
+		# the daemon writes to. Writability as the SELECTED identity (with the
+		# share group) was proven by preflight_probes BEFORE start (CIM-R005);
+		# the daemon's EDW preflight re-checks at startup as defense in depth
+		# (never chowned here).
 		if [ -n "${SIGNALS_PLAN_EXPORT_DIRECTORY}" ]; then
 			printf '      - %s:%s\n' "${SIGNALS_PLAN_EXPORT_DIRECTORY}" "${SIGNALS_PLAN_EXPORT_DIRECTORY}"
 		fi
 		# Each customer CA file is mounted read-only at its own path so the
-		# daemon reads it there (verify-full). Readability as uid 10001 was
-		# proven by preflight_probes before start.
+		# daemon reads it there (verify-full). Readability as the SELECTED
+		# identity was proven by preflight_probes before start.
 		for ca in ${SIGNALS_PLAN_CA_FILES}; do
 			printf '      - %s:%s:ro\n' "${ca}" "${ca}"
 		done
@@ -199,8 +261,9 @@ write_compose() {
 cmd_up() {
 	require_tooling
 	read_plan
-	# CIM-R005: validate customer inputs as uid 10001 BEFORE provisioning or
-	# starting anything — a failed probe stops here, with nothing changed.
+	# CIM-R005: validate customer inputs as the SELECTED runtime identity
+	# (uid:gid + share group) BEFORE provisioning or starting anything — a
+	# failed probe stops here, with nothing changed.
 	preflight_probes
 	ensure_volumes
 	for ref in ${SIGNALS_PLAN_CREDENTIAL_REFS}; do

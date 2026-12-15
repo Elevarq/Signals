@@ -16,8 +16,9 @@
 #   (b) MANUAL collect + export via signalsctl works;
 #   (c) GENUINELY SCHEDULED unattended collect + export produces a NEW export
 #       ZIP with no manual trigger (ZIP count grows past the manual one);
-#   (d) a separate NON-ROOT, DIFFERENT-UID consumer reads the exported ZIP from
-#       the shared export dir with NO ownership change (0644 cross-UID handoff);
+#   (d) a separate NON-ROOT, DIFFERENT-UID consumer IN THE SHARE GROUP reads
+#       the exported ZIP from the shared export dir with NO ownership change
+#       (0640 share-group handoff — revised SAR-R002 / RID-R003, #1036);
 #   (e) config / targets / collection-history / scheduling SURVIVE a restart on
 #       the same volume (instance identity + all 3 targets + prior snapshots);
 #   (f) ELAPSED install time recorded (before pull/install -> after Ready);
@@ -55,8 +56,9 @@
 #   - Scheduled export: SignalsConfig.ScheduledExportEnabled() true when
 #     export_dest set and export_on_collect != false; writes one ZIP per target
 #     per cycle named <instance>-t<id>-<ts>.zip into export_dest
-#     (internal/export/scheduled.go), handoff file forced 0644 (scheduled.go
-#     :366/:388) for cross-UID pickup.
+#     (internal/export/scheduled.go), handoff file forced 0640 (explicit
+#     post-rename chmod in scheduled.go exportOne) — group-read via the share
+#     group inherited from the setgid exchange dir (revised SAR-R002, #1036).
 #   - API: /status + /export require the bearer token; /readyz + /livez +
 #     /health are auth-exempt (internal/api/server.go). CLI verbs status /
 #     collect now / export against SIGNALS_API_TOKEN (cmd/signalsctl/main.go).
@@ -138,6 +140,10 @@ readonly NET="cleanroom947-net"
 readonly WORK="${CLEANROOM_WORK:-$(mktemp -d)}"
 readonly EXPORT_DIR="${WORK}/exports"
 readonly CFG_DIR="${WORK}/etc-signals"
+# The ONE configurable share group of the shared-storage contract
+# (runtime-identity.md RID-R003, #1036) — the image/installer default GID. The
+# docker flow provisions the exchange dir for it and the consumer joins it.
+readonly SHARE_GID="2000"
 
 # ---------------------------------------------------------------------------
 # Logging / assertions — fail loud, never fake success.
@@ -515,8 +521,15 @@ run_docker() {
   start_databases
   write_signals_config cr947-pg1 cr947-pg2 cr947-mysql /exports
   mkdir -p "$EXPORT_DIR"
-  # The daemon runs as uid 10001 and must be able to create the handoff ZIPs.
-  chmod 0777 "$EXPORT_DIR"
+  # Admin-provision the shared EXCHANGE dir per the share-group contract
+  # (RID-R003, #1036): setgid group-writable 2770, group = the share group —
+  # NEVER 0777 (INV-RID-02). The one-shot root helper is the documented admin
+  # init action (the runner user cannot chgrp to a group it is not in); the
+  # daemon reaches the dir via its share-group membership (the image default
+  # identity carries the share group), and handoff ZIPs inherit the group via
+  # setgid.
+  docker run --rm -u 0 -v "${EXPORT_DIR}:/x" busybox:1.37 \
+    sh -c "chown :${SHARE_GID} /x && chmod 2770 /x"
   assert_no_commercial_dependency
 
   log "(f) Anonymous pull of the candidate image + timed install"
@@ -592,7 +605,7 @@ sys.exit(0 if ok>=3 else 1)'; then
     [ -f "$out_rel" ] \
       || die "manual export ZIP for target '${tgt}' not written to shared dir"
     # The manual CLI export is mode 0600 owned by the daemon uid (10001) — by design
-    # it is operator-scoped, NOT the cross-UID 0644 scheduled handoff — so the host
+    # it is operator-scoped, NOT the share-group 0640 scheduled handoff — so the host
     # runner user cannot READ it on a real Linux bind mount (it could on Docker-
     # Desktop-for-Mac, which maps ownership, masking this). Verify the PK\x03\x04
     # magic + non-zero size as the OWNING uid via a throwaway reader, not the host.
@@ -631,16 +644,21 @@ sys.exit(0 if ok>=3 else 1)'; then
   fi
   info "OK: scheduled export produced new ZIP(s) unattended (${sched_before} -> ${sched_after})"
 
-  log "(d) Cross-UID 0644 handoff: a DIFFERENT-UID non-root consumer reads the ZIP"
-  # Pick a scheduled handoff ZIP and verify (1) it is mode 0644 and (2) a
-  # separate container running as a DIFFERENT non-root uid can read it with NO
-  # ownership change. The daemon runs as uid 10001; the consumer runs as 12345.
-  local zip_rel zip_mode
+  log "(d) Share-group 0640 handoff: a DIFFERENT-UID consumer in the share group reads the ZIP"
+  # Pick a scheduled handoff ZIP and verify (1) it is mode 0640 with the share
+  # group inherited from the setgid exchange dir (revised SAR-R002 / RID-R003,
+  # #1036) and (2) a separate container running as a DIFFERENT non-root uid
+  # whose ONLY route is its supplementary share-group membership (group_add)
+  # can read it with NO ownership change. The daemon runs as uid 10001; the
+  # consumer runs as 12345 + group_add ${SHARE_GID}.
+  local zip_rel zip_mode zip_grp
   zip_rel="$(list_scheduled_zips "$EXPORT_DIR" | head -n1)"
   [ -n "$zip_rel" ] || die "no scheduled handoff ZIP to verify for cross-UID read"
   zip_mode="$(file_mode "$zip_rel")"
-  assert_eq "$zip_mode" "644" "scheduled handoff ZIP is world-readable 0644"
-  docker run --rm --user 12345:12345 -v "${EXPORT_DIR}:/in:ro" \
+  assert_eq "$zip_mode" "640" "scheduled handoff ZIP is group-read 0640 (revised SAR-R002, never world-read)"
+  zip_grp="$(stat -c '%g' "$zip_rel" 2>/dev/null || stat -f '%g' "$zip_rel")"
+  assert_eq "$zip_grp" "${SHARE_GID}" "handoff ZIP group inherited from the setgid exchange dir (share group ${SHARE_GID})"
+  docker run --rm --user 12345:12345 --group-add "${SHARE_GID}" -v "${EXPORT_DIR}:/in:ro" \
     busybox:1.37 sh -c '
       set -e
       id
@@ -649,7 +667,7 @@ sys.exit(0 if ok>=3 else 1)'; then
       head -c 4 "$f" | od -An -tx1
       echo "consumer (uid $(id -u)) read $(wc -c < "$f") bytes from $f"
     '
-  info "OK: different-uid (12345) non-root consumer read the 0644 handoff with no chown"
+  info "OK: different-uid (12345) share-group consumer read the 0640 handoff with no chown"
 
   log "(e) Persistence across restart on the same /data volume"
   local id_before id_after status_after n_after
@@ -885,12 +903,14 @@ sys.exit(0 if ok>=3 else 1)'; then
   done
   assert_ge "${sched_after:-0}" "$(( sched_before + 1 ))" "scheduled export produced a new ZIP in-pod (Helm)"
 
-  log "(d) 0644 cross-UID handoff (Helm): assert mode 0644 on the handoff ZIP"
+  log "(d) 0640 share-group handoff (Helm): assert mode 0640 on the handoff ZIP"
   local mode
+  # Revised SAR-R002 (#1036): the handoff ZIP is group-read 0640, never
+  # world-read; in-cluster the pod's fsGroup/volume group carries access.
   # SC2016: the $f / $() are intentionally evaluated by the pod's shell, not the host.
   # shellcheck disable=SC2016
   mode="$(kubectl -n "$ns" exec "$pod" -- sh -c 'f=$(find /data/exports -maxdepth 1 -type f -name "*.zip" | sort | head -n1); stat -c %a "$f"')"
-  assert_eq "$mode" "644" "Helm scheduled handoff ZIP is world-readable 0644"
+  assert_eq "$mode" "640" "Helm scheduled handoff ZIP is group-read 0640 (revised SAR-R002)"
 
   log "HELM clean-room PASS"
 }
@@ -1121,17 +1141,21 @@ sys.exit(0 if ok>=3 else 1)'; then
   fi
   info "OK: scheduled export produced new ZIP(s) unattended (${sched_before} -> ${sched_after})"
 
-  log "(d) Cross-UID 0644 handoff: a DIFFERENT-UID non-root consumer reads the ZIP"
-  # The native daemon runs as the runner's user; the handoff ZIP is forced 0644
-  # (scheduled.go). A separate NON-ROOT consumer at a DIFFERENT uid must read it
-  # with no ownership change. The export dir is on local disk, so the consumer
-  # is a busybox container at uid 12345 with the dir bind-mounted read-only.
-  local zip_rel zip_mode
+  log "(d) Share-group 0640 handoff: a DIFFERENT-UID consumer in the ZIP's group reads it"
+  # The native daemon runs as the runner's user; the handoff ZIP is forced 0640
+  # (revised SAR-R002, #1036) with the group it inherited from the export dir /
+  # the daemon's identity. A separate NON-ROOT consumer at a DIFFERENT uid,
+  # joined to THAT group as a supplementary group (the share-group mechanism,
+  # RID-R003), must read it with no ownership change. The export dir is on
+  # local disk, so the consumer is a busybox container at uid 12345 +
+  # group_add <zip-group> with the dir bind-mounted read-only.
+  local zip_rel zip_mode zip_grp
   zip_rel="$(list_scheduled_zips "$EXPORT_DIR" | head -n1)"
   [ -n "$zip_rel" ] || die "no scheduled handoff ZIP to verify for cross-UID read"
   zip_mode="$(file_mode "$zip_rel")"
-  assert_eq "$zip_mode" "644" "scheduled handoff ZIP is world-readable 0644"
-  docker run --rm --user 12345:12345 -v "${EXPORT_DIR}:/in:ro" \
+  assert_eq "$zip_mode" "640" "scheduled handoff ZIP is group-read 0640 (revised SAR-R002, never world-read)"
+  zip_grp="$(stat -c '%g' "$zip_rel" 2>/dev/null || stat -f '%g' "$zip_rel")"
+  docker run --rm --user "12345:12345" --group-add "${zip_grp}" -v "${EXPORT_DIR}:/in:ro" \
     busybox:1.37 sh -c '
       set -e
       id
@@ -1140,7 +1164,7 @@ sys.exit(0 if ok>=3 else 1)'; then
       head -c 4 "$f" | od -An -tx1
       echo "consumer (uid $(id -u)) read $(wc -c < "$f") bytes from $f"
     '
-  info "OK: different-uid (12345) non-root consumer read the 0644 handoff with no chown"
+  info "OK: different-uid (12345) share-group consumer read the 0640 handoff with no chown"
 
   log "(e) Persistence across a NATIVE restart on the same local data dir"
   # "restart" = SIGTERM the native process (graceful) + relaunch on the SAME

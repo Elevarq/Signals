@@ -39,8 +39,10 @@ func PreflightWritable(path string) error {
 	if err != nil {
 		if os.IsNotExist(err) {
 			return fmt.Errorf("data directory %s does not exist (from database.path %q) — "+
-				"mount a writable volume at it (chart: persistence + fsGroup; docker: "+
-				"create and chown the bind mount to uid %d)", dir, path, os.Getuid())
+				"mount a writable volume at it and grant the Signals runtime identity "+
+				"(uid %d) access: share-group model `chgrp <share-gid> %s && chmod 2770 %s` "+
+				"+ run Signals with that group (group_add), or chown it to uid %d; "+
+				"K8s: persistence + securityContext.fsGroup", dir, path, os.Getuid(), dir, dir, os.Getuid())
 		}
 		return fmt.Errorf("data directory %s is not accessible (from database.path %q): %w", dir, path, err)
 	}
@@ -50,9 +52,13 @@ func PreflightWritable(path string) error {
 
 	probe, err := os.CreateTemp(dir, ".signals-writecheck-*")
 	if err != nil {
-		return fmt.Errorf("data directory %s is not writable by uid %d (from database.path %q) — "+
-			"mount a writable volume (chart: persistence + fsGroup; docker: chown the bind "+
-			"mount to the container user, e.g. `chown %d %s`)", dir, os.Getuid(), path, os.Getuid(), dir)
+		// RID-R006 (#1036): name the ACTUAL runtime identity and lead with the
+		// share-group remedy — never a literal uid, never a blanket chown.
+		return fmt.Errorf("data directory %s is not writable by the Signals runtime identity "+
+			"(uid %d, from database.path %q) — grant access via the share group "+
+			"(`chgrp <share-gid> %s && chmod 2770 %s` + run Signals with group_add <share-gid>), "+
+			"or chown it to uid %d, or use a named volume; K8s: persistence + "+
+			"securityContext.fsGroup", dir, os.Getuid(), path, dir, dir, os.Getuid())
 	}
 	name := probe.Name()
 	_ = probe.Close()
@@ -66,7 +72,8 @@ func PreflightWritable(path string) error {
 //
 // The scheduled exporter writes each per-database ZIP by creating a temp file
 // in dest and renaming it into place (SE-R012). Over a root-owned bind mount
-// Signals (uid 10001) cannot create that temp file, so the export fails at
+// the non-root Signals runtime identity (customer-selected, default uid 10001
+// — RID-R001) cannot create that temp file, so the export fails at
 // runtime with "create temp: ... permission denied" — fail-loud but LATE (the
 // first delivery), with no startup signal. This mirrors the data-directory
 // preflight (PreflightWritable) for the local export destination: it is called
@@ -87,19 +94,24 @@ func PreflightExportDirWritable(dest string) error {
 	_, statErr := os.Stat(dest)
 	selfProvisioned := os.IsNotExist(statErr)
 
-	if err := os.MkdirAll(dest, 0o755); err != nil {
-		return fmt.Errorf("export_dest directory %s could not be created by uid %d: %w — "+
-			"make it writable by the Signals runtime uid %d (docker: `chown %d %s` or a named "+
-			"volume; K8s: fsGroup %d)", dest, os.Getuid(), err, os.Getuid(), os.Getuid(), dest, os.Getuid())
+	if err := os.MkdirAll(dest, 0o770); err != nil {
+		return fmt.Errorf("export_dest directory %s could not be created by the Signals runtime "+
+			"identity (uid %d): %w — grant access via the share group (`chgrp <share-gid> %s && "+
+			"chmod 2770 %s` + run Signals with group_add <share-gid>), or chown it to uid %d, or "+
+			"use a named volume; K8s: securityContext.fsGroup", dest, os.Getuid(), err, dest, dest, os.Getuid())
 	}
 	if selfProvisioned {
-		// #882: MkdirAll's mode is masked by the process umask, so a restrictive
-		// umask (e.g. 0077) would leave a self-provisioned dir 0700 and block a
-		// different-UID consumer from traversing to the handoff ZIP. Chmod is not
-		// umask-masked. Only for a dir WE created: a pre-existing operator dir
-		// keeps its mode (the writability probe below is the real gate, so a
-		// genuinely non-writable dir still fails loud with the remedy).
-		_ = os.Chmod(dest, 0o755)
+		// #882 + #1036 (RID-R004): MkdirAll's mode is masked by the process
+		// umask, so a restrictive umask (e.g. 0077) would leave a
+		// self-provisioned dir 0700 and block the share-group consumer. Chmod
+		// is not umask-masked. The dir becomes setgid group-writable 2770 —
+		// group access for the share group, NO world bits, and setgid so
+		// handoff ZIPs inherit the dir's group (os.Chmod cannot set the group
+		// itself; a specific share group is the admin init's job). Only for a
+		// dir WE created: a pre-existing operator dir keeps its mode (the
+		// writability probe below is the real gate, so a genuinely
+		// non-writable dir still fails loud with the remedy).
+		_ = os.Chmod(dest, 0o770|os.ModeSetgid)
 	}
 
 	info, err := os.Stat(dest)
@@ -112,9 +124,12 @@ func PreflightExportDirWritable(dest string) error {
 
 	probe, err := os.CreateTemp(dest, ".signals-export-writecheck-*")
 	if err != nil {
-		return fmt.Errorf("export_dest directory %s is not writable by uid %d — "+
-			"make it writable by the Signals runtime uid %d (docker: `chown %d %s` or a named "+
-			"volume; K8s: fsGroup %d)", dest, os.Getuid(), os.Getuid(), os.Getuid(), dest, os.Getuid())
+		// RID-R006 (#1036): name the ACTUAL runtime identity; lead with the
+		// share-group remedy (the #1014 shared-storage contract).
+		return fmt.Errorf("export_dest directory %s is not writable by the Signals runtime "+
+			"identity (uid %d) — grant access via the share group (`chgrp <share-gid> %s && "+
+			"chmod 2770 %s` + run Signals with group_add <share-gid>), or chown it to uid %d, or "+
+			"use a named volume; K8s: securityContext.fsGroup", dest, os.Getuid(), dest, dest, os.Getuid())
 	}
 	name := probe.Name()
 	_ = probe.Close()
@@ -184,8 +199,8 @@ func Open(path string, wal bool) (*DB, error) {
 			if strings.Contains(err.Error(), "unable to open database file") {
 				return nil, fmt.Errorf("cannot open database at %s (uid %d) — the data "+
 					"directory %s is not writable; mount a writable volume (chart: "+
-					"persistence + fsGroup; docker: chown the bind mount to the container "+
-					"user): %w", path, os.Getuid(), filepath.Dir(path), err)
+					"persistence + fsGroup; docker: grant the runtime identity access via the share "+
+					"group or chown the mount to it): %w", path, os.Getuid(), filepath.Dir(path), err)
 			}
 			return nil, fmt.Errorf("enable WAL at %s: %w", path, err)
 		}
@@ -199,8 +214,8 @@ func Open(path string, wal bool) (*DB, error) {
 			if strings.Contains(err.Error(), "unable to open database file") {
 				return nil, fmt.Errorf("cannot open database at %s (uid %d) — the data "+
 					"directory %s is not writable; mount a writable volume (chart: "+
-					"persistence + fsGroup; docker: chown the bind mount to the container "+
-					"user): %w", path, os.Getuid(), filepath.Dir(path), err)
+					"persistence + fsGroup; docker: grant the runtime identity access via the share "+
+					"group or chown the mount to it): %w", path, os.Getuid(), filepath.Dir(path), err)
 			}
 			return nil, fmt.Errorf("initialize database at %s: %w", path, err)
 		}
