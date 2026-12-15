@@ -62,7 +62,12 @@ echo "$4" >> lookups
 case "$4" in
   ghcr.io/elevarq/signals:*) got=$GHCR_DIGEST ;;
   docker.io/elevarq/signals:*) got=$HUB_DIGEST ;;
-  registry.elevarq.com/elevarq/signals:*) got=$DIRECT_DIGEST ;;
+  registry.elevarq.com/elevarq/signals:*)
+    [ "$HOME" != "$PWD/publisher" ]
+    [ "$DOCKER_CONFIG" = "$HOME/.docker" ]
+    [ "$(cat "$DOCKER_CONFIG/config.json")" = '{"auths":{}}' ]
+    [ -z "${REGISTRY_AUTH_FILE:-}${DOCKER_AUTH_CONFIG:-}${XDG_RUNTIME_DIR:-}${XDG_CONFIG_HOME:-}" ]
+    got=$DIRECT_DIGEST ;;
   *) exit 1 ;;
 esac
 [ -n "$got" ] || exit 1
@@ -109,6 +114,8 @@ printf '{"digest":"%s","manifests":[{"digest":"%s"}]}\n' "$got" "${IMAGE_DIGEST#
 			cmd := exec.Command("bash", "-c", script)
 			cmd.Dir = dir
 			cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"),
+				"HOME=" + dir + "/publisher", "DOCKER_CONFIG=" + dir + "/publisher/.docker",
+				"REGISTRY_AUTH_FILE=publisher", "DOCKER_AUTH_CONFIG=publisher", "XDG_RUNTIME_DIR=publisher", "XDG_CONFIG_HOME=publisher",
 				"IMAGE_NAME=" + ghcr, "DOCKERHUB_IMAGE=elevarq/signals", "REL=" + version,
 				"IMAGE_DIGEST=" + ghcr + "@" + digest, "CHART_DIGEST=" + chart,
 				"GHCR_OUTCOME=" + tc.ghcr, "HUB_OUTCOME=" + tc.mirror, "HUB_ENABLED=" + tc.mode, "CHART_OUTCOME=" + tc.chart,

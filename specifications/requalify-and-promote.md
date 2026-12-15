@@ -122,16 +122,17 @@ gate's own contract or the aggregate.
   project selected by the protected production environment. Copy the full GHCR index
   by qualified digest with its Cosign signatures. Do not replace a different
   published version. Verify registry.elevarq.com/elevarq/signals as a
-  customer using independent read-only access. Require the same index,
+  customer using anonymous read-only access (REG-AUTH-R02b). Use a fresh
+  empty credential profile for the full download, signature verification
+  and final direct tag lookup. Fail if anonymous access fails. Require the same index,
   Linux amd64 and arm64, a complete download and a valid destination
   signature issued by GitHub Actions to this repository's
   release-staged.yml on refs/heads/main. Missing or failed verification stops promotion and release
   notes, including when Docker Hub is explicitly disabled. Registries do
   not share a transaction. A partially completed copy is a failed release.
   Operations must confirm the protected production secrets
-  ELEVARQ_REGISTRY_COPY_ROLE_ARN, ELEVARQ_REGISTRY_COPY_PROJECT,
-  ELEVARQ_REGISTRY_COPY_REGION, ELEVARQ_REGISTRY_PULL_USER and
-  ELEVARQ_REGISTRY_PULL_TOKEN. Use read-only customer access for the download test.
+  ELEVARQ_REGISTRY_COPY_ROLE_ARN, ELEVARQ_REGISTRY_COPY_PROJECT and
+  ELEVARQ_REGISTRY_COPY_REGION. Never use a portal account for these reads.
   The project supplies its existing storage role, REGISTRY_BUCKET,
   REGISTRY_PREFIX and secret-backed GHCR_PULL_USER and GHCR_PULL_TOKEN.
   Keep standalone downloads independent of these credentials.

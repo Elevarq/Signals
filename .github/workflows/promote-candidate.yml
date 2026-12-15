@@ -291,8 +291,7 @@ jobs:
             5b3f1cbb86d869eee68120b9b45b9be983f3738442f87ee5f06b00edd0bab336 \
             oras /usr/local/bin
           oras version
-      # #1004. Check the customer-facing reader and the pre-existing copy
-      # project's OIDC binding before writing any customer tags.
+      # #1004. Only the publisher needs the existing copy project's OIDC binding.
       - name: Require the approved direct-download project binding
         id: direct_binding
         env:
@@ -307,12 +306,6 @@ jobs:
             { echo "::error::Missing or invalid production copy project or region" >&2; exit 1; }
           [[ "$COPY_ROLE" =~ ^arn:aws:iam::[0-9]{12}:role/[a-zA-Z0-9+=,.@_/-]+$ ]] ||
             { echo "::error::Missing or invalid production registry-copy role" >&2; exit 1; }
-      - name: Log in as a customer download reader
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
-        with:
-          registry: registry.elevarq.com
-          username: ${{ secrets.ELEVARQ_REGISTRY_PULL_USER }}
-          password: ${{ secrets.ELEVARQ_REGISTRY_PULL_TOKEN }}
       - name: Assume the registry-copy invoker role for this step only
         id: direct_auth
         uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e  # v6.3.2
@@ -358,17 +351,22 @@ jobs:
               *) echo "::error::Registry copy did not succeed ($status)" >&2; exit 1 ;;
             esac
           done
-      - name: Verify direct-download index, platforms, customer pull and signature
+      - name: Verify direct-download index, platforms, anonymous pull and signature
         id: verify_direct
         run: |
           set -euo pipefail
           repo=registry.elevarq.com/elevarq/signals
           digest="${IMAGE_DIGEST##*@}"
+          # REG-AUTH-R02b. Verify the free image without publisher or customer credentials.
+          tmp=$(mktemp -d)
+          trap 'rm -rf -- "${tmp:?}"' EXIT
+          unset REGISTRY_AUTH_FILE DOCKER_AUTH_CONFIG XDG_RUNTIME_DIR XDG_CONFIG_HOME
+          export HOME="$tmp" DOCKER_CONFIG="$tmp/.docker"
+          mkdir -m 700 "$DOCKER_CONFIG"
+          printf '%s\n' '{"auths":{}}' > "$DOCKER_CONFIG/config.json"
           test "$(oras resolve "$repo:$REL")" = "$digest"
           # Download the entire index and all images into a fresh layout so
           # a cached GHCR layer or a matching child digest cannot pass.
-          tmp=$(mktemp -d)
-          trap 'rm -rf -- "${tmp:?}"' EXIT
           oras cp --to-oci-layout "$repo@$digest" "$tmp/image:verified"
           test "$(oras resolve --oci-layout "$tmp/image:verified")" = "$digest"
           oras manifest fetch --oci-layout "$tmp/image:verified" | jq -e '
@@ -490,6 +488,13 @@ jobs:
           if [ "$HUB_ENABLED" = true ]; then verify_tag "$hub"; fi
 
           direct="registry.elevarq.com/elevarq/signals:${REL}"
+          # Recheck the advertised direct tag as an anonymous customer.
+          tmp=$(mktemp -d)
+          trap 'rm -rf -- "${tmp:?}"' EXIT
+          unset REGISTRY_AUTH_FILE DOCKER_AUTH_CONFIG XDG_RUNTIME_DIR XDG_CONFIG_HOME
+          export HOME="$tmp" DOCKER_CONFIG="$tmp/.docker"
+          mkdir -m 700 "$DOCKER_CONFIG"
+          printf '%s\n' '{"auths":{}}' > "$DOCKER_CONFIG/config.json"
           verify_tag "$direct"
           cat candidate-notes.md > release-notes.md
           {
