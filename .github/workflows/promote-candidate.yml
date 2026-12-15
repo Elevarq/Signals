@@ -206,15 +206,48 @@ jobs:
               raise SystemExit("Release source differs from the qualified build")
           if version != inv["release_version"] or version != os.environ["IMAGE_VERSION"]:
               raise SystemExit("Release, inventory and baked image versions must agree")
+          # release-staged.yml hashes the Helm package alongside the eight
+          # executables. Its inventory records SHA256SUMS in the original order.
+          packages = {f"{tool}-{osname}-{arch}" for tool in ("signals", "signalsctl")
+                      for osname in ("darwin", "linux") for arch in ("amd64", "arm64")}
+          packages.add(f"signals-{version}.tgz")
+          entries = {item["name"]: item for item in inv["artifacts"]}
+          expected = {"image", "chart", "sbom", "_inventory_complete"} | {"binary:" + f for f in packages}
+          if set(entries) != expected or len(entries) != len(inv["artifacts"]):
+              raise SystemExit("Qualified inventory has missing, duplicate or unexpected artifacts")
+          dist = pathlib.Path("dist")
+          files = list(dist.iterdir())
+          if (any(p.is_symlink() or not p.is_file() for p in files)
+                  or {p.name for p in files} != packages | {"sbom.spdx.json", "SHA256SUMS", "inventory.json"}):
+              raise SystemExit("Downloaded release file set differs from the qualified build")
+          sums = []
+          for name, item in entries.items():
+              if name.startswith("binary:"):
+                  filename = name[len("binary:"):]
+                  sums.append(f"{item['sha256']}  ./{filename}\n")
+              elif name == "sbom":
+                  filename = "sbom.spdx.json"
+              else:
+                  continue
+              if hashlib.sha256((dist / filename).read_bytes()).hexdigest() != item["sha256"]:
+                  raise SystemExit(f"Downloaded artifact differs from the qualified build: {filename}")
+          if (dist / "SHA256SUMS").read_bytes() != "".join(sums).encode():
+              raise SystemExit("Downloaded SHA256SUMS differs from the qualified inventory")
           tag = "refs/tags/v" + version
           # Annotated tags resolve to the peeled commit, lightweight tags directly.
           lines = subprocess.check_output(["git", "ls-remote", "origin", tag, tag + "^{}"], text=True)
           refs = {name: sha for sha, name in (line.split() for line in lines.splitlines())}
           if refs and refs.get(tag + "^{}", refs.get(tag)) != src:
               raise SystemExit("Existing release tag does not resolve to the qualified commit")
+          subprocess.run(["git", "fetch", "--no-tags", "--depth=1", "origin", src], check=True)
+          changelog = subprocess.check_output(["git", "show", src + ":CHANGELOG.md"], text=True)
+          heading = re.compile(r"\[" + re.escape(version) + r"\](?: - \d{4}-\d{2}-\d{2})?")
+          sections = (section.partition("\n") for section in re.split(r"(?m)^## ", changelog)[1:])
+          notes = [body.strip() for title, _, body in sections if heading.fullmatch(title)]
+          if len(notes) != 1 or not notes[0]:
+              raise SystemExit("Expected one nonempty changelog section for the qualified version")
+          pathlib.Path("candidate-notes.md").write_text(notes[0] + "\n")
           PY
-          git fetch --no-tags --depth=1 origin "$SRC_SHA"
-          git show "${SRC_SHA}:CHANGELOG.md" > candidate-CHANGELOG.md
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
         with:
@@ -315,7 +348,7 @@ jobs:
           # helm push repackages and does NOT reproduce the qualified OCI manifest
           # digest (#1002). Copy the EXACT qualified manifest + referenced blobs by
           # digest with ORAS — registry->registry, no repackage — preserving the digest.
-          oras login ghcr.io -u "${GH_ACTOR}" -p "${GH_TOKEN}"
+          printf '%s' "${GH_TOKEN}" | oras login ghcr.io -u "${GH_ACTOR}" --password-stdin
           oras cp "${SRC}" "${DST_REPO}:${REL}"
           GOT="$(oras manifest fetch --descriptor "${DST_REPO}:${REL}" | python3 -c 'import json,sys;print(json.load(sys.stdin)["digest"])')"
           if [ "${GOT}" != "${WANT}" ]; then
@@ -365,8 +398,7 @@ jobs:
           verify_tag "$ghcr"
           if [ "$HUB_ENABLED" = true ]; then verify_tag "$hub"; fi
 
-          awk -v heading="## [${REL}]" 'index($0,heading)==1 {f=1;next} /^## \[/{if(f)exit} f{print}' candidate-CHANGELOG.md > release-notes.md
-          [ -s release-notes.md ] || echo "Release ${REL}" > release-notes.md
+          cat candidate-notes.md > release-notes.md
           {
             echo ""
             echo "---"
@@ -384,6 +416,7 @@ jobs:
           tag_name: v${{ inputs.release_version }}
           target_commitish: ${{ steps.refs.outputs.src_sha }}
           body_path: release-notes.md
+          fail_on_unmatched_files: true
           files: |
             dist/sbom.spdx.json
             dist/SHA256SUMS

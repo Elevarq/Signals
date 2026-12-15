@@ -82,9 +82,9 @@ printf '{"digest":"%s","manifests":[{"digest":"%s"}]}\n' "$got" "${IMAGE_DIGEST#
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			for name, data := range map[string]string{
-				"oras":                   oras,
-				"CHANGELOG.md":           "## [" + version + "]\nWrong section\n",
-				"candidate-CHANGELOG.md": "## [" + version + "]\nRelease content\n## [earlier]\nWrong section\n",
+				"oras":               oras,
+				"CHANGELOG.md":       "## [" + version + "]\nWrong section\n",
+				"candidate-notes.md": "Release content\n",
 			} {
 				if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0700); err != nil {
 					t.Fatal(err)
@@ -175,6 +175,18 @@ func TestPromoteReleaseSource(t *testing.T) {
 	if script == "" || !release {
 		t.Fatal("missing source check or release step")
 	}
+	if err := yaml.Unmarshal([]byte(readStagedWorkflow(t)), &workflow); err != nil {
+		t.Fatal(err)
+	}
+	var inventory string
+	for _, step := range workflow.Jobs["build-stage"].Steps {
+		if step.ID == "inv" {
+			inventory = step.Run
+		}
+	}
+	if inventory == "" {
+		t.Fatal("missing staging inventory generator")
+	}
 	const version = "2.3.4-rc.7"
 	src, other := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	git := `#!/bin/sh
@@ -193,7 +205,13 @@ case "$1" in
     esac ;;
   fetch) [ "$*" = "fetch --no-tags --depth=1 origin $SRC_SHA" ] ;;
   show) [ "$2" = "$SRC_SHA:CHANGELOG.md" ] && [ "$CASE" != "no changelog" ] || exit 1
-    echo "qualified notes" ;;
+    case "$CASE" in
+      "no heading") echo "## [$REL]x" ;;
+      "empty heading") printf '## [%s]\n\n## [old]\nignored\n' "$REL"; exit ;;
+      "duplicate heading") printf '## [%s]\nfirst\n## [%s]\n' "$REL" "$REL" ;;
+      *) echo "## [$REL] - 2026-12-14" ;;
+    esac
+    printf 'qualified notes\n## [old]\nignored\n' ;;
   *) exit 1 ;;
 esac
 `
@@ -203,6 +221,9 @@ esac
 	}{
 		{"missing tag", true}, {"matching", true}, {"annotated", true}, {"wrong tag", false}, {"wrong annotated", false},
 		{"lookup failure", false}, {"no changelog", false}, {"bad inventory", false}, {"other source", false}, {"other version", false}, {"wrong image version", false},
+		{"no heading", false}, {"empty heading", false}, {"duplicate heading", false},
+		{"binary", false}, {"chart", false}, {"SBOM", false}, {"checksums", false},
+		{"missing file", false}, {"extra binary", false}, {"incomplete inventory", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -215,7 +236,8 @@ esac
 			case "wrong image version":
 				imageVersion = "9.9.9"
 			}
-			inv := fmt.Sprintf(`{"source_sha":%q,"release_version":%q}`, build, rel)
+			inv := stagedInventory(t, dir, inventory, build, rel, tc.name)
+
 			decision := fmt.Sprintf(`{"candidate":{"build_source_sha":%q},"artifact_inventory_sha256":"%x"}`, src, sha256.Sum256([]byte(inv)))
 			if tc.name == "bad inventory" {
 				inv += " "
@@ -239,11 +261,89 @@ esac
 				t.Fatalf("err=%v output=%s", err, out)
 			}
 			if tc.ok {
-				body, err := os.ReadFile(filepath.Join(dir, "candidate-CHANGELOG.md"))
+				body, err := os.ReadFile(filepath.Join(dir, "candidate-notes.md"))
 				if err != nil || string(body) != "qualified notes\n" {
 					t.Fatalf("notes=%q err=%v", body, err)
 				}
 			}
 		})
 	}
+}
+
+// Run the real staged generator. Its binary entries include the Helm package
+// because SHA256SUMS covers dist/* before the separate SBOM is generated.
+func stagedInventory(t *testing.T, dir, generator, src, version, scenario string) string {
+	t.Helper()
+	dist := filepath.Join(dir, "dist")
+	if err := os.Mkdir(dist, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dist, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const one = "signals-linux-amd64"
+	chart := "signals-" + version + ".tgz"
+	write(chart, "package")
+	for _, tool := range []string{"signals", "signalsctl"} {
+		for _, platform := range []string{"linux-amd64", "linux-arm64", "darwin-amd64", "darwin-arm64"} {
+			name := tool + "-" + platform
+			if scenario == "incomplete inventory" && name == one {
+				continue
+			}
+			write(name, name)
+		}
+	}
+	cmd := exec.Command("bash", "-ec", `(cd dist && sha256sum ./* > SHA256SUMS)
+echo '{}' > dist/sbom.spdx.json
+`+generator)
+	cmd.Dir = dir
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "VERSION=" + version, "SRC_SHA=" + src,
+		"STAGED=ghcr.io/elevarq/signals@sha256:" + strings.Repeat("1", 64), "CHART_DIGEST=sha256:" + strings.Repeat("2", 64)}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("generate staging inventory: %v %s", err, out)
+	}
+	switch scenario {
+	case "binary":
+		write(one, "altered")
+	case "chart":
+		write(chart, "altered")
+	case "SBOM":
+		write("sbom.spdx.json", "altered")
+	case "checksums":
+		write("SHA256SUMS", "")
+	case "missing file":
+		if err := os.Remove(filepath.Join(dist, one)); err != nil {
+			t.Fatal(err)
+		}
+	case "extra binary":
+		write("signals-extra", "extra")
+	}
+	raw, err := os.ReadFile(filepath.Join(dist, "inventory.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+func TestPromoteRegistryLogin(t *testing.T) {
+	for _, line := range strings.Split(readPromoteWorkflow(t), "\n") {
+		if !strings.Contains(line, "oras login ghcr.io") {
+			continue
+		}
+		// Exercise only the login line with a shell function, never a registry.
+		cmd := exec.Command("bash", "-ec", `oras() {
+            test "$*" = "login ghcr.io -u fixture --password-stdin"
+            test "$(cat)" = "$GH_TOKEN"
+        }
+`+line)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GH_ACTOR=fixture", "GH_TOKEN=dummy-secret"}
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("ORAS must receive its token via stdin: %v", err)
+		}
+		return
+	}
+	t.Fatal("missing ORAS login")
 }

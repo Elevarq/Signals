@@ -101,7 +101,13 @@ gate's own contract or the aggregate.
   a duplicate. Any other signing failure stops the workflow.
   Before any customer publication, verify the downloaded inventory hash,
   source SHA and release version against the decision and baked image.
+  Compare the full downloaded file set and hashes with the staged inventory,
+  including the chart package, both binaries for each OS and architecture,
+  the SBOM and the matching checksum list. Reject missing or unexpected files.
+  Pass the registry token to ORAS on standard input only.
   Use the qualified build SHA for the changelog and GitHub release tag.
+  Require exactly one nonempty changelog section for the approved version
+  before any publication. Use its contents for the final notes.
   An existing tag must resolve to that commit, including annotated tags.
   The promotion workflow may run from a newer approved harness.
 - **RQ-R009** — No alternative production publication path. Across ALL workflows,
