@@ -27,6 +27,11 @@ trap cleanup EXIT
 
 command -v docker >/dev/null 2>&1 || { echo "docker required"; exit 1; }
 
+PRODUCER="$(cd "$(dirname "$0")" && pwd)/g3-produce-evidence.sh"
+# shellcheck source=scripts/release-gates/ci-infra/g3-produce-evidence.sh
+. "${PRODUCER}"
+set +e   # the producer enables errexit, this test collects explicit outcomes
+
 # ---------- #962 SingleStore ----------
 echo "== #962 SingleStore fixture-client behavioural check =="
 if docker run -d --name "${SS}" -e ROOT_PASSWORD="${PW}" "${SS_IMAGE}" >/dev/null 2>&1; then
@@ -56,10 +61,6 @@ if docker run -d --name "${SS}" -e ROOT_PASSWORD="${PW}" "${SS_IMAGE}" >/dev/nul
     # and an OVERPRIVILEGED role is rejected. A static source guard alone is not
     # sufficient (#970 req 3).
     echo "== #970 verify_least_priv centralized-client behavioural check =="
-    PRODUCER="$(cd "$(dirname "$0")" && pwd)/g3-produce-evidence.sh"
-    # shellcheck source=scripts/release-gates/ci-infra/g3-produce-evidence.sh
-    . "${PRODUCER}"
-    set +e   # the producer enables `set -e`; this test drives with explicit if/|| checks
     # (a) ORIGINAL failing operation: verify_least_priv USED to read grants via the
     #     mysql/mariadb client, which the singlestoredb-dev image does not ship.
     if docker exec -e MYSQL_PWD="${PW}" "${SS}" sh -c "mysql --protocol=TCP -h127.0.0.1 -P3306 -uroot -N -e \"SHOW GRANTS FOR 'signals_ro'@'%'\" || mariadb --protocol=TCP -h127.0.0.1 -P3306 -uroot -N -e \"SHOW GRANTS FOR 'signals_ro'@'%'\"" >/dev/null 2>&1; then
@@ -113,22 +114,27 @@ docker rm -f "${SS}" >/dev/null 2>&1 || true
 
 # ---------- #963 ClickHouse single-node ----------
 echo "== #963 ClickHouse single-node query_log warm-up behavioural check =="
-if docker run -d --name "${CH}" -e CLICKHOUSE_USER=signals_ro -e CLICKHOUSE_PASSWORD="${PW}" -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=0 "${CH_IMAGE}" >/dev/null 2>&1; then
+if CLICKHOUSE_PASSWORD="${PW}" docker run -d --name "${CH}" -e CLICKHOUSE_USER=signals_ro -e CLICKHOUSE_PASSWORD -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=0 "${CH_IMAGE}" >/dev/null 2>&1; then
   chready=""
-  for _ in $(seq 1 45); do docker exec "${CH}" clickhouse-client --user signals_ro --password "${PW}" --query "SELECT 1" >/dev/null 2>&1 && { chready=1; break; }; sleep 2; done
+  for _ in $(seq 1 45); do admin_sql clickhouse "${CH}" "${PW}" "SELECT 1" >/dev/null 2>&1 && { chready=1; break; }; sleep 2; done
   if [ -n "${chready}" ]; then
+    if admin_sql clickhouse "${CH}" "invalid-$PW" "SELECT 1" >/dev/null 2>&1; then
+      bad "#972: wrong ClickHouse password accepted"
+    else
+      ok "#972: real client authenticates via environment and rejects wrong password"
+    fi
     # root cause: fresh server -> the collector's query_log SQL errors UNKNOWN_TABLE
     qlsql="SELECT type FROM system.query_log WHERE type='QueryFinish' LIMIT 1"
-    if docker exec "${CH}" clickhouse-client --user signals_ro --password "${PW}" --query "${qlsql}" >/dev/null 2>&1; then
+    if admin_sql clickhouse "${CH}" "${PW}" "${qlsql}" >/dev/null 2>&1; then
       bad "#963 root cause not reproduced: system.query_log existed on a fresh server before warm-up"
     else
       ok "#963 root cause reproduced: fresh single-node system.query_log is absent (UNKNOWN_TABLE) before warm-up"
     fi
     # the fix: warm-up query + SYSTEM FLUSH LOGS -> the collector SQL now succeeds
-    docker exec "${CH}" clickhouse-client --user signals_ro --password "${PW}" --query "SELECT count() FROM system.tables" >/dev/null 2>&1 || true
-    docker exec "${CH}" clickhouse-client --user signals_ro --password "${PW}" --query "SYSTEM FLUSH LOGS" >/dev/null 2>&1 \
-      || docker exec "${CH}" clickhouse-client --query "SYSTEM FLUSH LOGS" >/dev/null 2>&1 || true
-    if docker exec "${CH}" clickhouse-client --user signals_ro --password "${PW}" --query "${qlsql}" >/dev/null 2>&1; then
+    admin_sql clickhouse "${CH}" "${PW}" "SELECT count() FROM system.tables" >/dev/null || bad "#963: warm-up failed"
+    admin_sql clickhouse "${CH}" "${PW}" "SYSTEM FLUSH LOGS" \
+      || docker exec "${CH}" clickhouse-client --query "SYSTEM FLUSH LOGS" || bad "#963: log flush failed"
+    if admin_sql clickhouse "${CH}" "${PW}" "${qlsql}" >/dev/null 2>&1; then
       ok "#963 fix: after a warm-up query + SYSTEM FLUSH LOGS the query_log collector SQL succeeds"
     else
       bad "#963 fix: query_log still unavailable after SYSTEM FLUSH LOGS"
@@ -140,6 +146,11 @@ else
   bad "#963: could not start the clickhouse fixture"
 fi
 docker rm -f "${CH}" >/dev/null 2>&1 || true
+
+# Exercise real Linux permission checks in the same disposable image.
+docker run --rm --network none --entrypoint /bin/bash --user 0:0 \
+  -v "${here}:/g3:ro" "${CH_IMAGE}" /g3/g3-fixture-access-test.sh \
+  || bad "G3 consumer could not read the unmodified 0640 handoff"
 
 echo "G3-FIXTURE-CLIENT TEST: ${pass} passed, ${fail} failed"
 [ "${fail}" = 0 ] || exit 1
