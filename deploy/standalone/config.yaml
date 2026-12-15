@@ -3,6 +3,7 @@ defaults:
   collection_interval: 1h
   # ca_file: /etc/signals/ca/db-ca.pem
 export_directory: /srv/signals/exchange
+export_max_files: 168  # Keep the newest ZIPs per target. Set 0 to keep all.
 databases:
   - name: pg-primary
     engine: postgresql

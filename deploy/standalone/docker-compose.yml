@@ -40,7 +40,6 @@ services:
       SIGNALS_ENV: prod
       SIGNALS_LISTEN_ADDR: "0.0.0.0:8081"
       SIGNALS_LOG_JSON: "true"
-      SIGNALS_EXPORT_MAX_FILES: "${SIGNALS_EXPORT_MAX_FILES:-0}"
     volumes:
       # Customer inputs, read-only (INV-CIM-02: never modified by Signals).
       - ./config.yaml:/etc/signals/config.yaml:ro
