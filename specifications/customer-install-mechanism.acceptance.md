@@ -145,3 +145,35 @@ path separator / traversal shape. **When:** `CustomerInstallPlan` parses each.
 returned; valid inputs (absolute `[A-Za-z0-9._/-]` paths, `[A-Za-z0-9._-]+` refs)
 pass unchanged. **Expected:** Pass (TestCustomerInstallPlan_RejectsUnsafePaths,
 TestCustomerInstallPlan_RejectsUnsafeRefs).
+
+---
+
+### TC-CIM-10 — Validate before provisioning
+
+**Rules** CIM-R005, CIM-R008, CIM-R009, INV-CIM-04.
+
+Run the CLI in JSON and shell modes with an unsupported engine, out-of-range port, malformed or
+nonpositive interval, invalid provider, misspelled key, missing host, missing
+PostgreSQL database, unsafe path, second document or invalid field type.
+Expect nonzero status, empty stdout and a diagnostic on stderr that identifies
+the field or location without disclosing the submitted value. A valid mixed
+TLS policy must plan without credential files or database access.
+Run the installer against invalid configuration, unsafe installation paths
+and a directory as CA. Verify no provisioning, prompts or deployment changes.
+
+test: TestInstallPlanCLI, TestInstallerRejectsBeforeProvisioning
+
+---
+
+### TC-CIM-11 — Keep the exchange separate from private mounts
+
+**Rules** CCF-R007, CIM-R009, INV-CIM-04.
+
+Reject exchange paths equal to, inside or above `/data`, `/etc/signals`,
+`/run/signals/credentials` or a configured CA. Also reject CA paths that
+would replace a private mount or either configuration file. Test aliases,
+including repeated separators, dot components and `/var/run`. Check both
+the daemon loader and the plan. Accept distinct sibling paths and the
+standard CA directory with an exchange under `/srv`.
+
+test: TestCustomerMountSeparation, TestInstallPlanCLI

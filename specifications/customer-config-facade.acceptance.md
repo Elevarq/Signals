@@ -197,3 +197,18 @@ rejected as an unknown field (the facade schema exposes no internal knobs).
 **Then:** no generated `signals.yaml` or resolved-config file exists on disk, and
 no secret value appears in the loaded `config.yaml` representation, logs, or any
 written artifact. **Expected:** Pass.
+
+---
+
+### TC-CCF-12 — Reject ambiguous files and unsafe raw names
+
+**Rules** CCF-R004, CCF-R006.
+
+Load configurations with a second document, mixed schemas or path-shaped
+target names and credentials. Loading and planning must reject them before
+path normalization, even with explicit advanced authentication. Verify that
+a safe explicit reference plus advanced authentication uses the advanced
+provider and requests no password file.
+
+test: TestCustomerFacadeRejectsAmbiguity, TestCustomerFacadeRawRefs,
+TestCustomerFacadeAdvancedAuthOverridesExplicitRef
