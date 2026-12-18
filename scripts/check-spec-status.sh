@@ -37,7 +37,7 @@ log_fail() { printf "%s   ✗ %s%s\n" "${C_RED}"   "$1" "${C_RESET}" >&2; }
 
 # Basenames allowed to be non-ACTIVE, each with a reason. Format: "name reason".
 SPEC_STATUS_ALLOW=(
-  # (none — every shipped root spec is ACTIVE)
+  "migration-evidence-snapshot.md DRAFT contract (#1092); ACTIVE requires conformance fixtures + producer/consumer tests"
 )
 allowed() {
   local base="$1"
