@@ -47,8 +47,9 @@ func TestASECollector_Live_Pubs2Structural(t *testing.T) {
 	if area.Status != migrationsnapshot.StatusCollected {
 		t.Fatalf("area status = %s, want collected (%s)", area.Status, area.StatusDetail)
 	}
-	if n := area.ItemCount(); n != 11 {
-		t.Fatalf("pubs2 user tables = %d, want 11", n)
+	// 11 classic pubs2 tables + the committed parity_demo fixture table.
+	if n := area.ItemCount(); n != 12 {
+		t.Fatalf("pubs2 user tables = %d, want 12", n)
 	}
 	var titles *migrationsnapshot.Table
 	for i := range area.Databases[0].Tables {

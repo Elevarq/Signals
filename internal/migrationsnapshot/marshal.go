@@ -36,8 +36,41 @@ func (a StructuralArea) MarshalDeterministic() ([]byte, string, error) {
 			copy(cols, tables[ti].Columns)
 			sort.Slice(cols, func(i, j int) bool { return cols[i].Position < cols[j].Position })
 			tables[ti].Columns = cols
+			fks := make([]ForeignKey, len(tables[ti].ForeignKeys))
+			copy(fks, tables[ti].ForeignKeys)
+			sort.Slice(fks, func(i, j int) bool { return fks[i].Name < fks[j].Name })
+			tables[ti].ForeignKeys = fks
+			chks := make([]Check, len(tables[ti].Checks))
+			copy(chks, tables[ti].Checks)
+			sort.Slice(chks, func(i, j int) bool { return chks[i].Name < chks[j].Name })
+			tables[ti].Checks = chks
+			idxs := make([]Index, len(tables[ti].Indexes))
+			copy(idxs, tables[ti].Indexes)
+			sort.Slice(idxs, func(i, j int) bool { return idxs[i].Name < idxs[j].Name })
+			tables[ti].Indexes = idxs
 		}
 		c.Databases[di].Tables = tables
+		views := make([]View, len(c.Databases[di].Views))
+		copy(views, c.Databases[di].Views)
+		sort.Slice(views, func(i, j int) bool {
+			a, b := views[i], views[j]
+			if a.Database != b.Database {
+				return a.Database < b.Database
+			}
+			if a.SchemaOrOwner != b.SchemaOrOwner {
+				return a.SchemaOrOwner < b.SchemaOrOwner
+			}
+			return a.Name < b.Name
+		})
+		if len(views) > 0 {
+			c.Databases[di].Views = views
+		}
+		uts := make([]UserType, len(c.Databases[di].UserTypes))
+		copy(uts, c.Databases[di].UserTypes)
+		sort.Slice(uts, func(i, j int) bool { return uts[i].Name < uts[j].Name })
+		if len(uts) > 0 {
+			c.Databases[di].UserTypes = uts
+		}
 	}
 	if c.ExcludedSystemDatabases != nil {
 		ex := make([]string, len(c.ExcludedSystemDatabases))

@@ -61,3 +61,44 @@ without `SIGNALS_ASE_DSN`.
         from the ErrConnect class
   test: TestASECollector_Live_InsufficientPrivileges
 ```
+
+```yaml
+- id: AC-ASC-08            # normal — PK + secondary index with columns (B6)
+  ref: [ASC-R002, B6]
+  given: live pubs2 titles (declarative PK) and authors.aunmind (nonunique, 3 cols)
+  when: Collect runs
+  then: titles carries a primary key on title_id; aunmind appears nonunique with
+        its three columns in index order; raw status bits are preserved
+  test: TestASEStructural2_Live_KeysAndIndexes
+
+- id: AC-ASC-09            # normal — FKs resolved (B7)
+  ref: [ASC-R003, B7]
+  given: live pubs3 (12 declarative FKs)
+  when: Collect runs
+  then: titles carries a foreign key to publishers on pub_id with resolved
+        local and referenced column names
+  test: TestASEStructural2_Live_ForeignKeys
+
+- id: AC-ASC-10            # normal — checks and default expressions verbatim (B8)
+  ref: [ASC-R002, B8]
+  given: live pubs2 parity_demo (chk_qty_positive) and authors.phone (phonedflt)
+  when: Collect runs
+  then: the check expression contains qty > 0 verbatim; authors.phone carries
+        the phonedflt source text as its default expression
+  test: TestASEStructural2_Live_ChecksAndDefaults
+
+- id: AC-ASC-11            # normal — views and user types (B9)
+  ref: [B9]
+  given: live pubs2 (parity_view fixture; user types id and tid)
+  when: Collect runs
+  then: parity_view carries its verbatim definition and digest; tid carries
+        base type varchar, length 6, and any bound rule/default with source
+  test: TestASEStructural2_Live_ViewsAndUserTypes
+
+- id: AC-ASC-12            # boundary — increment-1 content keeps canonical bytes
+  ref: [ASC-R002]
+  given: an area containing only increment-1 fields
+  when: MarshalDeterministic runs under the increment-2 types
+  then: bytes are identical to the increment-1 marshaling (omitempty evolution)
+  test: TestStructuralArea_Increment1BytesStable
+```

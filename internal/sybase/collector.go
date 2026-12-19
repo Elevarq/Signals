@@ -63,6 +63,7 @@ func Collect(ctx context.Context, cfg Config) (migrationsnapshot.StructuralArea,
 
 	for _, db := range cfg.Databases {
 		scope := migrationsnapshot.Database{Name: db, Status: migrationsnapshot.StatusCollected}
+		var colDefaults map[string]map[string]int
 		switch {
 		case !identName.MatchString(db):
 			scope.Status = migrationsnapshot.StatusUnavailable
@@ -71,11 +72,15 @@ func Collect(ctx context.Context, cfg Config) (migrationsnapshot.StructuralArea,
 			if _, err := conn.Exec("use " + db); err != nil {
 				scope.Status = migrationsnapshot.StatusInsufficientPrivileges
 				scope.StatusDetail = err.Error()
-			} else if scope.Tables, err = collectTables(conn, db); err != nil {
+			} else if scope.Tables, colDefaults, err = collectTables(conn, db); err != nil {
 				// A failed catalog query must not masquerade as collected (B5).
 				scope.Status = migrationsnapshot.StatusUnavailable
 				scope.StatusDetail = err.Error()
 				scope.Tables = nil
+			} else if err := collectStructural2(conn, db, &scope, colDefaults); err != nil {
+				scope.Status = migrationsnapshot.StatusUnavailable
+				scope.StatusDetail = err.Error()
+				scope.Tables, scope.Views, scope.UserTypes = nil, nil, nil
 			}
 		}
 		area.Databases = append(area.Databases, scope)
@@ -85,7 +90,7 @@ func Collect(ctx context.Context, cfg Config) (migrationsnapshot.StructuralArea,
 
 // collectTables reads user tables and their columns from the current
 // database's catalog in one pass, columns in colid order.
-func collectTables(conn *freetds.Conn, db string) ([]migrationsnapshot.Table, error) {
+func collectTables(conn *freetds.Conn, db string) ([]migrationsnapshot.Table, map[string]map[string]int, error) {
 	const q = `
 select o.name, u.name, c.colid, c.name, t.name,
        c.length, c.prec, c.scale, c.status, c.cdefault
@@ -95,9 +100,10 @@ where o.type = 'U' and o.uid = u.uid
 order by u.name, o.name, c.colid`
 	rs, err := conn.Exec(q)
 	if err != nil {
-		return nil, fmt.Errorf("catalog query: %w", err)
+		return nil, nil, fmt.Errorf("catalog query: %w", err)
 	}
 	var tables []migrationsnapshot.Table
+	colDefaults := map[string]map[string]int{}
 	var cur *migrationsnapshot.Table
 	r := rs[0]
 	for r.Next() {
@@ -105,7 +111,13 @@ order by u.name, o.name, c.colid`
 		var colid, length, status, cdefault int
 		var prec, scale *int // nullable in syscolumns
 		if err := r.Scan(&tname, &owner, &colid, &cname, &typ, &length, &prec, &scale, &status, &cdefault); err != nil {
-			return nil, fmt.Errorf("catalog scan: %w", err)
+			return nil, nil, fmt.Errorf("catalog scan: %w", err)
+		}
+		if cdefault != 0 {
+			if colDefaults[tname] == nil {
+				colDefaults[tname] = map[string]int{}
+			}
+			colDefaults[tname][cname] = cdefault
 		}
 		if cur == nil || cur.Name != tname || cur.SchemaOrOwner != owner {
 			tables = append(tables, migrationsnapshot.Table{
@@ -128,7 +140,7 @@ order by u.name, o.name, c.colid`
 			Identity:          status&128 != 0, // bit 128: identity column
 		})
 	}
-	return tables, nil
+	return tables, colDefaults, nil
 }
 
 // declaredType reconstructs the verbatim type text from the catalog
