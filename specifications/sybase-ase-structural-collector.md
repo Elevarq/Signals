@@ -165,3 +165,16 @@ appear verbatim from `syscomments` (MES-R002).
 Given user views and `sp_addtype` user types, When collected, Then views
 carry verbatim definitions with digests, and user types carry base type,
 length, and their bound rule/default names with verbatim source.
+
+### B10 — Charset fidelity (increment 2b)
+
+The collector shall read the server default character set
+(`master..sysconfigures` config 131 joined to `master..syscharsets`) once per
+connection and transcode every collected text value (names, type text,
+defaults, check expressions, view and routine source) from it to UTF-8.
+Supported source charsets in this increment: `iso_1`/`latin1` (byte-wise
+Latin-1) and `ascii_8`/ASCII passthrough. An unsupported source charset
+classifies every scope `unavailable` with the charset named — snapshots never
+carry silently replaced or invalid UTF-8 text (contract constraint:
+transcoding failures are fidelity findings, not silent replacements). The
+emitter records the source charset in the manifest.

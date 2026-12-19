@@ -102,3 +102,15 @@ without `SIGNALS_ASE_DSN`.
   then: bytes are identical to the increment-1 marshaling (omitempty evolution)
   test: TestStructuralArea_Increment1BytesStable
 ```
+
+```yaml
+- id: AC-ASC-13            # normal+failure — charset fidelity (B10)
+  ref: [ASC-R002, B10]
+  given: live interpubs (iso_1, French/German accents) with the resume_fr
+         fixture proc whose comment carries e-acute, e-circumflex, c-cedilla
+         and sharp-s
+  when: Collect and CollectProcedural run
+  then: all collected text is valid UTF-8; resume_fr's source contains the
+        UTF-8 forms of the accented words (no U+FFFD anywhere); the unsupported
+        -charset path classifies scopes unavailable with the charset named
+  test: TestASE_Live_CharsetFidelity

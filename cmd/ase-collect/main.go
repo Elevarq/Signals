@@ -45,6 +45,11 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 			cfg.Databases = append(cfg.Databases, d)
 		}
 	}
+	charset, err := sybase.ServerCharsetForConfig(cfg)
+	if err != nil {
+		fmt.Fprintf(stderr, "ase-collect: %v\n", err)
+		return 1
+	}
 	area, err := sybase.Collect(context.Background(), cfg)
 	if err != nil {
 		fmt.Fprintf(stderr, "ase-collect: %v\n", err)
@@ -68,7 +73,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	now := time.Now().UTC().Format(time.RFC3339)
 	doc, err := migrationsnapshot.BuildDocument(migrationsnapshot.Manifest{
 		CollectorVersion: version, CollectorCommit: commit, CollectedAt: now,
-		Engine: "sybase-ase", EngineVersion: *engineVersion, RunMode: "on-demand",
+		Engine: "sybase-ase", EngineVersion: *engineVersion, SourceCharset: charset, RunMode: "on-demand",
 		ConsistencyPoint: migrationsnapshot.ConsistencyPoint{Mechanism: "none", Reference: "operator-declared", RecordedAt: now},
 		Target:           migrationsnapshot.TargetRef{Name: *host, Host: *host, Port: *port},
 	}, map[string]migrationsnapshot.AreaDoc{

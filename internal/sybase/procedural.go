@@ -32,6 +32,21 @@ func CollectProcedural(ctx context.Context, cfg Config) (migrationsnapshot.Proce
 	area.SchemaVersion = migrationsnapshot.ProceduralAreaSchemaVersion
 	area.Status = migrationsnapshot.StatusCollected
 
+	charset, err := serverCharset(conn)
+	if err != nil {
+		return area, err
+	}
+	tr := transcoderFor(charset)
+	if tr == nil {
+		for _, db := range cfg.Databases {
+			area.Databases = append(area.Databases, migrationsnapshot.ProceduralDatabase{
+				Name: db, Status: migrationsnapshot.StatusUnavailable,
+				StatusDetail: "unsupported source charset " + charset,
+			})
+		}
+		return area, nil
+	}
+
 	for _, db := range cfg.Databases {
 		scope := migrationsnapshot.ProceduralDatabase{Name: db, Status: migrationsnapshot.StatusCollected}
 		switch {
@@ -50,6 +65,7 @@ func CollectProcedural(ctx context.Context, cfg Config) (migrationsnapshot.Proce
 		}
 		area.Databases = append(area.Databases, scope)
 	}
+	transcodeProcedural(&area, tr)
 	return area, nil
 }
 

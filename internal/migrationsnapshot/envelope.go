@@ -15,6 +15,7 @@ type Manifest struct {
 	CollectedAt      string
 	Engine           string
 	EngineVersion    string
+	SourceCharset    string // original source charset; text is transcoded to UTF-8
 	Kind             string // ignored: the builder always emits migration-evidence
 	RunMode          string
 	ConsistencyPoint ConsistencyPoint
@@ -84,6 +85,7 @@ func BuildDocument(m Manifest, areas map[string]AreaDoc) ([]byte, error) {
 			"pg_version":        "",
 			"engine":            m.Engine,
 			"engine_version":    m.EngineVersion,
+			"source_charset":    m.SourceCharset,
 			"kind":              "migration-evidence",
 			"run_mode":          m.RunMode,
 			"consistency_point": m.ConsistencyPoint,
