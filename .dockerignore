@@ -13,3 +13,4 @@ examples/snapshot-example/
 /signalsctl
 /gen-collector-inventory
 /print-collector-sql
+/ase-collect
