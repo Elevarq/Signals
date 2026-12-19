@@ -129,3 +129,39 @@ emits a partially filled scope labeled `collected`.
   table-data reads (production-impact posture per the epic's run-mode rules).
 - Dev/test reference environment: ASE 16.0 SP02 with pubs2/pubs3 (epic
   comment 2026-12-18); version qualification beyond SP02 happens per project.
+
+## Increment 2 — constraints, indexes, views, user types (parity, #1098)
+
+Scope extension per DEC-039 (backend catalog-surface parity): the collector
+additionally reads `sysindexes` (with `index_col` resolution),
+`sysreferences`, `sysconstraints` + `syscomments` (check expressions and
+default/rule/view source), and the `systypes` user-type lineage.
+
+### B6 — Keys and indexes
+
+Given a table with a declarative primary key and secondary indexes, When
+collected, Then the table carries its primary key (name, columns in key
+order, clustered flag) and every index (unique/clustered derivation plus the
+raw `status`/`status2` bits preserved), with columns resolved via
+`index_col` in position order. A plain unique index on a pre-declarative
+table (pubs2 style) remains an Index only: the collector never infers a
+primary key the catalog does not declare (`status2` constraint bit required);
+PK inference from unique indexes is a consumer-side mapping decision.
+
+### B7 — Foreign keys with resolved columns
+
+Given `sysreferences` rows, When collected, Then each foreign key carries its
+constraint name, ordered local columns, and the referenced owner/table with
+ordered referenced columns (all 16 key slots supported).
+
+### B8 — Check constraints and default expressions verbatim
+
+Given a check constraint and a column with a bound or inline default, When
+collected, Then the check's expression text and the default object's source
+appear verbatim from `syscomments` (MES-R002).
+
+### B9 — Views and user types
+
+Given user views and `sp_addtype` user types, When collected, Then views
+carry verbatim definitions with digests, and user types carry base type,
+length, and their bound rule/default names with verbatim source.

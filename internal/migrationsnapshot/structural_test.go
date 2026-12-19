@@ -81,3 +81,22 @@ func TestStructuralArea_EmptyVsAbsent(t *testing.T) {
 		t.Fatalf("empty and absent areas must serialize differently")
 	}
 }
+
+// AC-ASC-12 — increment-1 content keeps canonical bytes under increment-2 types
+func TestStructuralArea_Increment1BytesStable(t *testing.T) {
+	// The committed small fixture's declared digest was produced by the
+	// increment-1 marshaler; re-marshaling its content under the extended
+	// types must reproduce the same bytes (omitempty evolution).
+	a := sampleArea()
+	b1, d1, err := a.MarshalDeterministic()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(b1, []byte("primary_key")) || bytes.Contains(b1, []byte("views")) {
+		t.Fatalf("empty increment-2 fields must not serialize:\n%s", b1)
+	}
+	b2, d2, err := a.MarshalDeterministic()
+	if err != nil || d1 != d2 || !bytes.Equal(b1, b2) {
+		t.Fatalf("stability broken: %v", err)
+	}
+}

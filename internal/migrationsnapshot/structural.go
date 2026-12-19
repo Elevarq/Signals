@@ -41,15 +41,77 @@ type Database struct {
 	Status       AreaStatus `json:"status"`
 	StatusDetail string     `json:"status_detail,omitempty"`
 	Tables       []Table    `json:"tables"`
+	Views        []View     `json:"views,omitempty"`
+	UserTypes    []UserType `json:"user_types,omitempty"`
 }
 
-// Table is a user table with its columns in ordinal order.
+// View carries the verbatim definition text and its digest.
+type View struct {
+	Database      string `json:"database"`
+	SchemaOrOwner string `json:"schema_or_owner"`
+	Name          string `json:"name"`
+	Definition    string `json:"definition"`
+	SourceDigest  string `json:"source_digest"`
+}
+
+// UserType is a user-defined type with its bound rule/default objects —
+// ASE's sp_addtype lineage; rules and defaults are standalone objects whose
+// verbatim source matters for conversion.
+type UserType struct {
+	Name         string `json:"name"`
+	BaseType     string `json:"base_type"`
+	Length       int    `json:"length,omitempty"`
+	BoundRule    string `json:"bound_rule,omitempty"`
+	BoundRuleSrc string `json:"bound_rule_source,omitempty"`
+	BoundDefault string `json:"bound_default,omitempty"`
+	BoundDefSrc  string `json:"bound_default_source,omitempty"`
+}
+
+// Table is a user table with its columns in ordinal order. Increment-2
+// fields are omitempty so increment-1 content keeps its canonical bytes.
 type Table struct {
-	Database      string   `json:"database"`
-	SchemaOrOwner string   `json:"schema_or_owner"`
-	Name          string   `json:"name"`
-	Kind          string   `json:"kind"` // "table" in increment 1
-	Columns       []Column `json:"columns"`
+	Database      string       `json:"database"`
+	SchemaOrOwner string       `json:"schema_or_owner"`
+	Name          string       `json:"name"`
+	Kind          string       `json:"kind"`
+	Columns       []Column     `json:"columns"`
+	PrimaryKey    *Key         `json:"primary_key,omitempty"`
+	ForeignKeys   []ForeignKey `json:"foreign_keys,omitempty"`
+	Checks        []Check      `json:"checks,omitempty"`
+	Indexes       []Index      `json:"indexes,omitempty"`
+}
+
+// Key is a primary-key (or unique-key) constraint realized by an index.
+type Key struct {
+	Name      string   `json:"name"`
+	Columns   []string `json:"columns"`
+	Clustered bool     `json:"clustered"`
+}
+
+// ForeignKey is a referential constraint with resolved column names.
+type ForeignKey struct {
+	Name        string   `json:"name"`
+	Columns     []string `json:"columns"`
+	RefDatabase string   `json:"ref_database"`
+	RefOwner    string   `json:"ref_owner"`
+	RefTable    string   `json:"ref_table"`
+	RefColumns  []string `json:"ref_columns"`
+}
+
+// Check is a check constraint with its verbatim expression text.
+type Check struct {
+	Name       string `json:"name"`
+	Expression string `json:"expression"`
+}
+
+// Index is one index with derived semantics plus the raw engine bits
+// preserved (MES-R002 spirit).
+type Index struct {
+	Name         string         `json:"name"`
+	Unique       bool           `json:"unique"`
+	Clustered    bool           `json:"clustered"`
+	Columns      []string       `json:"columns"`
+	EngineStatus map[string]int `json:"engine_status,omitempty"`
 }
 
 // Column carries verbatim and parsed type facts per contract MES-R002 and the
@@ -64,6 +126,9 @@ type Column struct {
 	NullableEffective bool   `json:"nullable_effective"`
 	HasDefault        bool   `json:"has_default"`
 	Identity          bool   `json:"identity"`
+	// DefaultExpression is the verbatim bound/inline default object source
+	// (increment 2); empty when HasDefault is false or source unavailable.
+	DefaultExpression string `json:"default_expression,omitempty"`
 }
 
 // ItemCount returns the number of tables across collected database scopes.
