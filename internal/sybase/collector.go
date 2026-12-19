@@ -61,6 +61,23 @@ func Collect(ctx context.Context, cfg Config) (migrationsnapshot.StructuralArea,
 	area.Status = migrationsnapshot.StatusCollected
 	area.ExcludedSystemDatabases = []string{"master", "model", "tempdb", "sybsystemdb", "sybsystemprocs", "sybpcidb"}
 
+	charset, err := serverCharset(conn)
+	if err != nil {
+		return area, err
+	}
+	tr := transcoderFor(charset)
+	if tr == nil {
+		// B10: unsupported charset is a classified fidelity gap, never
+		// silently replaced text.
+		for _, db := range cfg.Databases {
+			area.Databases = append(area.Databases, migrationsnapshot.Database{
+				Name: db, Status: migrationsnapshot.StatusUnavailable,
+				StatusDetail: "unsupported source charset " + charset,
+			})
+		}
+		return area, nil
+	}
+
 	for _, db := range cfg.Databases {
 		scope := migrationsnapshot.Database{Name: db, Status: migrationsnapshot.StatusCollected}
 		var colDefaults map[string]map[string]int
@@ -85,6 +102,7 @@ func Collect(ctx context.Context, cfg Config) (migrationsnapshot.StructuralArea,
 		}
 		area.Databases = append(area.Databases, scope)
 	}
+	transcodeStructural(&area, tr)
 	return area, nil
 }
 
