@@ -55,6 +55,16 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		fmt.Fprintf(stderr, "ase-collect: %v\n", err)
 		return 1
 	}
+	proc, err := sybase.CollectProcedural(context.Background(), cfg)
+	if err != nil {
+		fmt.Fprintf(stderr, "ase-collect: %v\n", err)
+		return 1
+	}
+	procPayload, procDigest, err := proc.MarshalDeterministic()
+	if err != nil {
+		fmt.Fprintf(stderr, "ase-collect: %v\n", err)
+		return 1
+	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	doc, err := migrationsnapshot.BuildDocument(migrationsnapshot.Manifest{
 		CollectorVersion: version, CollectorCommit: commit, CollectedAt: now,
@@ -63,6 +73,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		Target:           migrationsnapshot.TargetRef{Name: *host, Host: *host, Port: *port},
 	}, map[string]migrationsnapshot.AreaDoc{
 		"structural-catalog": {Status: string(area.Status), SchemaVersion: area.SchemaVersion, Digest: digest, ItemCount: area.ItemCount(), Payload: payload},
+		"procedural-source":  {Status: string(proc.Status), SchemaVersion: proc.SchemaVersion, Digest: procDigest, ItemCount: proc.ItemCount(), Payload: procPayload},
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "ase-collect: %v\n", err)

@@ -1,0 +1,64 @@
+# Acceptance — Sybase ASE Procedural Source Collector, Increment 1 (#1086)
+
+Spec: `sybase-ase-procedural-collector.md`. Untagged tests run in CI; live
+tests gate on `SIGNALS_ASE_DSN`.
+
+```yaml
+- id: AC-APC-01            # normal — verbatim source, digests, counts
+  ref: [APC-R001, APC-R002, B1]
+  given: live pubs2
+  when: CollectProcedural runs
+  then: procedures and triggers carry verbatim source and digests; byroyalty
+        contains its titleauthor query text
+  test: TestASEProcedural_Live_SourceAndDigests
+
+- id: AC-APC-02            # normal — procedure groups and trigger bindings
+  ref: [B2, B3]
+  given: live pubs2 (demo_group;1/;2 fixture group; multi-chunk history_proc;
+         totalsales_trig, deltitle)
+  when: CollectProcedural runs
+  then: demo_group appears with ordinals 1 and 2; multi-chunk history_proc is
+        ONE object with ordinal 0; totalsales_trig binds salesdetail with
+        insert+update+delete; deltitle binds titles with delete
+  test: TestASEProcedural_Live_GroupsAndTriggers
+
+- id: AC-APC-03            # normal — declared dependencies
+  ref: [APC-R004, B4]
+  given: live pubs2
+  when: CollectProcedural runs
+  then: a declared edge byroyalty -> titleauthor exists with database+owner on
+        both endpoints
+  test: TestASEProcedural_Live_Dependencies
+
+- id: AC-APC-04            # boundary — deterministic marshaling
+  ref: [APC-R002]
+  given: a procedural area built twice with scrambled input order
+  when: MarshalDeterministic runs
+  then: identical bytes and stable digest
+  test: TestProceduralArea_DeterministicSerialization
+
+- id: AC-APC-05            # failure — permission classifies per scope
+  ref: [APC-R003]
+  given: the lowpriv login against privtest (live)
+  when: CollectProcedural runs
+  then: the scope is insufficient-privileges with the server message and no
+        partial objects
+  test: TestASEProcedural_Live_InsufficientPrivileges
+```
+
+```yaml
+- id: AC-APC-06            # failure — hidden source is a classified gap (B5)
+  ref: [APC-R002, B5]
+  given: live pubs2 with hidden_demo_proc hidden via sp_hidetext
+  when: CollectProcedural runs
+  then: the object appears with hidden true, a reason, empty source and no
+        digest — never fabricated or partial source
+  test: TestASEProcedural_Live_HiddenSource
+
+- id: AC-APC-07            # invalid — config validation precedes connection
+  ref: [APC-R001]
+  given: configs with no host or no databases
+  when: CollectProcedural runs
+  then: ErrInvalidConfig without a connection attempt
+  test: TestASEProceduralCollector_InvalidConfig
+```
