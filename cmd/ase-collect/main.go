@@ -1,0 +1,75 @@
+//go:build ase_freetds
+
+// Command ase-collect runs the Sybase ASE structural collector and writes a
+// migration-evidence snapshot document to stdout
+// (specifications/migration-evidence-emitter.md). The password is read
+// exclusively from SIGNALS_ASE_PASSWORD (EMT-R003); no password flag exists.
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/elevarq/signals/internal/migrationsnapshot"
+	"github.com/elevarq/signals/internal/sybase"
+)
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Getenv, os.Stdout, os.Stderr))
+}
+
+func run(args []string, getenv func(string) string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("ase-collect", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	host := fs.String("host", "", "ASE host")
+	port := fs.Int("port", 5000, "ASE port")
+	user := fs.String("user", "", "login")
+	databases := fs.String("databases", "", "comma-separated databases to collect")
+	engineVersion := fs.String("engine-version", "", "source ASE version string (operator-declared, e.g. \"16.0 SP02 PL02\")")
+	if err := fs.Parse(args); err != nil {
+		return 1
+	}
+	pwd := getenv("SIGNALS_ASE_PASSWORD")
+	if pwd == "" {
+		fmt.Fprintln(stderr, "ase-collect: SIGNALS_ASE_PASSWORD is required (passwords are never flags)")
+		return 1
+	}
+	cfg := sybase.Config{Host: *host, Port: *port, User: *user, Password: pwd}
+	for _, d := range strings.Split(*databases, ",") {
+		if d = strings.TrimSpace(d); d != "" {
+			cfg.Databases = append(cfg.Databases, d)
+		}
+	}
+	area, err := sybase.Collect(context.Background(), cfg)
+	if err != nil {
+		fmt.Fprintf(stderr, "ase-collect: %v\n", err)
+		return 1
+	}
+	payload, digest, err := area.MarshalDeterministic()
+	if err != nil {
+		fmt.Fprintf(stderr, "ase-collect: %v\n", err)
+		return 1
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	doc, err := migrationsnapshot.BuildDocument(migrationsnapshot.Manifest{
+		CollectorVersion: version, CollectorCommit: commit, CollectedAt: now,
+		Engine: "sybase-ase", EngineVersion: *engineVersion, RunMode: "on-demand",
+		ConsistencyPoint: migrationsnapshot.ConsistencyPoint{Mechanism: "none", Reference: "operator-declared", RecordedAt: now},
+		Target:           migrationsnapshot.TargetRef{Name: *host, Host: *host, Port: *port},
+	}, map[string]migrationsnapshot.AreaDoc{
+		"structural-catalog": {Status: string(area.Status), SchemaVersion: area.SchemaVersion, Digest: digest, ItemCount: area.ItemCount(), Payload: payload},
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "ase-collect: %v\n", err)
+		return 1
+	}
+	fmt.Fprintln(stdout, string(doc))
+	return 0
+}
+
+var version, commit = "dev", "unknown"

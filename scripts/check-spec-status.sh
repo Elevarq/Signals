@@ -39,6 +39,7 @@ log_fail() { printf "%s   ✗ %s%s\n" "${C_RED}"   "$1" "${C_RESET}" >&2; }
 SPEC_STATUS_ALLOW=(
   "migration-evidence-snapshot.md DRAFT contract (#1092); ACTIVE requires conformance fixtures + producer/consumer tests"
   "sybase-ase-structural-collector.md DRAFT increment 1 (#1085); ACTIVE with the full structural scope + CI-run live qualification"
+  "migration-evidence-emitter.md DRAFT (#1085); ACTIVE with the collected engine version + CI-run live qualification"
 )
 allowed() {
   local base="$1"
