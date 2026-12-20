@@ -56,17 +56,22 @@ func TestLive_OracleCollectCommand(t *testing.T) {
 	if doc.Metadata.Engine != "oracle" || doc.Metadata.SourceCharset == "" || doc.Metadata.EngineVersion == "" {
 		t.Fatalf("manifest metadata = %+v", doc.Metadata)
 	}
-	area, ok := doc.Areas["structural-catalog"]
-	if !ok || area.SchemaVersion != "structural-catalog.v1" {
-		t.Fatalf("areas = %+v", doc.Areas)
-	}
-	// Contract gate: digest over compacted raw payload bytes.
-	var compact bytes.Buffer
-	if err := json.Compact(&compact, area.Payload); err != nil {
-		t.Fatal(err)
-	}
-	sum := sha256.Sum256(compact.Bytes())
-	if hex.EncodeToString(sum[:]) != area.Digest {
-		t.Fatalf("payload digest mismatch — the consumer gate would refuse this document")
+	// Both areas in one document (AC-OPC-05), each passing the digest gate.
+	for name, version := range map[string]string{
+		"structural-catalog": "structural-catalog.v1",
+		"procedural-source":  "procedural-source.v1",
+	} {
+		area, ok := doc.Areas[name]
+		if !ok || area.SchemaVersion != version {
+			t.Fatalf("area %s = %+v", name, doc.Areas)
+		}
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, area.Payload); err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(compact.Bytes())
+		if hex.EncodeToString(sum[:]) != area.Digest {
+			t.Fatalf("%s payload digest mismatch — the consumer gate would refuse this document", name)
+		}
 	}
 }

@@ -42,6 +42,7 @@ SPEC_STATUS_ALLOW=(
   "migration-evidence-emitter.md DRAFT (#1085); ACTIVE with the collected engine version + CI-run live qualification"
   "sybase-ase-procedural-collector.md DRAFT increment 1 (#1086); ACTIVE with functions + resolved/unresolved dependency edges + CI-run live qualification"
   "oracle-structural-collector.md DRAFT increment 1 (#1077); ACTIVE with the full #1077 scope + CI-run live qualification"
+  "oracle-procedural-collector.md DRAFT increment 1 (#1078); ACTIVE with resolved/unresolved dependency edges + CI-run live qualification"
 )
 allowed() {
   local base="$1"
