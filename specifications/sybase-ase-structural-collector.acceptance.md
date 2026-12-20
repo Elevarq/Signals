@@ -114,3 +114,14 @@ without `SIGNALS_ASE_DSN`.
         UTF-8 forms of the accented words (no U+FFFD anywhere); the unsupported
         -charset path classifies scopes unavailable with the charset named
   test: TestASE_Live_CharsetFidelity
+
+## AC-ASC-14 — computed columns (increment 3, #1085)
+
+- Given pubs2 with the committed fixture table `order_lines`
+  (`scripts/dev/ase-fixture-computed.sql`: one materialized and one virtual
+  computed column)
+- When the structural collector runs
+- Then `line_total` and `descr_upper` carry `virtual: true` and their
+  verbatim expressions (`qty * unit_price materialized`, `upper(descr)`)
+  in `default_expression`; ordinary columns are unchanged
+- test: TestLive_ASEComputedColumns

@@ -109,9 +109,31 @@ func Collect(ctx context.Context, cfg Config) (migrationsnapshot.StructuralArea,
 // collectTables reads user tables and their columns from the current
 // database's catalog in one pass, columns in colid order.
 func collectTables(conn *freetds.Conn, db string) ([]migrationsnapshot.Table, map[string]map[string]int, error) {
+	// Computed-column expressions: the hidden compute object's verbatim
+	// syscomments text, keyed by its object id (increment 3, AC-ASC-14).
+	computed := map[int]string{}
+	crs, err := conn.Exec(`
+select c.computedcol, m.text
+from syscolumns c, syscomments m
+where c.computedcol = m.id
+order by c.computedcol, m.colid`)
+	if err != nil {
+		return nil, nil, fmt.Errorf("computed-column query: %w", err)
+	}
+	for crs[0].Next() {
+		var id int
+		var text *string
+		if err := crs[0].Scan(&id, &text); err != nil {
+			return nil, nil, fmt.Errorf("computed-column scan: %w", err)
+		}
+		if text != nil {
+			computed[id] += *text
+		}
+	}
+
 	const q = `
 select o.name, u.name, c.colid, c.name, t.name,
-       c.length, c.prec, c.scale, c.status, c.cdefault
+       c.length, c.prec, c.scale, c.status, c.cdefault, c.computedcol
 from sysobjects o, sysusers u, syscolumns c, systypes t
 where o.type = 'U' and o.uid = u.uid
   and c.id = o.id and c.usertype = t.usertype
@@ -127,8 +149,8 @@ order by u.name, o.name, c.colid`
 	for r.Next() {
 		var tname, owner, cname, typ string
 		var colid, length, status, cdefault int
-		var prec, scale *int // nullable in syscolumns
-		if err := r.Scan(&tname, &owner, &colid, &cname, &typ, &length, &prec, &scale, &status, &cdefault); err != nil {
+		var prec, scale, computedcol *int // nullable in syscolumns
+		if err := r.Scan(&tname, &owner, &colid, &cname, &typ, &length, &prec, &scale, &status, &cdefault, &computedcol); err != nil {
 			return nil, nil, fmt.Errorf("catalog scan: %w", err)
 		}
 		if cdefault != 0 {
@@ -148,7 +170,7 @@ order by u.name, o.name, c.colid`
 		if nullable {
 			decl = "null"
 		}
-		cur.Columns = append(cur.Columns, migrationsnapshot.Column{
+		col := migrationsnapshot.Column{
 			Name:              cname,
 			Position:          colid,
 			DeclaredType:      declaredType(typ, length, prec, scale, status),
@@ -156,7 +178,15 @@ order by u.name, o.name, c.colid`
 			NullableEffective: nullable,
 			HasDefault:        cdefault != 0,
 			Identity:          status&128 != 0, // bit 128: identity column
-		})
+		}
+		if computedcol != nil && *computedcol != 0 {
+			// Computed column: virtual marking + verbatim expression,
+			// per the contract's generated-column note (increment 3).
+			col.Virtual = true
+			col.HasDefault = true
+			col.DefaultExpression = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(computed[*computedcol]), "AS"))
+		}
+		cur.Columns = append(cur.Columns, col)
 	}
 	return tables, colDefaults, nil
 }
