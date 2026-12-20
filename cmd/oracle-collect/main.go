@@ -54,6 +54,16 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		_, _ = fmt.Fprintf(stderr, "oracle-collect: %v\n", err)
 		return 1
 	}
+	proc, err := oracle.CollectProcedural(cfg)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "oracle-collect: %v\n", err)
+		return 1
+	}
+	procPayload, procDigest, err := proc.MarshalDeterministic()
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "oracle-collect: %v\n", err)
+		return 1
+	}
 	ev := *engineVersion
 	if ev == "" {
 		ev = meta.ServerVersion
@@ -66,6 +76,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		Target:           migrationsnapshot.TargetRef{Name: *service, Host: *host, Port: *port},
 	}, map[string]migrationsnapshot.AreaDoc{
 		"structural-catalog": {Status: string(area.Status), SchemaVersion: area.SchemaVersion, Digest: digest, ItemCount: area.ItemCount(), Payload: payload},
+		"procedural-source":  {Status: string(proc.Status), SchemaVersion: proc.SchemaVersion, Digest: procDigest, ItemCount: proc.ItemCount(), Payload: procPayload},
 	})
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "oracle-collect: %v\n", err)
