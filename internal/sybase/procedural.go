@@ -107,7 +107,7 @@ func collectProceduralScope(conn *freetds.Conn, db string, scope *migrationsnaps
 	rs, err = conn.Exec(`
 select o.id, o.name, u.name, o.type, c.number, c.colid, c.status, c.text
 from sysobjects o, sysusers u, syscomments c
-where o.uid = u.uid and c.id = o.id and o.type in ('P', 'TR')
+where o.uid = u.uid and c.id = o.id and o.type in ('P', 'TR', 'SF')
 order by o.name, c.number, c.colid`)
 	if err != nil {
 		return fmt.Errorf("source query: %w", err)
@@ -135,8 +135,11 @@ order by o.name, c.number, c.colid`)
 		a := byKey[k]
 		if a == nil {
 			objType := "procedure"
-			if otype == "TR" {
+			switch otype {
+			case "TR":
 				objType = "trigger"
+			case "SF": // scalar SQL function (increment 2, #1086)
+				objType = "function"
 			}
 			a = &acc{obj: migrationsnapshot.ProceduralObject{
 				Database: db, SchemaOrOwner: owner, Name: name, ObjectType: objType,

@@ -24,9 +24,16 @@ In scope (increment 1): per-database collection of procedure and trigger
 source from `syscomments` (chunks concatenated in `colid` order, group
 members separated by `number`), hidden-source detection (`sp_hidetext`),
 trigger bindings/events from the table rows' `instrig`/`deltrig`/`updtrig`,
-and `sysdepends` edges marked `declared`. Out of scope: functions and
-name-resolution (`resolved`/`unresolved`) edges, which arrive with the
-dynamic-SQL scan increment.
+and `sysdepends` edges marked `declared`.
+
+In scope (increment 2, added 2026-12-20, #1086): scalar SQL functions
+(`sysobjects` type `SF`) — verbatim source through the same syscomments
+path, object type `function`, hidden-source handling and declared
+dependency edges identical to procedures. Full ASE procedural DDL coverage
+for the documentation/tests MVP requires functions; they were the known gap.
+
+Out of scope: name-resolution (`resolved`/`unresolved`) edges, which arrive
+with the dynamic-SQL scan increment.
 
 ## Interfaces
 

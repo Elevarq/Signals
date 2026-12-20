@@ -62,3 +62,13 @@ tests gate on `SIGNALS_ASE_DSN`.
   then: ErrInvalidConfig without a connection attempt
   test: TestASEProceduralCollector_InvalidConfig
 ```
+
+## AC-APC-08 — functions collected verbatim (increment 2, #1086)
+
+- Given pubs2 with the scalar function `full_title` (reads `titles`)
+- When the procedural collector runs
+- Then `full_title` appears once with object type `function`, verbatim
+  source containing its RETURN logic, a source digest, and a declared
+  dependency edge `full_title -> titles`; procedures and triggers are
+  unchanged
+- test: TestLive_ASEFunctions
