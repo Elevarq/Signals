@@ -63,3 +63,27 @@ Live cases gate on `SIGNALS_ORACLE_DSN` (go-ora URL for the dev container's
   (Migrator inventory loader) parses it — asserted here by re-verifying
   digest and schema version
 - test: TestLive_OracleCollectCommand
+
+## AC-OSC-07 — constraints, indexes, views (increment 2)
+
+- Given the dev fixture
+- When the collector runs
+- Then `patients` carries its primary key (`patient_id`), the unique
+  constraint on `mrn` as a unique index entry, and the verbatim
+  `weight_kg >= 0` check; `admissions` carries the foreign key with
+  referenced table `PATIENTS` and column `PATIENT_ID`, and the
+  `ADMISSIONS_WARD_IX` index with both columns in order; `patients` indexes
+  are exactly the MRN unique entry plus the mixed function-based
+  `PATIENTS_MIXED_FX` carrying only its resolvable plain column (`MRN`) —
+  the PK-backing index is absent and the unique constraint is not reported
+  twice; no system-generated NOT NULL checks appear; `RECENT_ADMISSIONS` is present
+  with its verbatim definition and digest
+- test: TestLive_OracleConstraintsIndexesViews
+
+## AC-OSC-08 — sequences with snapshot-time state (increment 2)
+
+- Given the fixture's `VISIT_SEQ` (start 100, increment 10, cache 20)
+- When the collector runs
+- Then the scope's sequences carry `VISIT_SEQ` with increment 10, cache
+  20 and a last_number; no `ISEQ$$` identity-backing sequences appear
+- test: TestLive_OracleSequences

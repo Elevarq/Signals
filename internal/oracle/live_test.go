@@ -197,3 +197,98 @@ func TestLive_OracleScopeClassification(t *testing.T) {
 		t.Fatalf("every requested schema accounted exactly once (INV-OSC-03): %+v", area)
 	}
 }
+
+// AC-OSC-07 — increment 2: constraints, indexes, views.
+func TestLive_OracleConstraintsIndexesViews(t *testing.T) {
+	cfg := liveCfg(t, "ELEVARQ_MIGRATION")
+	area, _, err := Collect(cfg)
+	if err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	patients := findTable(area, "ELEVARQ_MIGRATION", "PATIENTS")
+	admissions := findTable(area, "ELEVARQ_MIGRATION", "ADMISSIONS")
+	if patients == nil || admissions == nil {
+		t.Fatalf("fixture tables missing")
+	}
+	if patients.PrimaryKey == nil || patients.PrimaryKey.Columns[0] != "PATIENT_ID" {
+		t.Fatalf("pk = %+v", patients.PrimaryKey)
+	}
+	// Exactly the MRN unique entry + the mixed FBI with only its plain
+	// column: the PK-backing index is absent, nothing reported twice.
+	if len(patients.Indexes) != 2 {
+		t.Fatalf("patients indexes must be exactly {mrn unique, mixed fbi}: %+v", patients.Indexes)
+	}
+	uq, fbi := false, false
+	for _, ix := range patients.Indexes {
+		switch {
+		case ix.Unique && len(ix.Columns) == 1 && ix.Columns[0] == "MRN":
+			uq = true
+		case ix.Name == "PATIENTS_MIXED_FX":
+			if len(ix.Columns) != 1 || ix.Columns[0] != "MRN" {
+				t.Fatalf("FBI must carry only resolvable plain columns: %+v", ix)
+			}
+			fbi = true
+		}
+	}
+	if !uq || !fbi {
+		t.Fatalf("unique mrn or mixed fbi missing: %+v", patients.Indexes)
+	}
+	ck := false
+	for _, c := range patients.Checks {
+		if strings.Contains(c.Expression, "weight_kg >= 0") {
+			ck = true
+		}
+		if strings.Contains(c.Expression, "IS NOT NULL") {
+			t.Fatalf("system-generated NOT NULL check leaked: %+v", c)
+		}
+	}
+	if !ck {
+		t.Fatalf("check missing: %+v", patients.Checks)
+	}
+	if len(admissions.ForeignKeys) != 1 || admissions.ForeignKeys[0].RefTable != "PATIENTS" ||
+		admissions.ForeignKeys[0].RefColumns[0] != "PATIENT_ID" {
+		t.Fatalf("fk = %+v", admissions.ForeignKeys)
+	}
+	ward := false
+	for _, ix := range admissions.Indexes {
+		if ix.Name == "ADMISSIONS_WARD_IX" && len(ix.Columns) == 2 && ix.Columns[0] == "WARD" {
+			ward = true
+		}
+	}
+	if !ward {
+		t.Fatalf("index missing: %+v", admissions.Indexes)
+	}
+	view := false
+	for _, v := range area.Databases[0].Views {
+		if v.Name == "RECENT_ADMISSIONS" && strings.Contains(v.Definition, "JOIN") && v.SourceDigest != "" {
+			view = true
+		}
+	}
+	if !view {
+		t.Fatalf("view missing: %+v", area.Databases[0].Views)
+	}
+}
+
+// AC-OSC-08 — increment 2: sequences with snapshot-time state.
+func TestLive_OracleSequences(t *testing.T) {
+	cfg := liveCfg(t, "ELEVARQ_MIGRATION")
+	area, _, err := Collect(cfg)
+	if err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	found := false
+	for _, sq := range area.Databases[0].Sequences {
+		if strings.HasPrefix(sq.Name, "ISEQ$$") {
+			t.Fatalf("identity-backing sequence leaked: %+v", sq)
+		}
+		if sq.Name == "VISIT_SEQ" {
+			if sq.IncrementBy != "10" || sq.CacheSize != 20 || sq.LastNumber == "" {
+				t.Fatalf("visit_seq = %+v", sq)
+			}
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("VISIT_SEQ missing: %+v", area.Databases[0].Sequences)
+	}
+}
