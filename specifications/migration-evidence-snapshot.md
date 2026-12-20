@@ -197,3 +197,14 @@ NULL), both present.
 - Conformance fixtures (one synthetic ASE, one synthetic Oracle snapshot)
   are required artifacts before this specification becomes ACTIVE; they are
   the shared test corpus for producer and consumer (Migrator#66).
+
+### Additive column attributes (2026-12-20, #1077)
+
+`structural-catalog.v1` columns gain two optional booleans, omitted when
+false (additive; producer digests unchanged for existing content):
+
+- `virtual` — a generated/computed column (Oracle virtual columns); the
+  generation expression travels in `default_expression`.
+- `invisible` — a column excluded from implicit star-expansion
+  (Oracle INVISIBLE); still part of the structural truth, never dropped.
+

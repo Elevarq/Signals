@@ -1,0 +1,65 @@
+# Oracle Structural Collector — Acceptance (Increment 1)
+
+Spec: [oracle-structural-collector.md](oracle-structural-collector.md)
+Issue: Elevarq/Signals#1077
+
+Live cases gate on `SIGNALS_ORACLE_DSN` (go-ora URL for the dev container's
+`ELEVARQ_MIGRATION`@FREEPDB1 with the committed fixture applied).
+
+## AC-OSC-01 — normal: fixture schema collects faithfully (B1, B2, INV-OSC-02)
+
+- Given the dev fixture (`scripts/dev/oracle-fixture.sql`) applied to
+  ELEVARQ_MIGRATION
+- When the collector runs for that schema
+- Then the area carries exactly the fixture tables with kinds
+  (`patients`/`admissions` heap, `intake_scratch` temporary), `patients`
+  columns render `NUMBER(10,0)`, `VARCHAR2(16 BYTE)`, `VARCHAR2(120 CHAR)`,
+  `TIMESTAMP(6) WITH TIME ZONE`, `NUMBER(5,2)`, bare `NUMBER` (virtual),
+  `CLOB`; and two consecutive collections yield byte-identical payloads
+- test: TestLive_OracleFixtureStructural
+
+## AC-OSC-02 — column semantics: identity, virtual, invisible, defaults (B3, B4, B5)
+
+- Given the fixture
+- When `patients` and `admissions` columns are collected
+- Then `patient_id` is identity + not-null; `bmi` is virtual with its
+  generation expression captured; `audit_note` is invisible and present;
+  `weight_kg` has the verbatim default `0`; `admitted_at` (admissions) has
+  the verbatim default `SYSTIMESTAMP`
+- test: TestLive_OracleColumnSemantics
+
+## AC-OSC-03 — boundary: Oracle-maintained schema refused (INV-OSC-01, INV-OSC-03)
+
+- Given a request naming `SYS` alongside the fixture schema
+- When the collector runs
+- Then `SYS` lands in `excluded_system_databases`, is not a collected scope,
+  and the fixture schema still collects
+- test: TestLive_OracleSystemSchemaExcluded
+
+## AC-OSC-04 — invalid: configuration and connection sentinels
+
+- Given an empty schema list, then a wrong password
+- When collection is attempted
+- Then `ErrInvalidConfig` names the field; `ErrConnect` carries driver
+  detail; no partial area is produced
+- test: TestOracle_ConfigSentinels (unit) and TestLive_OracleConnectFailure
+
+## AC-OSC-05 — failure: absent schema classified per scope (B6)
+
+- Given a request for the fixture schema plus a nonexistent schema
+- When the collector runs
+- Then the nonexistent scope is `unavailable` with detail, the fixture
+  scope is `collected`, and every requested schema is accounted for exactly
+  once
+- test: TestLive_OracleScopeClassification
+
+## AC-OSC-06 — emitter: snapshot document round-trips (contract)
+
+- Given a live collection
+- When `cmd/oracle-collect` emits the snapshot document
+- Then the document verifies against the contract gates (digest over
+  compacted payload bytes; manifest carries engine `oracle`, the server
+  version, and the database character set) and the committed consumer
+  (Migrator inventory loader) parses it — asserted here by re-verifying
+  digest and schema version
+- test: TestLive_OracleCollectCommand

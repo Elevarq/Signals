@@ -1,0 +1,78 @@
+// Command oracle-collect runs the Oracle structural collector and writes a
+// migration-evidence snapshot document to stdout
+// (specifications/oracle-structural-collector.md AC-OSC-06). The password is
+// read exclusively from SIGNALS_ORACLE_PASSWORD (EMT-R003); no password flag
+// exists.
+package main
+
+import (
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/elevarq/signals/internal/migrationsnapshot"
+	"github.com/elevarq/signals/internal/oracle"
+)
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Getenv, os.Stdout, os.Stderr))
+}
+
+func run(args []string, getenv func(string) string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("oracle-collect", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	host := fs.String("host", "", "Oracle host")
+	port := fs.Int("port", 1521, "Oracle listener port")
+	service := fs.String("service", "", "service name")
+	user := fs.String("user", "", "login")
+	schemas := fs.String("schemas", "", "comma-separated schemas to collect")
+	engineVersion := fs.String("engine-version", "", "operator-declared source version (the collected banner also lands in the manifest)")
+	if err := fs.Parse(args); err != nil {
+		return 1
+	}
+	pwd := getenv("SIGNALS_ORACLE_PASSWORD")
+	if pwd == "" {
+		_, _ = fmt.Fprintln(stderr, "oracle-collect: SIGNALS_ORACLE_PASSWORD is required (passwords are never flags)")
+		return 1
+	}
+	cfg := oracle.Config{Host: *host, Port: *port, Service: *service, User: *user, Password: pwd}
+	for _, s := range strings.Split(*schemas, ",") {
+		if s = strings.TrimSpace(s); s != "" {
+			cfg.Schemas = append(cfg.Schemas, s)
+		}
+	}
+	area, meta, err := oracle.Collect(cfg)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "oracle-collect: %v\n", err)
+		return 1
+	}
+	payload, digest, err := area.MarshalDeterministic()
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "oracle-collect: %v\n", err)
+		return 1
+	}
+	ev := *engineVersion
+	if ev == "" {
+		ev = meta.ServerVersion
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	doc, err := migrationsnapshot.BuildDocument(migrationsnapshot.Manifest{
+		CollectorVersion: version, CollectorCommit: commit, CollectedAt: now,
+		Engine: "oracle", EngineVersion: ev, SourceCharset: meta.Charset, RunMode: "on-demand",
+		ConsistencyPoint: migrationsnapshot.ConsistencyPoint{Mechanism: "none", Reference: "operator-declared", RecordedAt: now},
+		Target:           migrationsnapshot.TargetRef{Name: *service, Host: *host, Port: *port},
+	}, map[string]migrationsnapshot.AreaDoc{
+		"structural-catalog": {Status: string(area.Status), SchemaVersion: area.SchemaVersion, Digest: digest, ItemCount: area.ItemCount(), Payload: payload},
+	})
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "oracle-collect: %v\n", err)
+		return 1
+	}
+	_, _ = fmt.Fprintln(stdout, string(doc))
+	return 0
+}
+
+var version, commit = "dev", "unknown"
