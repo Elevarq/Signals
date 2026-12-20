@@ -27,3 +27,4 @@ __pycache__/
 *.pyc
 /ase-collect
 /oracle-collect
+/pg-collect
