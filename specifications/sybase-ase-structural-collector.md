@@ -40,6 +40,14 @@ Out of scope (follow-up increments): constraints, indexes, views, UDTs, bound
 rules/defaults, partitions, comments, procedural source (#1086), run-mode
 enforcement wiring, CLI integration, packaging of tagged builds.
 
+### Increment 3 (added 2026-12-20, #1085): computed columns
+
+Computed columns (`syscolumns.computedcol` referencing the hidden compute
+object's `syscomments` text) are collected with the contract's `virtual`
+marking and the verbatim computed expression (including the `materialized`
+keyword when present) in `default_expression`, mirroring the #1077 contract
+note for generated columns. Partitioning remains a later increment.
+
 ## Interfaces
 
 - Go package `internal/sybase` (build tag `ase_freetds`):

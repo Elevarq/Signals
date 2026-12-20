@@ -134,3 +134,41 @@ func TestASEStructural2_Live_ViewsAndUserTypes(t *testing.T) {
 		t.Fatalf("tid = %+v", tid)
 	}
 }
+
+// AC-ASC-14 — increment 3 (#1085): computed columns carry the virtual
+// marking and their verbatim expressions.
+func TestLive_ASEComputedColumns(t *testing.T) {
+	area, err := Collect(context.Background(), liveConfig(t))
+	if err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	var lines *migrationsnapshot.Table
+	for di := range area.Databases {
+		if area.Databases[di].Name != "pubs2" {
+			continue
+		}
+		for ti := range area.Databases[di].Tables {
+			if area.Databases[di].Tables[ti].Name == "order_lines" {
+				lines = &area.Databases[di].Tables[ti]
+			}
+		}
+	}
+	if lines == nil {
+		t.Fatalf("fixture table order_lines missing (apply scripts/dev/ase-fixture-computed.sql)")
+	}
+	byName := map[string]migrationsnapshot.Column{}
+	for _, c := range lines.Columns {
+		byName[c.Name] = c
+	}
+	total := byName["line_total"]
+	if !total.Virtual || !strings.Contains(total.DefaultExpression, "qty * unit_price materialized") {
+		t.Fatalf("line_total = %+v (verbatim materialized expression required)", total)
+	}
+	upper := byName["descr_upper"]
+	if !upper.Virtual || !strings.Contains(upper.DefaultExpression, "upper(descr)") {
+		t.Fatalf("descr_upper = %+v", upper)
+	}
+	if qty := byName["qty"]; qty.Virtual || qty.DefaultExpression != "" {
+		t.Fatalf("ordinary column polluted: %+v", qty)
+	}
+}
