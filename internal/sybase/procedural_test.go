@@ -150,3 +150,40 @@ func TestASEProceduralCollector_InvalidConfig(t *testing.T) {
 		}
 	}
 }
+
+// AC-APC-08 — increment 2 (#1086): scalar functions collected verbatim with
+// declared dependency edges, identical handling to procedures.
+func TestLive_ASEFunctions(t *testing.T) {
+	area, err := CollectProcedural(context.Background(), liveConfig(t))
+	if err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	var fn *migrationsnapshot.ProceduralObject
+	edge := false
+	for di := range area.Databases {
+		db := &area.Databases[di]
+		if db.Name != "pubs2" {
+			continue
+		}
+		for oi := range db.Objects {
+			o := &db.Objects[oi]
+			if o.Name == "full_title" && o.ObjectType == "function" {
+				fn = o
+			}
+		}
+		for _, e := range db.Dependencies {
+			if e.From == "full_title" && e.To == "titles" && e.Reliability == "declared" {
+				edge = true
+			}
+		}
+	}
+	if fn == nil {
+		t.Fatalf("function full_title missing (type SF must be collected)")
+	}
+	if !strings.Contains(fn.Source, "returns varchar(140)") || fn.SourceDigest == "" {
+		t.Fatalf("function source not verbatim: %+v", fn)
+	}
+	if !edge {
+		t.Fatalf("declared edge full_title -> titles missing")
+	}
+}
