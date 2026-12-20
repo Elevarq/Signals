@@ -1,0 +1,113 @@
+# Oracle Structural Collector — Increment 1
+
+## Status
+
+DRAFT
+
+## Issue
+
+Elevarq/Signals#1077 (child of epic #1076). Consumes the
+[migration-evidence snapshot contract](migration-evidence-snapshot.md) (#1092).
+Dev environment: the gvenzl/oracle-free container with the committed fixture
+(`scripts/dev/oracle-fixture.sql`), app user `ELEVARQ_MIGRATION`.
+
+## Purpose
+
+First increment of the Oracle structural collector: connect to an Oracle
+database through the pure-Go go-ora driver, enumerate schema scopes, tables,
+and columns from the data dictionary, and emit a contract-conformant
+`structural-catalog` area fragment with correct completeness classification.
+Later increments add constraints, indexes, views, materialized views,
+sequences, partitioning, synonyms, comments and UDT definitions under this
+specification family; nothing in this increment claims them.
+
+## Scope
+
+In scope (increment 1):
+
+- Pure-Go connectivity (github.com/sijms/go-ora/v2) — no cgo, no build tag:
+  the collector ships in the default `CGO_ENABLED=0` Signals build.
+- On-demand collection per requested schema: tables from `ALL_TABLES`
+  (kind classified: `heap`, `index-organized`, `temporary`; external tables
+  via `ALL_EXTERNAL_TABLES` as `external`), columns from `ALL_TAB_COLS`
+  with dictionary-canonical declared type text, nullability, default
+  presence and verbatim default expression, identity, virtual and invisible
+  markings.
+- Oracle-maintained schemas are never user content: requested schemas with
+  `ALL_USERS.ORACLE_MAINTAINED = 'Y'` are refused per scope and the area
+  records them under `excluded_system_databases`.
+- Contract-conformant serialization through the shared pure-Go
+  `migrationsnapshot` types: deterministic bytes, area digest,
+  empty-vs-absent semantics. The contract's `Database` is the schema scope
+  for Oracle (owner name), per the contract's own definition.
+- Completeness classification on failure: a schema the login cannot read is
+  `insufficient-privileges`; a schema that does not exist is `unavailable`
+  with the server detail; never a silent skip.
+- The database character set (`NLS_CHARACTERSET`) is captured for the
+  manifest's `source_charset`; go-ora delivers UTF-8 — a database whose
+  character set cannot be read refuses collection rather than emitting
+  unattributed text.
+
+Out of scope (follow-up increments): constraints, indexes, views,
+materialized views, sequences, partitioning, synonyms, comments, UDTs/LOB
+attribute detail, procedural source (#1078), workload/security/config areas
+(#1079–#1081), CLI run-mode enforcement.
+
+## Interfaces
+
+- Go package `internal/oracle`:
+  - `Collect(cfg Config) (*migrationsnapshot.StructuralArea, Meta, error)`
+    where `Config` carries host, port, service, user, password, requested
+    schemas, and `Meta` carries the server version banner and database
+    character set.
+  - Sentinel errors: `ErrConnect`, `ErrInvalidConfig`.
+- Command `cmd/oracle-collect`: flags `-host -port -service -user -schemas
+  -engine-version`; the password arrives only via `SIGNALS_ORACLE_PASSWORD`
+  (never a flag); emits one migration-evidence snapshot document on stdout.
+
+## Behaviors
+
+- B1 — Table enumeration: every table of a requested schema appears exactly
+  once with its kind; IOT overflow/mapping segments are not separate tables.
+- B2 — Column fidelity: declared type text is the dictionary-canonical
+  rendering — `NUMBER(p,s)` with real precision/scale, `NUMBER` bare when
+  unconstrained, `VARCHAR2(n BYTE)` vs `VARCHAR2(n CHAR)` per the column's
+  char-used semantics, `TIMESTAMP(n) WITH [LOCAL] TIME ZONE`, `FLOAT(b)`,
+  `RAW(n)`, LOB types by name. Position follows `COLUMN_ID`.
+- B3 — Nullability: `NOT NULL` columns are `not-null` declared and
+  effective false; others `null`/true. (Oracle's dictionary exposes no
+  declared-vs-omitted distinction; the mapping is recorded here, not
+  guessed downstream.)
+- B4 — Defaults verbatim: a column with `DATA_DEFAULT` carries
+  `has_default` and the verbatim expression text (trailing whitespace
+  trimmed, nothing else altered).
+- B5 — Identity, virtual, invisible: identity columns are flagged; virtual
+  columns carry their generation expression as the default expression and
+  the virtual marking; invisible columns appear with the invisible marking
+  and position after visible columns (dictionary order), never dropped.
+- B6 — Per-scope classification: one unreadable or absent schema never
+  poisons the others (mirrors ASE B5).
+
+## Invariants
+
+- INV-OSC-01: Oracle-maintained schemas never appear as collected scopes.
+- INV-OSC-02: identical catalog state yields byte-identical area payloads.
+- INV-OSC-03: every requested schema is accounted for exactly once —
+  collected, classified, or excluded.
+
+## Failure conditions
+
+| Trigger | Response |
+|---|---|
+| Unreachable host / bad credentials | `ErrConnect` with driver detail; no partial area |
+| Empty schema list / missing config | `ErrInvalidConfig` naming the field |
+| Schema absent | Scope status `unavailable` with server detail |
+| Dictionary query denied | Scope status `insufficient-privileges` with server detail |
+| Character set unreadable | Collection refused (no unattributed text) |
+
+## Constraints
+
+Read-only dictionary queries only (`ALL_*`/`NLS_DATABASE_PARAMETERS`); no
+customer rows are read. Identifier filters are bind-parameterized, never
+interpolated. Deterministic ordering: schemas, tables, columns sorted by
+name/position before serialization.

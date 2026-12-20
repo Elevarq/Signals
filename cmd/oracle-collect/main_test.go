@@ -1,0 +1,72 @@
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/url"
+	"os"
+	"strings"
+	"testing"
+)
+
+// AC-OSC-06 — the emitted snapshot document verifies against the contract
+// gates and carries the Oracle manifest facts. Gated on SIGNALS_ORACLE_DSN.
+func TestLive_OracleCollectCommand(t *testing.T) {
+	dsn := os.Getenv("SIGNALS_ORACLE_DSN")
+	if dsn == "" {
+		t.Skip("SIGNALS_ORACLE_DSN not set; live Oracle emitter test skipped")
+	}
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pass, _ := u.User.Password()
+
+	var stdout, stderr bytes.Buffer
+	code := run(
+		[]string{"-host", u.Hostname(), "-port", u.Port(), "-service", strings.TrimPrefix(u.Path, "/"),
+			"-user", u.User.Username(), "-schemas", "ELEVARQ_MIGRATION", "-engine-version", "23ai Free"},
+		func(k string) string {
+			if k == "SIGNALS_ORACLE_PASSWORD" {
+				return pass
+			}
+			return ""
+		}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+
+	var doc struct {
+		Metadata struct {
+			Engine        string `json:"engine"`
+			EngineVersion string `json:"engine_version"`
+			SourceCharset string `json:"source_charset"`
+		} `json:"metadata"`
+		Areas map[string]struct {
+			SchemaVersion string          `json:"schema_version"`
+			Digest        string          `json:"digest"`
+			Payload       json.RawMessage `json:"payload"`
+		} `json:"areas"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &doc); err != nil {
+		t.Fatalf("document: %v", err)
+	}
+	if doc.Metadata.Engine != "oracle" || doc.Metadata.SourceCharset == "" || doc.Metadata.EngineVersion == "" {
+		t.Fatalf("manifest metadata = %+v", doc.Metadata)
+	}
+	area, ok := doc.Areas["structural-catalog"]
+	if !ok || area.SchemaVersion != "structural-catalog.v1" {
+		t.Fatalf("areas = %+v", doc.Areas)
+	}
+	// Contract gate: digest over compacted raw payload bytes.
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, area.Payload); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(compact.Bytes())
+	if hex.EncodeToString(sum[:]) != area.Digest {
+		t.Fatalf("payload digest mismatch — the consumer gate would refuse this document")
+	}
+}

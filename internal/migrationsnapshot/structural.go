@@ -128,7 +128,13 @@ type Column struct {
 	Identity          bool   `json:"identity"`
 	// DefaultExpression is the verbatim bound/inline default object source
 	// (increment 2); empty when HasDefault is false or source unavailable.
+	// For virtual columns it carries the generation expression (#1077).
 	DefaultExpression string `json:"default_expression,omitempty"`
+	// Virtual marks a generated/computed column (#1077, additive).
+	Virtual bool `json:"virtual,omitempty"`
+	// Invisible marks a column excluded from implicit star-expansion
+	// (#1077, additive); structural truth, never dropped.
+	Invisible bool `json:"invisible,omitempty"`
 }
 
 // ItemCount returns the number of tables across collected database scopes.
