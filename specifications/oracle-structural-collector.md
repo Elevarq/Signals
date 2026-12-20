@@ -48,10 +48,25 @@ In scope (increment 1):
   character set cannot be read refuses collection rather than emitting
   unattributed text.
 
-Out of scope (follow-up increments): constraints, indexes, views,
-materialized views, sequences, partitioning, synonyms, comments, UDTs/LOB
-attribute detail, procedural source (#1078), workload/security/config areas
-(#1079–#1081), CLI run-mode enforcement.
+### Increment 2 (added 2026-12-20, #1077)
+
+- Constraints from `ALL_CONSTRAINTS`/`ALL_CONS_COLUMNS`: primary key,
+  unique (as unique index entries, mirroring the PostgreSQL collector's
+  shape), foreign keys with referenced table and columns resolved through
+  the referenced constraint, and user-named check constraints with the
+  verbatim `SEARCH_CONDITION`. System-generated NOT NULL checks are engine
+  plumbing and never appear (the column already carries nullability).
+- Indexes from `ALL_INDEXES`/`ALL_IND_COLUMNS` (uniqueness, column order),
+  excluding indexes that back collected constraints; function-based index
+  expressions resolve to their plain columns only (expression text is a
+  later contract increment) — never dropped.
+- Views from `ALL_VIEWS` with verbatim definitions and digests.
+- Sequences from `ALL_SEQUENCES` with snapshot-time state (contract
+  addition above); identity-backing `ISEQ$$` sequences never appear.
+
+Out of scope (follow-up increments): materialized views, partitioning,
+synonyms, comments, UDTs/LOB attribute detail, procedural source (#1078),
+workload/security/config areas (#1079–#1081), CLI run-mode enforcement.
 
 ## Interfaces
 

@@ -198,6 +198,15 @@ NULL), both present.
   are required artifacts before this specification becomes ACTIVE; they are
   the shared test corpus for producer and consumer (Migrator#66).
 
+### Additive sequences on database scopes (2026-12-20, #1077)
+
+`structural-catalog.v1` database scopes gain an optional `sequences` list
+(omitted when empty; additive): name, increment_by, optional
+start_with/min_value/max_value (strings — engine numerics can exceed
+int64), cache_size, cycle, and last_number — the generator state at
+snapshot time. Identity-backing system sequences are engine plumbing and
+never appear.
+
 ### Additive column attributes (2026-12-20, #1077)
 
 `structural-catalog.v1` columns gain two optional booleans, omitted when

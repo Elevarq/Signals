@@ -43,6 +43,21 @@ type Database struct {
 	Tables       []Table    `json:"tables"`
 	Views        []View     `json:"views,omitempty"`
 	UserTypes    []UserType `json:"user_types,omitempty"`
+	Sequences    []Sequence `json:"sequences,omitempty"`
+}
+
+// Sequence is a named number generator with its snapshot-time state
+// (#1077, additive). Numeric bounds are strings: engine numerics (Oracle
+// NUMBER) can exceed int64.
+type Sequence struct {
+	Name        string `json:"name"`
+	StartWith   string `json:"start_with,omitempty"`
+	IncrementBy string `json:"increment_by"`
+	MinValue    string `json:"min_value,omitempty"`
+	MaxValue    string `json:"max_value,omitempty"`
+	CacheSize   int    `json:"cache_size,omitempty"`
+	Cycle       bool   `json:"cycle,omitempty"`
+	LastNumber  string `json:"last_number"`
 }
 
 // View carries the verbatim definition text and its digest.

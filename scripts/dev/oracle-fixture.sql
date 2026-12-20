@@ -49,6 +49,7 @@ CREATE TABLE admissions (
     REFERENCES patients (patient_id) ON DELETE CASCADE
 );
 CREATE INDEX admissions_ward_ix ON admissions (ward, admitted_at);
+CREATE INDEX patients_mixed_fx ON patients (mrn, UPPER(full_name));
 
 CREATE GLOBAL TEMPORARY TABLE intake_scratch (
   line_no NUMBER(5,0),

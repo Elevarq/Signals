@@ -139,6 +139,11 @@ func Collect(cfg Config) (*migrationsnapshot.StructuralArea, Meta, error) {
 		if err != nil {
 			return nil, Meta{}, err
 		}
+		if scope.Status == migrationsnapshot.StatusCollected {
+			if err := enrichSchema(db, schema, &scope); err != nil {
+				return nil, Meta{}, err
+			}
+		}
 		area.Databases = append(area.Databases, scope)
 	}
 	sort.Strings(area.ExcludedSystemDatabases)
