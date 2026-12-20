@@ -4,6 +4,10 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 )
@@ -30,5 +34,59 @@ func TestASECollectCmd_CollectorFailure(t *testing.T) {
 		}, &out, &errb)
 	if code == 0 || out.Len() != 0 || errb.Len() == 0 {
 		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errb.String())
+	}
+}
+
+// AC-SEC-03 — three areas in one verified document. Gated on SIGNALS_ASE_DSN.
+func TestLive_ASECollectThreeAreas(t *testing.T) {
+	dsn := os.Getenv("SIGNALS_ASE_DSN")
+	if dsn == "" {
+		t.Skip("SIGNALS_ASE_DSN not set; live ase-collect test skipped")
+	}
+	parts := map[string]string{}
+	for _, kv := range strings.Split(dsn, ";") {
+		k, v, _ := strings.Cut(kv, "=")
+		parts[k] = v
+	}
+	var stdout, stderr bytes.Buffer
+	code := run(
+		[]string{"-host", parts["host"], "-port", parts["port"], "-user", parts["user"],
+			"-databases", "pubs2", "-engine-version", "16.0 SP02"},
+		func(k string) string {
+			if k == "SIGNALS_ASE_PASSWORD" {
+				return parts["pwd"]
+			}
+			return ""
+		}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	var doc struct {
+		Areas map[string]struct {
+			SchemaVersion string          `json:"schema_version"`
+			Digest        string          `json:"digest"`
+			Payload       json.RawMessage `json:"payload"`
+		} `json:"areas"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &doc); err != nil {
+		t.Fatalf("document: %v", err)
+	}
+	for name, version := range map[string]string{
+		"structural-catalog": "structural-catalog.v1",
+		"procedural-source":  "procedural-source.v1",
+		"security-ownership": "security-ownership.v1",
+	} {
+		area, ok := doc.Areas[name]
+		if !ok || area.SchemaVersion != version {
+			t.Fatalf("area %s missing/wrong (have: %d areas)", name, len(doc.Areas))
+		}
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, area.Payload); err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(compact.Bytes())
+		if hex.EncodeToString(sum[:]) != area.Digest {
+			t.Fatalf("%s digest mismatch", name)
+		}
 	}
 }

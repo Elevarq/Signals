@@ -70,6 +70,16 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		fmt.Fprintf(stderr, "ase-collect: %v\n", err)
 		return 1
 	}
+	sec, err := sybase.CollectSecurity(context.Background(), cfg)
+	if err != nil {
+		fmt.Fprintf(stderr, "ase-collect: %v\n", err)
+		return 1
+	}
+	secPayload, secDigest, err := sec.MarshalDeterministic()
+	if err != nil {
+		fmt.Fprintf(stderr, "ase-collect: %v\n", err)
+		return 1
+	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	doc, err := migrationsnapshot.BuildDocument(migrationsnapshot.Manifest{
 		CollectorVersion: version, CollectorCommit: commit, CollectedAt: now,
@@ -79,6 +89,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	}, map[string]migrationsnapshot.AreaDoc{
 		"structural-catalog": {Status: string(area.Status), SchemaVersion: area.SchemaVersion, Digest: digest, ItemCount: area.ItemCount(), Payload: payload},
 		"procedural-source":  {Status: string(proc.Status), SchemaVersion: proc.SchemaVersion, Digest: procDigest, ItemCount: proc.ItemCount(), Payload: procPayload},
+		"security-ownership": {Status: string(sec.Status), SchemaVersion: sec.SchemaVersion, Digest: secDigest, ItemCount: sec.ItemCount(), Payload: secPayload},
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "ase-collect: %v\n", err)
