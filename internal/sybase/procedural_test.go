@@ -4,6 +4,7 @@ package sybase
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sort"
 	"strings"
@@ -185,5 +186,81 @@ func TestLive_ASEFunctions(t *testing.T) {
 	}
 	if !edge {
 		t.Fatalf("declared edge full_title -> titles missing")
+	}
+}
+
+// AC-SEC-01 — principals, memberships, grants, ownership (#1087).
+func TestLive_ASESecurityFixture(t *testing.T) {
+	area, err := CollectSecurity(context.Background(), liveConfig(t))
+	if err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	var pubs2 *migrationsnapshot.SecurityDatabase
+	for di := range area.Databases {
+		if area.Databases[di].Name == "pubs2" {
+			pubs2 = &area.Databases[di]
+		}
+	}
+	if pubs2 == nil || pubs2.Status != migrationsnapshot.StatusCollected {
+		t.Fatalf("pubs2 scope missing: %+v", area.Databases)
+	}
+	kinds := map[string]string{}
+	for _, p := range pubs2.Principals {
+		kinds[p.Name] = p.Kind
+	}
+	if kinds["dbo"] != "user" || kinds["public"] != "group" || kinds["accounting"] != "group" {
+		t.Fatalf("principals = %v", kinds)
+	}
+	wantGrant := func(grantee, priv, object string) {
+		t.Helper()
+		for _, g := range pubs2.Grants {
+			if g.Grantee == grantee && g.Privilege == priv && g.Object == object {
+				if g.State != "grant" || g.Grantor == "" {
+					t.Fatalf("grant shape: %+v", g)
+				}
+				return
+			}
+		}
+		t.Fatalf("grant %s/%s on %s missing", grantee, priv, object)
+	}
+	wantGrant("accounting", "update", "titles")
+	wantGrant("public", "execute", "byroyalty")
+	owns := map[string]string{}
+	for _, o := range pubs2.Ownership {
+		owns[o.ObjectType+":"+o.Object] = o.Owner
+	}
+	if owns["table:titles"] != "dbo" || owns["procedure:byroyalty"] != "dbo" {
+		t.Fatalf("ownership = %v", owns)
+	}
+	raw1, _ := json.Marshal(area)
+	area2, err := CollectSecurity(context.Background(), liveConfig(t))
+	if err != nil {
+		t.Fatalf("collect 2: %v", err)
+	}
+	raw2, _ := json.Marshal(area2)
+	if string(raw1) != string(raw2) {
+		t.Fatalf("payload not deterministic (INV-SEC-01)")
+	}
+}
+
+// AC-SEC-02 — unknown action codes preserved verbatim (INV-SEC-02).
+func TestLive_ASESecurityUnknownActions(t *testing.T) {
+	area, err := CollectSecurity(context.Background(), liveConfig(t))
+	if err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	found := false
+	for _, db := range area.Databases {
+		if db.Name != "pubs2" {
+			continue
+		}
+		for _, g := range db.Grants {
+			if strings.HasPrefix(g.Privilege, "action-") {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("installed guest grants carry codes beyond the named set; none surfaced as action-<n>")
 	}
 }

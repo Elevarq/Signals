@@ -198,6 +198,14 @@ NULL), both present.
   are required artifacts before this specification becomes ACTIVE; they are
   the shared test corpus for producer and consumer (Migrator#66).
 
+### New area: security-ownership.v1 (2026-12-20, #1087)
+
+A third area joins the contract: per-scope principals (kind-classified),
+membership edges, object grants (privilege names for known engine action
+codes, verbatim action-<n> for unknown ones, state grant/deny with
+grant-option), and object ownership. Engines: ASE (#1087), Oracle (#1079),
+PostgreSQL (#1109).
+
 ### Additive sequences on database scopes (2026-12-20, #1077)
 
 `structural-catalog.v1` database scopes gain an optional `sequences` list
