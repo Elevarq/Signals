@@ -218,3 +218,67 @@ func TestLive_PGConnectFailure(t *testing.T) {
 		t.Fatalf("sentinel must be ErrConnect: %v", err)
 	}
 }
+
+// AC-PGS-01 — grants, ownership, principals, membership (#1109).
+func TestLive_PGSecurityFixture(t *testing.T) {
+	cfg := liveCfg(t, "elevarq_fixture")
+	area, err := CollectSecurity(cfg)
+	if err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	if len(area.Databases) != 1 || area.Databases[0].Status != migrationsnapshot.StatusCollected {
+		t.Fatalf("scopes = %+v", area.Databases)
+	}
+	scope := area.Databases[0]
+
+	wantGrant := func(grantee, priv, object string) {
+		t.Helper()
+		for _, g := range scope.Grants {
+			if g.Grantee == grantee && g.Privilege == priv && g.Object == object {
+				if g.State != "grant" || g.Grantor == "" {
+					t.Fatalf("grant shape: %+v", g)
+				}
+				return
+			}
+		}
+		t.Fatalf("grant %s/%s on %s missing: %+v", grantee, priv, object, scope.Grants)
+	}
+	wantGrant("elevarq_app", "select", "patients")
+	wantGrant("elevarq_app", "insert", "admissions")
+	wantGrant("elevarq_app", "execute", "ward_census")
+
+	owns := map[string]string{}
+	for _, o := range scope.Ownership {
+		owns[o.ObjectType+":"+o.Object] = o.Owner
+	}
+	if owns["table:patients"] != "postgres" || owns["function:ward_census"] != "postgres" {
+		t.Fatalf("ownership = %v", owns)
+	}
+
+	kinds := map[string]string{}
+	for _, p := range scope.Principals {
+		kinds[p.Name] = p.Kind
+	}
+	if kinds["elevarq_app"] != "role" || kinds["elevarq_reader"] != "login" {
+		t.Fatalf("principals = %v", kinds)
+	}
+	member := false
+	for _, m := range scope.Memberships {
+		if m.Member == "elevarq_reader" && m.Role == "elevarq_app" {
+			member = true
+		}
+	}
+	if !member {
+		t.Fatalf("membership edge missing: %+v", scope.Memberships)
+	}
+
+	raw1, _ := json.Marshal(area)
+	area2, err := CollectSecurity(cfg)
+	if err != nil {
+		t.Fatalf("collect 2: %v", err)
+	}
+	raw2, _ := json.Marshal(area2)
+	if string(raw1) != string(raw2) {
+		t.Fatalf("payload not deterministic (INV-PGS-01)")
+	}
+}

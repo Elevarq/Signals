@@ -37,6 +37,21 @@ func ParseDSN(dsn string) (Config, error) {
 	}, nil
 }
 
+// openDB opens and verifies one connection (shared by the collectors).
+func openDB(cfg Config) (*sql.DB, error) {
+	dsn := fmt.Sprintf("postgres://%s:%s@%s:%d/%s",
+		url.QueryEscape(cfg.User), url.QueryEscape(cfg.Password), cfg.Host, cfg.Port, url.PathEscape(cfg.DBName))
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrConnect, err)
+	}
+	if err := db.PingContext(context.Background()); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("%w: %v", ErrConnect, err)
+	}
+	return db, nil
+}
+
 func validate(cfg Config) error {
 	switch {
 	case cfg.Host == "":
@@ -62,17 +77,11 @@ func Collect(cfg Config) (*migrationsnapshot.StructuralArea, *migrationsnapshot.
 	if err := validate(cfg); err != nil {
 		return nil, nil, Meta{}, err
 	}
-	dsn := fmt.Sprintf("postgres://%s:%s@%s:%d/%s",
-		url.QueryEscape(cfg.User), url.QueryEscape(cfg.Password), cfg.Host, cfg.Port, url.PathEscape(cfg.DBName))
-	db, err := sql.Open("pgx", dsn)
+	db, err := openDB(cfg)
 	if err != nil {
-		return nil, nil, Meta{}, fmt.Errorf("%w: %v", ErrConnect, err)
+		return nil, nil, Meta{}, err
 	}
 	defer db.Close()
-	ctx := context.Background()
-	if err := db.PingContext(ctx); err != nil {
-		return nil, nil, Meta{}, fmt.Errorf("%w: %v", ErrConnect, err)
-	}
 
 	var meta Meta
 	if err := db.QueryRow(`show server_version`).Scan(&meta.ServerVersion); err != nil {
