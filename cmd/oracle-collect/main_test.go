@@ -60,6 +60,7 @@ func TestLive_OracleCollectCommand(t *testing.T) {
 	for name, version := range map[string]string{
 		"structural-catalog": "structural-catalog.v1",
 		"procedural-source":  "procedural-source.v1",
+		"security-ownership": "security-ownership.v1",
 	} {
 		area, ok := doc.Areas[name]
 		if !ok || area.SchemaVersion != version {

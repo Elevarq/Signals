@@ -292,3 +292,78 @@ func TestLive_OracleSequences(t *testing.T) {
 		t.Fatalf("VISIT_SEQ missing: %+v", area.Databases[0].Sequences)
 	}
 }
+
+// AC-OSEC-01 — grants, ownership, principals (#1079).
+func TestLive_OracleSecurityFixture(t *testing.T) {
+	cfg := liveCfg(t, "ELEVARQ_MIGRATION")
+	area, err := CollectSecurity(cfg)
+	if err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	if len(area.Databases) != 1 || area.Databases[0].Status != migrationsnapshot.StatusCollected {
+		t.Fatalf("scopes = %+v", area.Databases)
+	}
+	scope := area.Databases[0]
+	wantGrant := func(grantee, priv, object string) {
+		t.Helper()
+		for _, g := range scope.Grants {
+			if g.Grantee == grantee && g.Privilege == priv && g.Object == object {
+				if g.State != "grant" || g.Grantor != "ELEVARQ_MIGRATION" {
+					t.Fatalf("grant shape: %+v", g)
+				}
+				return
+			}
+		}
+		t.Fatalf("grant %s/%s on %s missing: %+v", grantee, priv, object, scope.Grants)
+	}
+	wantGrant("ELEVARQ_APP_ROLE", "select", "PATIENTS")
+	wantGrant("ELEVARQ_APP_ROLE", "insert", "ADMISSIONS")
+	wantGrant("ELEVARQ_APP_ROLE", "execute", "WARD_CENSUS")
+
+	owns := map[string]string{}
+	for _, o := range scope.Ownership {
+		owns[o.ObjectType+":"+o.Object] = o.Owner
+	}
+	if owns["table:PATIENTS"] != "ELEVARQ_MIGRATION" || owns["function:WARD_CENSUS"] != "ELEVARQ_MIGRATION" {
+		t.Fatalf("ownership = %v", owns)
+	}
+	kinds := map[string]string{}
+	for _, p := range scope.Principals {
+		kinds[p.Name] = p.Kind
+	}
+	if kinds["ELEVARQ_MIGRATION"] != "user" || kinds["ELEVARQ_APP_ROLE"] != "role" {
+		t.Fatalf("principals = %v (evidence-bounded kind classification)", kinds)
+	}
+
+	raw1, _ := json.Marshal(area)
+	area2, err := CollectSecurity(cfg)
+	if err != nil {
+		t.Fatalf("collect 2: %v", err)
+	}
+	raw2, _ := json.Marshal(area2)
+	if string(raw1) != string(raw2) {
+		t.Fatalf("payload not deterministic (INV-OSEC-01)")
+	}
+}
+
+// AC-OSEC-02 — membership limitation recorded honestly.
+func TestLive_OracleSecurityMembershipLimitation(t *testing.T) {
+	cfg := liveCfg(t, "ELEVARQ_MIGRATION")
+	area, err := CollectSecurity(cfg)
+	if err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	scope := area.Databases[0]
+	if scope.Status != migrationsnapshot.StatusCollected {
+		t.Fatalf("scope must stay collected: %+v", scope)
+	}
+	// Affirmative (gate-hardened): the dev login cannot read DBA_ROLE_PRIVS
+	// (verified ORA-00942), so memberships MUST be absent and the limitation
+	// MUST be named — a USER_ROLE_PRIVS fallback would violate the spec.
+	if len(scope.Memberships) != 0 {
+		t.Fatalf("memberships must be absent without DBA_ROLE_PRIVS access: %+v", scope.Memberships)
+	}
+	if !strings.Contains(scope.StatusDetail, "memberships") {
+		t.Fatalf("omitted memberships must be named in status detail: %+v", scope)
+	}
+}
