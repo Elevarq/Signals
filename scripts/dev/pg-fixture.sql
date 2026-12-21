@@ -60,3 +60,17 @@ CREATE TRIGGER admissions_audit AFTER INSERT OR UPDATE ON admissions
   FOR EACH ROW EXECUTE FUNCTION audit_admissions();
 
 INSERT INTO patients (mrn, full_name, weight_kg) VALUES ('MRN0001', 'Ada Lovelace', 64.5);
+
+-- Security fixture (#1109): roles, membership, grants over the schema.
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'elevarq_app') THEN
+    CREATE ROLE elevarq_app NOLOGIN;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'elevarq_reader') THEN
+    CREATE ROLE elevarq_reader LOGIN PASSWORD NULL;
+  END IF;
+END $$;
+GRANT elevarq_app TO elevarq_reader;
+GRANT SELECT ON elevarq_fixture.patients TO elevarq_app;
+GRANT SELECT, INSERT ON elevarq_fixture.admissions TO elevarq_app;
+GRANT EXECUTE ON FUNCTION elevarq_fixture.ward_census(varchar) TO elevarq_app;

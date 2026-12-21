@@ -45,6 +45,7 @@ SPEC_STATUS_ALLOW=(
   "oracle-procedural-collector.md DRAFT increment 1 (#1078); ACTIVE with resolved/unresolved dependency edges + CI-run live qualification"
   "postgres-structural-collector.md DRAFT increment 1 (#1105); ACTIVE with MVs/sequences/partition detail + CI-run live qualification"
   "sybase-ase-security-collector.md DRAFT increment 1 (#1087); ACTIVE with server-level logins/roles + CI-run live qualification"
+  "postgres-security-collector.md DRAFT increment 1 (#1109); ACTIVE with column ACLs/default privileges + CI-run live qualification"
 )
 allowed() {
   local base="$1"

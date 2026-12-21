@@ -58,6 +58,16 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		_, _ = fmt.Fprintf(stderr, "pg-collect: %v\n", err)
 		return 1
 	}
+	sec, err := postgres.CollectSecurity(cfg)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "pg-collect: %v\n", err)
+		return 1
+	}
+	secPayload, secDigest, err := sec.MarshalDeterministic()
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "pg-collect: %v\n", err)
+		return 1
+	}
 	ev := *engineVersion
 	if ev == "" {
 		ev = meta.ServerVersion
@@ -71,6 +81,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	}, map[string]migrationsnapshot.AreaDoc{
 		"structural-catalog": {Status: string(st.Status), SchemaVersion: st.SchemaVersion, Digest: stDigest, ItemCount: st.ItemCount(), Payload: stPayload},
 		"procedural-source":  {Status: string(pr.Status), SchemaVersion: pr.SchemaVersion, Digest: prDigest, ItemCount: pr.ItemCount(), Payload: prPayload},
+		"security-ownership": {Status: string(sec.Status), SchemaVersion: sec.SchemaVersion, Digest: secDigest, ItemCount: sec.ItemCount(), Payload: secPayload},
 	})
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "pg-collect: %v\n", err)
