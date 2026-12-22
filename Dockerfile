@@ -53,20 +53,12 @@ LABEL org.opencontainers.image.title="signals" \
 # fixed in 3.3.7-r2 while the pinned base carried 3.3.7-r1). DL3018 is suppressed
 # for the same reason: `apk upgrade` + digest-pinned base is our freshness model,
 # so pinning apk versions would fight it and break on the next Alpine bump.
-# Runtime identity (runtime-identity.md, #1036 / epic #1014): uid/gid
-# 10001:10001 is the image DEFAULT identity, never mandatory — any non-root
-# `user: <uid>:<gid>` must work. Shared-storage access rides on ONE
-# configurable share group (default GID 2000, `elevarq-share`); the default
-# user is a member so the zero-config deployment works, and a custom identity
-# joins via `group_add`. The baked GID 2000 is only the DEFAULT: a non-default
-# share GID is re-provisioned by the install-time one-shot init (RID-R005),
-# never assumed by runtime code.
+# Match the unified image's internal owner for the private exchange directory.
 # hadolint ignore=DL3018
 RUN apk upgrade --no-cache \
     && apk add --no-cache tini ca-certificates \
-    && addgroup -g 2000 elevarq-share \
-    && adduser -D -u 10001 signals \
-    && adduser signals elevarq-share
+    && addgroup -g 1001 signals \
+    && adduser -D -u 1001 -G signals signals
 
 COPY --from=builder /out/signals /usr/local/bin/signals
 COPY --from=builder /out/signalsctl /usr/local/bin/signalsctl
@@ -77,13 +69,12 @@ COPY --from=builder /out/signalsctl /usr/local/bin/signalsctl
 # SIGNALS_LISTEN_ADDR at run time (default 8081).
 COPY --chmod=0755 deploy/docker/healthcheck.sh /usr/local/bin/healthcheck.sh
 
-# /data joins the share-group model (RID-R005, #1036): owned by the default
-# identity + the share group, setgid group-writable 2770, NO world bits. A
-# fresh named volume copies this ownership, so the default identity works with
-# zero config and ANY selected non-root identity works via `group_add` the
-# share group. Store files inside remain 0600 owner-only (SAR-R001), so group
-# directory access never exposes snapshot or key contents.
-RUN mkdir -p /data && chown signals:elevarq-share /data && chmod 2770 /data
+# Docker populates fresh volumes from these image directories. Only the
+# exchange volume is shared. Keep the store and credential files separate.
+RUN mkdir -p /data /run/signals/credentials /srv/elevarq/exchange \
+    && chown -R signals:signals /data /run/signals /srv/elevarq \
+    && chmod 0700 /data /run/signals /run/signals/credentials \
+        /srv/elevarq /srv/elevarq/exchange
 VOLUME /data
 
 USER signals

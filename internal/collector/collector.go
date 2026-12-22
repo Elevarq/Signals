@@ -1192,6 +1192,27 @@ func cycleStatus(err error, success, failed, interrupted, attempted int) string 
 	}
 }
 
+// Optional PostgreSQL privilege checks do not advance successful cadence.
+// Retry them alongside the next due collection, not as a standalone snapshot
+// between successful polls. A new, unknown or failed query always gets a turn.
+func onlyPrivilegeRetries(due []pgqueries.QueryDef, latest []db.QueryRun) bool {
+	retries := make(map[string]bool)
+	for _, r := range latest {
+		if r.Status == "skipped" {
+			switch r.Reason {
+			case reasonPrivilegeOwnerOnly, reasonPrivilegeRestricted, reasonPrivilegeColumnFiltered:
+				retries[r.QueryID] = true
+			}
+		}
+	}
+	for _, q := range due {
+		if !retries[q.ID] {
+			return false
+		}
+	}
+	return len(due) > 0
+}
+
 func (c *Collector) collectTarget(ctx context.Context, tgt config.TargetConfig, forceAll, force bool, requestID, actor string) (err error) {
 	cycleStart := time.Now()
 
@@ -1268,6 +1289,7 @@ func (c *Collector) collectTarget(ctx context.Context, tgt config.TargetConfig, 
 		snapID string
 		runs   []db.QueryRun
 	)
+	deferredPrivileges := false
 	startedAttrs := []any{"target", tgt.Name}
 	if requestID != "" {
 		startedAttrs = append(startedAttrs, "request_id", requestID)
@@ -1283,6 +1305,10 @@ func (c *Collector) collectTarget(ctx context.Context, tgt config.TargetConfig, 
 	}
 	safety.AuditLog("collection_started", startedAttrs...)
 	defer func() {
+		if deferredPrivileges && err == nil {
+			safety.AuditLog("collection_skipped", "target", tgt.Name, "reason", "privilege_retries_only")
+			return // no new attempt, do not overwrite the last outcome
+		}
 		success, failed, skipped := 0, 0, 0
 		failedByReason := map[string]int{}
 		skippedByReason := map[string]int{}
@@ -1576,6 +1602,18 @@ func (c *Collector) collectTarget(ctx context.Context, tgt config.TargetConfig, 
 			slog.Warn("cadence planner: GetLastRunTimes failed, running all eligible", "target", tgt.Name, "err", lrErr)
 		} else {
 			queries = pgqueries.SelectDue(time.Now().UTC(), eligible, lastRuns)
+			// Only a mixed profile can have successful collectors waiting
+			// on cadence. All-denied profiles still fail, as do real attempts.
+			if len(queries) > 0 && len(queries) < len(eligible) {
+				latest, readErr := c.db.GetLatestRunsPerCollector(targetID)
+				if readErr != nil {
+					slog.Warn("cannot check optional retries, running due queries", "target", tgt.Name, "err", readErr)
+				} else if onlyPrivilegeRetries(queries, latest) {
+					deferredPrivileges = true
+					_ = tx.Rollback(ctx)
+					return nil
+				}
+			}
 			if len(queries) == 0 {
 				slog.Debug("no queries due this cycle", "target", tgt.Name, "eligible", len(eligible))
 				_ = tx.Rollback(ctx)
