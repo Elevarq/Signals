@@ -30,15 +30,17 @@ permissions:
   contents: read
 
 env:
-  IMAGE_NAME: ghcr.io/elevarq/signals
+  CANDIDATE_REGISTRY: ${{ vars.CANDIDATE_AWS_ACCOUNT_ID }}.dkr.ecr.us-east-1.amazonaws.com
+  CANDIDATE_MARKER_DIGEST: ${{ vars.CANDIDATE_MARKER_DIGEST }}
+  IMAGE_NAME: ${{ vars.CANDIDATE_AWS_ACCOUNT_ID }}.dkr.ecr.us-east-1.amazonaws.com/elevarq/signals-candidates
 
 jobs:
   build-stage:
+    environment: candidate-write
     name: Build ALL artifacts once + record the immutable inventory
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      packages: write
       id-token: write
       attestations: write
     outputs:
@@ -64,14 +66,20 @@ jobs:
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
-      - name: Log in to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+      - name: Authenticate private ECR and check isolation
+        uses: ./.github/actions/candidate-ecr
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          mode: write
       # #951/#954: derive the OCI identification labels (legacy release.yml
       # parity) so the published manifest is self-describing without a pull.
+      - name: Bind private staging to main and a valid version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          [[ $GITHUB_REPOSITORY == Elevarq/Signals && $GITHUB_REF == refs/heads/main ]]
+          [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]]
+      - name: Require private packages and authenticated access
+        run: python3 scripts/private-registry.py signals-candidates charts-candidates/signals signals-candidate-assets
       - name: Derive OCI image labels (legacy parity)
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302  # v6.2.0
@@ -124,7 +132,7 @@ jobs:
       - name: Helm lint (legacy release.yml:549 parity)
         run: helm lint deploy/helm/signals
       # #913: package the chart ONCE and push it to an ISOLATED STAGING repo
-      # (charts-staging), NEVER the customer-facing `charts` repo. Qualification
+      # (charts-candidates), NEVER the customer-facing `charts` repo. Qualification
       # installs from staging by this exact OCI digest; promote copies the exact
       # chart to the customer repo only after approval. The packaged .tgz is kept
       # (dist/) so promote re-pushes the identical bytes -> identical digest, no
@@ -133,14 +141,11 @@ jobs:
         id: chart
         env:
           VERSION: ${{ inputs.version }}
-          GH_ACTOR: ${{ github.actor }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           mkdir -p dist
           helm package deploy/helm/signals --version "${VERSION}" --app-version "${VERSION}" -d dist
-          printf '%s' "${GH_TOKEN}" | helm registry login ghcr.io -u "${GH_ACTOR}" --password-stdin
-          helm push "dist/signals-${VERSION}.tgz" oci://ghcr.io/elevarq/charts-staging 2>&1 | tee /tmp/chart-push.log
+          helm push "dist/signals-${VERSION}.tgz" "oci://${CANDIDATE_REGISTRY}/elevarq/charts-candidates" 2>&1 | tee /tmp/chart-push.log
           CHART_DIGEST="$(grep -oE 'sha256:[0-9a-f]{64}' /tmp/chart-push.log | head -1)"
           echo "chart_version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "chart_digest=${CHART_DIGEST}" >> "$GITHUB_OUTPUT"
@@ -178,12 +183,13 @@ jobs:
       # staged path shipped the chart unsigned. Sign the exact pushed digest in the
       # isolated staging repo; promote re-pushes identical bytes -> identical digest.
       - name: Sign the staged chart digest (cosign keyless)
-        run: scripts/cosign-sign-idempotent.sh "ghcr.io/elevarq/charts-staging/signals@${{ steps.chart.outputs.chart_digest }}"
+        run: scripts/cosign-sign-idempotent.sh "${CANDIDATE_REGISTRY}/elevarq/charts-candidates/signals@${{ steps.chart.outputs.chart_digest }}"
       - name: Generate SBOM file for the staged image
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56  # v0.24.4
         with:
           image: ${{ env.IMAGE_NAME }}@${{ steps.push.outputs.digest }}
           format: spdx-json
+          upload-artifact: false
           output-file: dist/sbom.spdx.json
       # #954: cosign-attest the SBOM as an in-toto SPDX predicate on the image
       # (legacy release.yml:507-513 parity). The staged path generated the SBOM file
@@ -228,9 +234,25 @@ jobs:
             echo '}'
           } > dist/inventory.json
           python3 -c "import json;json.load(open('dist/inventory.json'))"  # fail closed if malformed
-      - name: Upload the built-once artifacts + inventory
+      - name: Install ORAS (pinned; OCI artifact copy-by-digest)
+        run: |
+          set -euo pipefail
+          bash scripts/install-pinned-tool.sh \
+            https://github.com/oras-project/oras/releases/download/v1.2.0/oras_1.2.0_linux_amd64.tar.gz \
+            5b3f1cbb86d869eee68120b9b45b9be983f3738442f87ee5f06b00edd0bab336 \
+            oras /usr/local/bin
+          oras version
+      - name: Store binaries, chart, SBOM and checksums privately
+        run: bash scripts/release-gates/private-assets.sh store
+      - name: Upload only the original inventory and signed asset pointer
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: release-artifacts-${{ inputs.version }}
-          path: dist/
-
+          path: |
+            receipt/inventory.json
+            receipt/assets.digest
+      - name: Remove temporary ECR login
+        if: always() && env.CANDIDATE_CONFIG != ''
+        run: |
+          [[ "$CANDIDATE_CONFIG" == "$RUNNER_TEMP"/candidate-docker.* ]]
+          rm -f -- "$CANDIDATE_CONFIG/config.json"

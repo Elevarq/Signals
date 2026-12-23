@@ -1,0 +1,69 @@
+name: Admit private candidate registry
+description: Check authenticated denial and scoped access before any candidate transfer
+inputs:
+  mode:
+    description: read or write
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Require an approved account, mode, repository and ref
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+      run: |
+        set -euo pipefail
+        [[ $CANDIDATE_REGISTRY =~ ^[0-9]{12}\.dkr\.ecr\.us-east-1\.amazonaws\.com$ ]] || exit 1
+        [[ $CANDIDATE_MARKER_DIGEST =~ ^sha256:[a-f0-9]{64}$ ]] || exit 1
+        [[ $MODE == read || $MODE == write ]] || exit 1
+        case $GITHUB_REPOSITORY in
+          Elevarq/Signals|Elevarq/Analyzer) [[ $GITHUB_REF == refs/heads/main && $GITHUB_EVENT_NAME == workflow_dispatch ]] || exit 1 ;;
+          Elevarq/Workbench) [[ $GITHUB_REF =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$ && $GITHUB_EVENT_NAME == push ]] || exit 1 ;;
+          *) exit 1 ;;
+        esac
+        echo "account=${CANDIDATE_REGISTRY%%.*}" >> "$GITHUB_OUTPUT"
+        echo "product=${GITHUB_REPOSITORY#*/}" | tr '[:upper:]' '[:lower:]' >> "$GITHUB_OUTPUT"
+        config=$(mktemp -d "$RUNNER_TEMP/candidate-docker.XXXXXXXX")
+        {
+          echo "CANDIDATE_CONFIG=$config"
+          echo "BUILDX_CONFIG=${BUILDX_CONFIG:-${DOCKER_CONFIG:-$HOME/.docker}/buildx}"
+          echo "DOCKER_CONFIG=$config"
+          echo "HELM_REGISTRY_CONFIG=$config/config.json"
+        } >> "$GITHUB_ENV"
+      id: scope
+    - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+      id: negative
+      with:
+        aws-region: us-east-1
+        role-to-assume: arn:aws:iam::${{ steps.scope.outputs.account }}:role/elevarq-candidate-denied
+        allowed-account-ids: ${{ steps.scope.outputs.account }}
+        role-duration-seconds: 900
+        output-credentials: true
+        output-env-credentials: false
+    - name: Verify negative role permissions
+      shell: bash
+      env:
+        MODE: denied
+        MARKER: ${{ env.CANDIDATE_MARKER_DIGEST }}
+        AWS_ACCESS_KEY_ID: ${{ steps.negative.outputs.aws-access-key-id }}
+        AWS_SECRET_ACCESS_KEY: ${{ steps.negative.outputs.aws-secret-access-key }}
+        AWS_SESSION_TOKEN: ${{ steps.negative.outputs.aws-session-token }}
+      run: python3 scripts/private-registry.py --admit "$MODE"
+    - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+      id: product
+      with:
+        aws-region: us-east-1
+        role-to-assume: arn:aws:iam::${{ steps.scope.outputs.account }}:role/elevarq-candidate-${{ steps.scope.outputs.product }}-${{ inputs.mode }}
+        allowed-account-ids: ${{ steps.scope.outputs.account }}
+        role-duration-seconds: 900
+        output-credentials: true
+        output-env-credentials: false
+    - name: Verify product role permissions
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        MARKER: ${{ env.CANDIDATE_MARKER_DIGEST }}
+        AWS_ACCESS_KEY_ID: ${{ steps.product.outputs.aws-access-key-id }}
+        AWS_SECRET_ACCESS_KEY: ${{ steps.product.outputs.aws-secret-access-key }}
+        AWS_SESSION_TOKEN: ${{ steps.product.outputs.aws-session-token }}
+      run: python3 scripts/private-registry.py --admit "$MODE"

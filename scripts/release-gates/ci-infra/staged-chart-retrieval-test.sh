@@ -61,8 +61,8 @@ fi
 
 # Push ONLY to the ISOLATED staging repo (never the production repo) — mirrors
 # build-stage (#913). Capture the immutable digest.
-if ! helm push "${WORK}/pkg/signals-0.0.0-staged-test.tgz" "oci://${REG}/charts-staging" --plain-http > "${WORK}/push.log" 2>&1; then
-  bad "helm push to charts-staging failed"; cat "${WORK}/push.log"
+if ! helm push "${WORK}/pkg/signals-0.0.0-staged-test.tgz" "oci://${REG}/charts-candidates" --plain-http > "${WORK}/push.log" 2>&1; then
+  bad "helm push to charts-candidates failed"; cat "${WORK}/push.log"
   echo "STAGED-CHART-RETRIEVAL TEST: ${pass} passed, ${fail} failed"; exit 1
 fi
 D="$(grep -oE 'sha256:[0-9a-f]{64}' "${WORK}/push.log" | head -1)"
@@ -73,7 +73,7 @@ fi
 echo "  staged chart digest: ${D}"
 
 # ---------- POSITIVE: validate + pull by digest from staging ----------
-staging_ref="oci://${REG}/charts-staging/signals@${D}"
+staging_ref="oci://${REG}/charts-candidates/signals@${D}"
 if bash "${VALIDATE}" "${staging_ref}" chart >/dev/null 2>&1; then
   ok "validate-digest accepts the pinned staging ref"
 else
@@ -83,28 +83,28 @@ mkdir -p "${WORK}/dest"
 # helm pull @digest is content-addressed: success means the fetched bytes hash
 # to the requested digest (identity verified by construction).
 if helm pull "${staging_ref}" --plain-http --destination "${WORK}/dest" > "${WORK}/pull.log" 2>&1; then
-  ok "candidate chart pulled BY DIGEST from charts-staging; retrieved identity == requested ${D}"
+  ok "candidate chart pulled BY DIGEST from charts-candidates; retrieved identity == requested ${D}"
 else
-  bad "could not pull the candidate chart by digest from charts-staging"; cat "${WORK}/pull.log"
+  bad "could not pull the candidate chart by digest from charts-candidates"; cat "${WORK}/pull.log"
 fi
 
 # ---------- NEGATIVE 1: incorrect repository (production `charts`) ----------
 if helm pull "oci://${REG}/charts/signals@${D}" --plain-http --destination "${WORK}/n1" >/dev/null 2>&1; then
   bad "NEG1: pulling the candidate chart from the PRODUCTION repo unexpectedly succeeded (the #989 bypass)"
 else
-  ok "NEG1: incorrect repository (production charts) fails — chart is isolated to charts-staging (#913/#989)"
+  ok "NEG1: incorrect repository (production charts) fails — chart is isolated to charts-candidates (#913/#989)"
 fi
 
 # ---------- NEGATIVE 2: missing artifact (absent digest, correct repo) ----------
 ABSENT="sha256:$(printf '%064d' 0)"
-if helm pull "oci://${REG}/charts-staging/signals@${ABSENT}" --plain-http --destination "${WORK}/n2" >/dev/null 2>&1; then
+if helm pull "oci://${REG}/charts-candidates/signals@${ABSENT}" --plain-http --destination "${WORK}/n2" >/dev/null 2>&1; then
   bad "NEG2: pulling an absent digest unexpectedly succeeded"
 else
   ok "NEG2: missing artifact (absent digest in the staging repo) fails closed"
 fi
 
 # ---------- NEGATIVE 3: non-immutable reference rejected before pull ----------
-if bash "${VALIDATE}" "oci://${REG}/charts-staging/signals:0.0.0-staged-test" chart >/dev/null 2>&1; then
+if bash "${VALIDATE}" "oci://${REG}/charts-candidates/signals:0.0.0-staged-test" chart >/dev/null 2>&1; then
   bad "NEG3: validate-digest ACCEPTED a mutable tag (not a pinned digest) — a mismatch could be masked"
 else
   ok "NEG3: a mutable tag (non-pinned, not @sha256) is rejected before any pull (immutability)"

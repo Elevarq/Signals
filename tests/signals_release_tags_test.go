@@ -62,8 +62,8 @@ func TestStaged_IsBuildOnly(t *testing.T) {
 	if !strings.Contains(wf, "Build Go binaries ONCE") {
 		t.Error("release-staged.yml: binaries must be built ONCE in build-stage (RSR-R002)")
 	}
-	if !strings.Contains(wf, "oci://ghcr.io/elevarq/charts-staging") {
-		t.Error("release-staged.yml: the chart must be pushed to the ISOLATED charts-staging repo (#913)")
+	if !strings.Contains(wf, "oci://${CANDIDATE_REGISTRY}/elevarq/charts-candidates") {
+		t.Error("release-staged.yml: the chart must be pushed to the ISOLATED charts-candidates repo (#913)")
 	}
 	// No qualify/promote jobs; no customer-facing publication op (#984).
 	for _, forbidden := range []string{
@@ -73,7 +73,7 @@ func TestStaged_IsBuildOnly(t *testing.T) {
 		"docker.io/${DOCKERHUB_IMAGE}",  // Docker Hub mirror
 		"MOVE_LATEST",                   // moving latest
 		"authorize-publication.sh",      // the <9-gate authorizer
-		"oci://ghcr.io/elevarq/charts ", // customer chart repo (trailing space excludes charts-staging)
+		"oci://ghcr.io/elevarq/charts ", // customer chart repo (trailing space excludes charts-candidates)
 	} {
 		if strings.Contains(wf, forbidden) {
 			t.Errorf("release-staged.yml: must be BUILD-ONLY but contains %q — the integrated qualify/promote bypass was retired in #984", forbidden)
@@ -164,14 +164,16 @@ func TestPromote_LatestIsGAOnlyAndSemverTags(t *testing.T) {
 }
 
 // #913: the Helm chart is built + pushed to an ISOLATED staging repo
-// (charts-staging) in release-staged.yml build-stage, and only PROMOTED to the
+// (charts-candidates) in release-staged.yml build-stage, and only PROMOTED to the
 // customer `charts` repo in promote-candidate.yml by pushing the identical
 // packaged .tgz (same bytes -> same digest, no repackage), with a digest-match
 // check that refuses on mismatch.
 func TestChartIsolatedUntilPromote(t *testing.T) {
 	staged := readStagedWorkflow(t)
-	if !strings.Contains(staged, "oci://ghcr.io/elevarq/charts-staging") {
-		t.Error("release-staged.yml: build-stage must push the chart to the isolated charts-staging repo (#913)")
+	if !strings.Contains(staged, "oci://${CANDIDATE_REGISTRY}/elevarq/charts-candidates") ||
+		!strings.Contains(staged, "CANDIDATE_REGISTRY: ${{ vars.CANDIDATE_AWS_ACCOUNT_ID }}.dkr.ecr.us-east-1.amazonaws.com") ||
+		!strings.Contains(staged, "uses: ./.github/actions/candidate-ecr") {
+		t.Error("release-staged.yml: build-stage must push the chart to the isolated charts-candidates repo (#913)")
 	}
 	if strings.Contains(staged, "helm push") && strings.Contains(staged, "oci://ghcr.io/elevarq/charts ") {
 		t.Error("release-staged.yml: build-stage must NOT push the chart to the customer `charts` repo (#913)")

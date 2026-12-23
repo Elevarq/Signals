@@ -116,7 +116,7 @@ func execLines(s string) []string {
 // customer-facing publication operation (excludes the isolated -staging repos).
 func hasCustomerPublishOp(lines []string) bool {
 	for _, ln := range lines {
-		if strings.Contains(ln, "imagetools create") {
+		if strings.Contains(ln, "imagetools create") || strings.Contains(ln, "oras cp ") {
 			return true // image retag to a customer tag
 		}
 		if strings.Contains(ln, "docker.io/${DOCKERHUB_IMAGE}") {
@@ -129,8 +129,7 @@ func hasCustomerPublishOp(lines []string) bool {
 			return true // moving the latest/stable pointer
 		}
 		if strings.Contains(ln, "helm push") &&
-			strings.Contains(ln, "ghcr.io/elevarq/charts") &&
-			!strings.Contains(ln, "charts-staging") {
+			strings.Contains(ln, "ghcr.io/elevarq/charts") {
 			return true // chart push to the customer (non-staging) repo
 		}
 	}

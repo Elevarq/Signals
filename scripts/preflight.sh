@@ -107,7 +107,12 @@ run_build() {
 
 run_test() {
   log_step "go test -race"
-  if ! go test -count=1 -race ./...; then
+  # Git passes the invoking worktree's GIT_DIR into pre-push. Release
+  # tests create disposable Git repos and must never commit to that worktree.
+  if ! (
+    unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_PREFIX
+    go test -count=1 -race ./...
+  ); then
     log_fail "go test failed"
     return 1
   fi

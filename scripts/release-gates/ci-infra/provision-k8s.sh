@@ -54,7 +54,13 @@ kind load docker-image "signals-candidate:g4" --name "${CLUSTER}"
 
 echo "G4 K8s [leg 1/2]: helm install the candidate chart with ZERO targets (chart default)"
 kubectl create namespace "${NS}" >/dev/null 2>&1 || true
-helm install signals "${CANDIDATE_CHART_REF}" --version "${CANDIDATE_CHART_VERSION}" \
+chart_ref="${CANDIDATE_CHART_REF}@${CANDIDATE_CHART_DIGEST:?missing digest}"
+bash "$(dirname "$0")/../validate-digest.sh" "$chart_ref" chart
+mkdir "$RUNNER_TEMP/g4-chart"
+helm pull "$chart_ref" --destination "$RUNNER_TEMP/g4-chart"
+chart="$RUNNER_TEMP/g4-chart/signals-${CANDIDATE_CHART_VERSION}.tgz"
+test -f "$chart" || exit 1
+helm install signals "$chart" \
   --namespace "${NS}" \
   --set image.repository=signals-candidate \
   --set image.tag=g4 \
@@ -80,7 +86,7 @@ echo "G4 K8s [leg 2/2]: helm upgrade with an UNREACHABLE configured target — m
 # target is simply unreachable. Verified against the candidate binary at env=prod:
 # /readyz=200 while collection fails-loud on the host. The CA path exists in the
 # image (Dockerfile: apk add ca-certificates).
-helm upgrade signals "${CANDIDATE_CHART_REF}" --version "${CANDIDATE_CHART_VERSION}" \
+helm upgrade signals "$chart" \
   --namespace "${NS}" --reuse-values \
   --set target.host=unreachable.invalid.example \
   --set target.sslmode=verify-full \
