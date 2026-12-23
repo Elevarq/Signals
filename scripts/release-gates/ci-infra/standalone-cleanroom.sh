@@ -6,7 +6,7 @@
 # clean-room MUST use NO commercial dependency — no Analyzer / Insight /
 # Workbench, no commercial license, no Elevarq account, and NO
 # registry.elevarq.com credentials. Standalone Signals installs by pulling the
-# candidate image anonymously from PUBLIC ghcr. (Issue #947's body mentions
+# candidate image from GHCR from PUBLIC ghcr. (Issue #947's body mentions
 # registry.elevarq.com onboarding; that is SUPERSEDED by this boundary.)
 #
 # What this proves, on a stock ubuntu-24.04 runner, from the PUBLISHED image
@@ -24,7 +24,7 @@
 #   (f) ELAPSED install time recorded (before pull/install -> after Ready);
 #   (g) NO commercial dependency: the config path and image/chart source are
 #       asserted free of registry.elevarq.com / Analyzer / Workbench / Insight /
-#       commercial license, images/charts pulled anonymously.
+#       commercial license, candidate pulls authenticated, public pulls anonymous.
 #
 # MANDATORY scenario: ONE Signals instance (the candidate) SIMULTANEOUSLY
 # managing 2 PostgreSQL targets + 1 MySQL target (JKL-representative).
@@ -72,7 +72,7 @@
 set -euo pipefail
 
 # ---------------------------------------------------------------------------
-# Image + chart under test (no credentials; anonymous).
+# Image + chart under test (private qualification or public baseline).
 # ---------------------------------------------------------------------------
 # #991: NO candidate-specific image default. The caller MUST supply a
 # digest-pinned image ref — pre-merge from the central approved test-artifact
@@ -410,7 +410,7 @@ assert_no_commercial_dependency() {
 
   case "$IMAGE_REF" in
     registry.elevarq.com*) die "image pulled from registry.elevarq.com (commercial)" ;;
-    ghcr.io/*) info "OK: image is public ghcr ($IMAGE_REF)" ;;
+    ghcr.io/*) info "OK: image is ghcr ($IMAGE_REF)" ;;
     *) die "image ref is neither public ghcr nor expected ($IMAGE_REF)" ;;
   esac
   # Validate the chart ACTUALLY used by this run (empty in docker/native paths).
@@ -717,7 +717,7 @@ run_helm() {
 
   start_databases
 
-  log "Create kind cluster + load the candidate image anonymously (by digest)"
+  log "Create kind cluster + load the candidate image from GHCR (by digest)"
   kind create cluster --name "$release" --wait 120s
   docker pull "$IMAGE_REF"
   # Clean-room binding: what we load MUST be the immutable candidate. Verify the
@@ -962,10 +962,14 @@ download_and_verify_binaries() {
   local run_id="$1" version="$2" dist="$3"
   command -v gh >/dev/null || die "gh CLI not installed (needed to download the build-run artifact)"
   mkdir -p "$dist"
-  log "Download the distributed native artifacts (gh run download, run ${run_id})"
+  log "Download the distributed native artifacts (build run ${run_id})"
   info "artifact: release-artifacts-${version} from build run ${run_id}"
-  gh run download "$run_id" -n "release-artifacts-${version}" -D "$dist" \
+  if [[ -n ${PRIVATE_RECEIPT:-} ]]; then
+    bash "$(dirname "${BASH_SOURCE[0]}")/../private-assets.sh" fetch "$PRIVATE_RECEIPT" "$dist" "$run_id"
+  else
+    gh run download "$run_id" -n "release-artifacts-${version}" -D "$dist" \
     || die "could not download release-artifacts-${version} from run ${run_id}"
+  fi
   [ -f "${dist}/SHA256SUMS" ] || die "distributed bundle has no SHA256SUMS (cannot verify the native path)"
   [ -f "${dist}/inventory.json" ] || die "distributed bundle has no inventory.json"
 
@@ -1292,7 +1296,7 @@ main() {
       local image
       image="$(resolve_image "${2:-}")"
       log "Standalone clean-room (#947): mode=${mode}, image=${image}"
-      info "boundary: anonymous ghcr pull; NO Analyzer/Workbench/Insight/license/registry.elevarq.com"
+      info "boundary: digest-pinned ghcr pull; NO Analyzer/Workbench/Insight/license/registry.elevarq.com"
       case "$mode" in
         docker) run_docker "$image" ;;
         helm)   run_helm "$image" ;;

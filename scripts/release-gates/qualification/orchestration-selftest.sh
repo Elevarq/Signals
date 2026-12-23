@@ -29,7 +29,7 @@ REL_OK=(--promote-source-sha "${SRC}" --ci-status success --ci-source-sha "${SRC
         --image-sig-verified true --chart-sig-verified true --sbom-attested true \
         --identity-version "v2.0.0-beta.4" --identity-image-digest "${IMG}")
 cat > "${work}/inventory.json" <<JSON
-{"release_version":"v2.0.0-beta.4","source_sha":"${SRC}","artifacts":[{"name":"image","digest":"ghcr.io/elevarq/signals@${IMG}"},{"name":"chart","digest":"${CHART}"},{"name":"_inventory_complete","sha256":"0"}]}
+{"release_version":"v2.0.0-beta.4","source_sha":"${SRC}","artifacts":[{"name":"image","digest":"123456789012.dkr.ecr.us-east-1.amazonaws.com/elevarq/signals-candidates@${IMG}"},{"name":"chart","digest":"${CHART}"},{"name":"_inventory_complete","sha256":"0"}]}
 JSON
 cand="${work}/candidate.json"
 python3 "${VERIFY}" --built-inventory "${work}/inventory.json" --image-digest "${IMG}" \
@@ -199,11 +199,11 @@ if [ -f "${wf}" ]; then
   # complete inventory (RQ-R008): image + chart + binaries/SBOM + signature
   if grep -q 'imagetools create' "${wf}"; then ok "R5 inventory: promotes the container image (retag)"; else bad "R5 inventory: no image promotion"; fi
   # #1002: the chart is promoted by COPYING the qualified OCI manifest by digest
-  # (ORAS, from the isolated charts-staging repo) — never `helm push` of a .tgz,
+  # (ORAS, from the isolated charts-candidates repo) — never `helm push` of a .tgz,
   # which re-ingests and does not reproduce the qualified digest.
   # shellcheck disable=SC2016  # intentional: grep for the LITERAL ${SRC} / SRC=... text in the workflow
-  if grep -q 'oras cp "${SRC}"' "${wf}" && grep -q 'SRC="ghcr.io/elevarq/charts-staging/signals@' "${wf}"; then
-    ok "R5 inventory: promotes the Helm chart by digest (ORAS copy from charts-staging@<digest>, no repackage)"
+  if grep -Fq 'oras cp --from-registry-config "$RUNNER_TEMP/candidate-read.json" "${SRC}" "${DST_REPO}:${REL}"' "${wf}" && grep -Fq 'SRC="${CANDIDATE_REGISTRY}/elevarq/charts-candidates/signals@' "${wf}"; then
+    ok "R5 inventory: promotes the Helm chart by digest (ORAS copy from charts-candidates@<digest>, no repackage)"
   else
     bad "R5 inventory: no chart copy-by-digest promotion"
   fi

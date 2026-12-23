@@ -39,7 +39,7 @@ cat > "${work}/inventory.json" <<JSON
   "release_version": "v2.0.0-beta.4",
   "source_sha": "${SRC}",
   "artifacts": [
-    {"name": "image", "digest": "ghcr.io/elevarq/signals@${IMG}"},
+    {"name": "image", "digest": "123456789012.dkr.ecr.us-east-1.amazonaws.com/elevarq/signals-candidates@${IMG}"},
     {"name": "chart", "digest": "${CHART}"},
     {"name": "sbom", "sha256": "0"},
     {"name": "binary:signals-linux-amd64", "sha256": "0"},
@@ -288,11 +288,11 @@ if [ -f "${wf}" ]; then
   else
     bad "C helm-het-runtime does not bind the candidate chart by digest"
   fi
-  # #989: the candidate chart is in the ISOLATED charts-staging repo at qualify
+  # #989: the candidate chart is in the ISOLATED charts-candidates repo at qualify
   # time (not the production charts repo). The gate MUST pull from staging.
-  if printf '%s\n' "${hetblk}" | grep -q 'charts-staging/signals' \
+  if printf '%s\n' "${hetblk}" | grep -q 'charts-candidates/signals' \
      && ! printf '%s\n' "${hetblk}" | grep -qE 'charts/signals' ; then
-    ok "C helm-het-runtime pulls the chart from charts-staging, not the production repo (#989)"
+    ok "C helm-het-runtime pulls the chart from charts-candidates, not the production repo (#989)"
   else
     bad "C helm-het-runtime pulls the chart from the production charts repo — absent until promote (#913/#989)"
   fi
@@ -322,10 +322,10 @@ if [ -f "${wf}" ]; then
     bad "C cleanroom does not bind the candidate artifacts by digest"
   fi
   # #989: the cleanroom gate's Helm leg must pull the candidate chart from the
-  # ISOLATED charts-staging repo (not production, absent until promote).
-  if printf '%s\n' "${crblk}" | grep -q 'charts-staging/signals' \
+  # ISOLATED charts-candidates repo (not production, absent until promote).
+  if printf '%s\n' "${crblk}" | grep -q 'charts-candidates/signals' \
      && ! printf '%s\n' "${crblk}" | grep -qE 'charts/signals' ; then
-    ok "C cleanroom pulls the chart from charts-staging, not the production repo (#989)"
+    ok "C cleanroom pulls the chart from charts-candidates, not the production repo (#989)"
   else
     bad "C cleanroom pulls the chart from the production charts repo — absent until promote (#913/#989)"
   fi

@@ -1,4 +1,4 @@
-# #1004. The existing protected project supplies storage and secret bindings.
+# #1004. The existing protected project supplies storage and a scoped ECR reader role.
 # The production workflow supplies only the verified digest and version.
 version: 0.2
 env:
@@ -10,11 +10,11 @@ phases:
         set -euo pipefail
         [[ "$SIGNALS_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
         [[ "$SIGNALS_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9][a-zA-Z0-9.-]*)?$ ]] || exit 1
-        [[ "$AWS_REGION" =~ ^[a-z]{2}(-[a-z0-9]+)+-[0-9]+$ ]] || exit 1
+        [[ "$AWS_REGION" == us-east-1 ]] || exit 1
+        # Do not accept a project that still injects legacy package credentials.
+        [[ -z "${GHCR_PULL_USER+x}${GHCR_PULL_TOKEN+x}" ]] || exit 1
         [[ "$REGISTRY_BUCKET" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]] || exit 1
         [[ "$REGISTRY_PREFIX" =~ ^(/[a-zA-Z0-9_-]+)+$ ]] || exit 1
-        [[ "$GHCR_PULL_USER" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$ ]] || exit 1
-        [[ -n "$GHCR_PULL_TOKEN" ]] || exit 1
       - |
         set -euo pipefail
         test "$(uname -m)" = x86_64
@@ -52,12 +52,16 @@ phases:
           registry:3@sha256:29172d09b5bc18e830ee72cb587f969766f6305b479daacab52575e1bbc27469
         rm -f "$cfg/session"
         curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://localhost:5000/v2/ >/dev/null
-        printf '%s' "$GHCR_PULL_TOKEN" | docker login ghcr.io -u "$GHCR_PULL_USER" --password-stdin
+
   build:
     commands:
       - |
         set -euo pipefail
-        src=ghcr.io/elevarq/signals
+        account=$(aws sts get-caller-identity --query Account --output text)
+        [[ "$account" =~ ^[0-9]{12}$ ]]
+        CANDIDATE_REGISTRY="$account.dkr.ecr.us-east-1.amazonaws.com"
+        aws ecr get-login-password --region us-east-1 | docker login -u AWS --password-stdin "$CANDIDATE_REGISTRY"
+        src=${CANDIDATE_REGISTRY}/elevarq/signals-candidates
         dst=localhost:5000/elevarq/signals
         copy_tag() {
           local digest="$1" tag="$2" existing

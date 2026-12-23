@@ -86,11 +86,10 @@ func TestPromoteDirectRegistry(t *testing.T) {
 	if len(pre) < 2 {
 		t.Fatal("missing project preflight")
 	}
-	for _, setting := range []string{"", "REGISTRY_BUCKET=", "REGISTRY_PREFIX=/../other", "AWS_REGION=unknown", "GHCR_PULL_USER=", "GHCR_PULL_TOKEN="} {
+	for _, setting := range []string{"", "REGISTRY_BUCKET=", "REGISTRY_PREFIX=/../other", "AWS_REGION=unknown", "AWS_REGION=us-west-2", "GHCR_PULL_USER=", "GHCR_PULL_TOKEN=", "GHCR_PULL_USER=fixture-user", "GHCR_PULL_TOKEN=fixture-token"} {
 		cmd := exec.Command("bash", "-ec", pre[0])
 		cmd.Env = []string{"PATH=/nonexistent", "SIGNALS_DIGEST=sha256:" + strings.Repeat("a", 64), "SIGNALS_VERSION=1.2.3-beta.1",
-			"AWS_REGION=xx-test-1", "REGISTRY_BUCKET=test-storage", "REGISTRY_PREFIX=/fixture",
-			"GHCR_PULL_USER=fixture-user", "GHCR_PULL_TOKEN=fixture-token"}
+			"AWS_REGION=us-east-1", "REGISTRY_BUCKET=test-storage", "REGISTRY_PREFIX=/fixture"}
 		if setting != "" {
 			cmd.Env = append(cmd.Env, setting)
 		}
@@ -100,6 +99,11 @@ func TestPromoteDirectRegistry(t *testing.T) {
 		}
 	}
 	copyScript := strings.Join(project.Phases["build"].Commands, "\n")
+	if !strings.Contains(copyScript, "aws ecr get-login-password --region us-east-1") ||
+		!strings.Contains(copyScript, "src=${CANDIDATE_REGISTRY}/elevarq/signals-candidates") ||
+		strings.Contains(copyScript, "GHCR_PULL_TOKEN") {
+		t.Fatal("copy requires a private ECR source and role-based login")
+	}
 	if !strings.Contains(copyScript, "crane copy --no-clobber") {
 		t.Fatal("missing immutable index copy")
 	}
@@ -114,10 +118,16 @@ func TestPromoteDirectRegistry(t *testing.T) {
 aws() {
   echo "$*" >> calls
   case "$1 $2" in
+    "sts get-caller-identity") echo 123456789012 ;;
+    "ecr get-login-password") echo fixture-token ;;
     "codebuild start-build") echo fixture-copy:dead-beef ;;
     "codebuild batch-get-builds") test "$4" = fixture-copy:dead-beef; echo "$STATUS" ;;
     *) exit 42 ;;
   esac
+}
+docker() {
+  [ "$*" = "login -u AWS --password-stdin 123456789012.dkr.ecr.us-east-1.amazonaws.com" ] &&
+    grep -qx fixture-token
 }
 anonymous() {
   test "$HOME" != "$PWD/publisher" &&
@@ -151,7 +161,7 @@ crane() {
     ls) echo "sha256-${SIGNALS_DIGEST#sha256:}.sig" ;;
     digest)
       case "$2" in
-        ghcr.io/*) echo "$OTHER" ;;
+        *.dkr.ecr.us-east-1.amazonaws.com/*|ghcr.io/*) echo "$OTHER" ;;
         *.sig) test -f sig || return 1; echo "$OTHER" ;;
         *) if [ "$CASE" = occupied ]; then echo "$OTHER"; else test -f version || return 1; echo "$SIGNALS_DIGEST"; fi ;;
       esac ;;
@@ -166,7 +176,8 @@ crane() {
 `
 	digest := "sha256:" + strings.Repeat("a", 64)
 	other := "sha256:" + strings.Repeat("b", 64)
-	const src = "ghcr.io/elevarq/signals"
+	const host = "123456789012.dkr.ecr.us-east-1.amazonaws.com"
+	const src = host + "/elevarq/signals-candidates"
 	const dst = "localhost:5000/elevarq/signals"
 	const customer = "registry.elevarq.com/elevarq/signals"
 	const rel = "2.3.4-beta.1"
@@ -209,7 +220,7 @@ crane() {
 				"REGISTRY_AUTH_FILE=publisher", "DOCKER_AUTH_CONFIG=publisher", "XDG_RUNTIME_DIR=publisher", "XDG_CONFIG_HOME=publisher",
 				"PATH=/usr/bin:/bin", "CASE=" + scenario, "GITHUB_REPOSITORY=Elevarq/Signals", "GITHUB_REF=refs/heads/main", "COPY_ROLE=arn:aws:iam::123456789012:role/fixture",
 				"COPY_PROJECT=fixture-copy", "COPY_REGION=xx-test-1", "AWS_REGION=xx-test-1", "AWS_ACCESS_KEY_ID=fixture", "AWS_SECRET_ACCESS_KEY=fixture", "AWS_SESSION_TOKEN=fixture",
-				"IMAGE_DIGEST=" + src + "@" + input, "REL=" + version, "SIGNALS_DIGEST=" + digest, "SIGNALS_VERSION=" + rel, "OTHER=" + other, "RESOLVED=" + resolved, "STATUS=" + status}
+				"CANDIDATE_REGISTRY=" + host, "IMAGE_DIGEST=" + src + "@" + input, "REL=" + version, "SIGNALS_DIGEST=" + digest, "SIGNALS_VERSION=" + rel, "OTHER=" + other, "RESOLVED=" + resolved, "STATUS=" + status}
 			output, err := cmd.CombinedOutput()
 			if (err == nil) != (scenario == "success") {
 				t.Fatalf("err=%v output=%s", err, output)

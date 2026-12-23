@@ -59,7 +59,7 @@ command -v sqlite3 >/dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get 
 
 CLUSTER="signals-g6pvc"
 CHART_OCI="oci://ghcr.io/elevarq/charts/signals"
-REPO_CHART="$(cd "${here}/../../../deploy/helm/signals" && pwd)"
+REPO_CHART="${PVC_CANDIDATE_CHART:-$(cd "${here}/../../../deploy/helm/signals" && pwd)}"
 RELEASE="s"                 # helm release name -> Service s-signals, PVC s-signals-data
 TOKEN="g6pvc-local-only-token-abcdefghijklmnop"
 PGPW="pw"

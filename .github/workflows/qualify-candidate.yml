@@ -33,7 +33,9 @@ permissions:
   contents: read
 
 env:
-  IMAGE_NAME: ghcr.io/elevarq/signals
+  CANDIDATE_REGISTRY: ${{ vars.CANDIDATE_AWS_ACCOUNT_ID }}.dkr.ecr.us-east-1.amazonaws.com
+  CANDIDATE_MARKER_DIGEST: ${{ vars.CANDIDATE_MARKER_DIGEST }}
+  IMAGE_NAME: ${{ vars.CANDIDATE_AWS_ACCOUNT_ID }}.dkr.ecr.us-east-1.amazonaws.com/elevarq/signals-candidates
   MANDATORY_GATES: G1,G2,G3,G4,G5,G6,G6_PVC,G_HELM_HET,G_CLEANROOM
   # #944: bumped 1 -> 2 for the corrected G1/G4/G5 harness. The aggregate enforces
   # this version for EVERY mandatory gate (--require-contract-version below), so
@@ -44,9 +46,11 @@ env:
 jobs:
   # --- Requirement 1: VERIFY the dispatched identity against build evidence -----
   verify-inventory:
+    environment: candidate-read
     name: Verify candidate identity against the original build inventory
     runs-on: ubuntu-24.04
     permissions:
+      id-token: write
       contents: read
       actions: read   # download the build run's uploaded inventory artifact
     outputs:
@@ -56,6 +60,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
+      - name: Authenticate private ECR and check isolation
+        uses: ./.github/actions/candidate-ecr
+        with:
+          mode: read
+      - name: Require private packages and authenticated access
+        run: python3 scripts/private-registry.py signals-candidates charts-candidates/signals signals-candidate-assets
       - name: Record the qualification harness SHA (distinct from the build source SHA)
         id: harness
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
@@ -63,7 +73,7 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: release-artifacts-${{ inputs.release_version }}
-          path: dist/
+          path: receipt/
           run-id: ${{ inputs.build_run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Verify dispatched identity == recorded inventory (fail closed; no trust of inputs)
@@ -76,7 +86,7 @@ jobs:
         run: |
           set -euo pipefail
           invsha="$(python3 scripts/release-gates/qualification/verify-inventory.py \
-            --built-inventory dist/inventory.json \
+            --built-inventory receipt/inventory.json \
             --image-digest "$IMAGE_DIGEST" --chart-digest "$CHART_DIGEST" \
             --build-source-sha "$SRC_SHA" --build-run-id "$BUILD_RUN_ID" \
             --emit-candidate candidate.json)"
@@ -86,15 +96,37 @@ jobs:
           echo "image_ref=${IMAGE_NAME}@${d}" >> "$GITHUB_OUTPUT"
       - name: Validate the candidate image digest (#899)
         run: bash scripts/release-gates/validate-digest.sh "${{ steps.verify.outputs.image_ref }}" image
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+      - name: Check exact private manifests and original build identities
+        env:
+          IMAGE: ${{ steps.verify.outputs.image_ref }}
+          CHART: ${{ inputs.chart_digest }}
+          SRC_SHA: ${{ inputs.build_source_sha }}
+        run: |
+          set -euo pipefail
+          [[ $CHART =~ ^sha256:[a-f0-9]{64}$ && $SRC_SHA =~ ^[a-f0-9]{40}$ ]]
+          test "$(jq -er '.artifacts[]|select(.name=="image")|.digest' receipt/inventory.json)" = "$IMAGE"
+          python3 scripts/private-registry.py "signals-candidates@${IMAGE##*@}" "charts-candidates/signals@$CHART"
+          signer=(--certificate-identity https://github.com/Elevarq/Signals/.github/workflows/release-staged.yml@refs/heads/main
+                  --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-github-workflow-sha "$SRC_SHA")
+          cosign verify "${signer[@]}" "$IMAGE" >/dev/null
+          cosign verify "${signer[@]}" "${CANDIDATE_REGISTRY}/elevarq/charts-candidates/signals@$CHART" >/dev/null
+          cosign verify-attestation "${signer[@]}" --type spdxjson "$IMAGE" >/dev/null
       - name: Publish the VERIFIED candidate bundle (candidate.json + verified inventory)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: qualification-candidate-${{ inputs.release_version }}
           path: |
             candidate.json
-            dist/
+            receipt/
 
   # --- Requirement 2: G1/G2 provenance + correctness (own job, non-blocking) ----
+      - name: Remove temporary ECR login
+        if: always() && env.CANDIDATE_CONFIG != ''
+        run: |
+          [[ "$CANDIDATE_CONFIG" == "$RUNNER_TEMP"/candidate-docker.* ]]
+          rm -f -- "$CANDIDATE_CONFIG/config.json"
+
   g1-g2:
     name: G1 lineage + G2 STDD (provenance/correctness)
     needs: verify-inventory
@@ -151,12 +183,13 @@ jobs:
 
   # --- Requirement 2: G4 (REAL Helm install + JKL e2e) — independent ------------
   g4:
+    environment: candidate-read
     name: G4 install + JKL e2e (independent)
     needs: verify-inventory
     runs-on: ubuntu-24.04
     env:
       CANDIDATE_IMAGE_DIGEST: ${{ needs.verify-inventory.outputs.image_ref }}
-      CANDIDATE_CHART_REF: oci://ghcr.io/elevarq/charts-staging/signals
+      CANDIDATE_CHART_REF: oci://${{ vars.CANDIDATE_AWS_ACCOUNT_ID }}.dkr.ecr.us-east-1.amazonaws.com/elevarq/charts-candidates/signals
       CANDIDATE_CHART_VERSION: ${{ inputs.chart_version }}
       CANDIDATE_CHART_DIGEST: ${{ inputs.chart_digest }}
       G4_REVIEWER_ENTRYPOINT: scripts/release-gates/reviewer/g4_reviewer_entrypoint.sh
@@ -165,6 +198,9 @@ jobs:
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       GATE_DIAG_DIR: ${{ github.workspace }}/gate-diagnostics
       REL: ${{ inputs.release_version }}
+    permissions:
+      id-token: write
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -172,6 +208,12 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: go.mod
+      - name: Authenticate private ECR and check isolation
+        uses: ./.github/actions/candidate-ecr
+        with:
+          mode: read
+      - name: Share runner authentication with Helm
+        run: echo "HELM_REGISTRY_CONFIG=${DOCKER_CONFIG:-$HOME/.docker}/config.json" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: qualification-candidate-${{ inputs.release_version }}
@@ -221,7 +263,14 @@ jobs:
           [ "$rc" = 0 ]
 
   # --- Requirement 2: G5 (REAL NFS + SMB + ACL storage) — independent -----------
+      - name: Remove temporary ECR login
+        if: always() && env.CANDIDATE_CONFIG != ''
+        run: |
+          [[ "$CANDIDATE_CONFIG" == "$RUNNER_TEMP"/candidate-docker.* ]]
+          rm -f -- "$CANDIDATE_CONFIG/config.json"
+
   g5:
+    environment: candidate-read
     name: G5 storage (independent)
     needs: verify-inventory
     runs-on: ubuntu-24.04
@@ -233,10 +282,17 @@ jobs:
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       GATE_DIAG_DIR: ${{ github.workspace }}/gate-diagnostics
       REL: ${{ inputs.release_version }}
+    permissions:
+      id-token: write
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
+      - name: Authenticate private ECR and check isolation
+        uses: ./.github/actions/candidate-ecr
+        with:
+          mode: read
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: qualification-candidate-${{ inputs.release_version }}
@@ -280,7 +336,14 @@ jobs:
           [ "$rc" = 0 ]
 
   # --- Requirement 2: G6 (offline upgrade) — independent ------------------------
+      - name: Remove temporary ECR login
+        if: always() && env.CANDIDATE_CONFIG != ''
+        run: |
+          [[ "$CANDIDATE_CONFIG" == "$RUNNER_TEMP"/candidate-docker.* ]]
+          rm -f -- "$CANDIDATE_CONFIG/config.json"
+
   g6:
+    environment: candidate-read
     name: G6 upgrade (independent)
     needs: verify-inventory
     runs-on: ubuntu-24.04
@@ -291,6 +354,9 @@ jobs:
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       GATE_DIAG_DIR: ${{ github.workspace }}/gate-diagnostics
       REL: ${{ inputs.release_version }}
+    permissions:
+      id-token: write
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -298,6 +364,10 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: go.mod
+      - name: Authenticate private ECR and check isolation
+        uses: ./.github/actions/candidate-ecr
+        with:
+          mode: read
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: qualification-candidate-${{ inputs.release_version }}
@@ -348,7 +418,14 @@ jobs:
   # prior chart+image on a real PersistentVolumeClaim, then helm upgrade to the
   # candidate image on the SAME PVC (Recreate). Separate gate (G6_PVC) so a Docker
   # named-volume result can never be reported as the K8s-PVC result (#898).
+      - name: Remove temporary ECR login
+        if: always() && env.CANDIDATE_CONFIG != ''
+        run: |
+          [[ "$CANDIDATE_CONFIG" == "$RUNNER_TEMP"/candidate-docker.* ]]
+          rm -f -- "$CANDIDATE_CONFIG/config.json"
+
   g6-k8s-pvc:
+    environment: candidate-read
     name: G6 upgrade (Kubernetes-PVC, independent)
     needs: verify-inventory
     runs-on: ubuntu-24.04
@@ -359,6 +436,9 @@ jobs:
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       GATE_DIAG_DIR: ${{ github.workspace }}/gate-diagnostics
       REL: ${{ inputs.release_version }}
+    permissions:
+      id-token: write
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -366,6 +446,12 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: go.mod
+      - name: Authenticate private ECR and check isolation
+        uses: ./.github/actions/candidate-ecr
+        with:
+          mode: read
+      - name: Share runner authentication with Helm
+        run: echo "HELM_REGISTRY_CONFIG=${DOCKER_CONFIG:-$HOME/.docker}/config.json" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: qualification-candidate-${{ inputs.release_version }}
@@ -374,6 +460,17 @@ jobs:
         uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376  # v1.15.2
         with:
           install_only: true
+      - name: Fetch exact candidate chart for PVC upgrades
+        env:
+          CHART: ${{ inputs.chart_digest }}
+        run: |
+          ref="oci://${CANDIDATE_REGISTRY}/elevarq/charts-candidates/signals@$CHART"
+          bash scripts/release-gates/validate-digest.sh "$ref" chart
+          mkdir "$RUNNER_TEMP/pvc-chart"
+          helm pull "$ref" --destination "$RUNNER_TEMP/pvc-chart"
+          charts=("$RUNNER_TEMP"/pvc-chart/*.tgz)
+          [[ ${#charts[@]} == 1 && -f ${charts[0]} ]]
+          echo "PVC_CANDIDATE_CHART=${charts[0]}" >> "$GITHUB_ENV"
       - name: Run G6 Kubernetes-PVC populated upgrade (real kind + helm upgrade on a PVC)
         id: gate
         run: |
@@ -423,7 +520,14 @@ jobs:
   # heterogeneous install cannot be qualified. It binds execution to the EXACT
   # immutable candidate image AND chart digests (both verified pinned, the chart
   # pulled by digest), and reuses the same harness the CI pre-merge gate runs.
+      - name: Remove temporary ECR login
+        if: always() && env.CANDIDATE_CONFIG != ''
+        run: |
+          [[ "$CANDIDATE_CONFIG" == "$RUNNER_TEMP"/candidate-docker.* ]]
+          rm -f -- "$CANDIDATE_CONFIG/config.json"
+
   helm-het-runtime:
+    environment: candidate-read
     name: Helm heterogeneous runtime (candidate chart by digest, independent)
     needs: verify-inventory
     runs-on: ubuntu-24.04
@@ -434,10 +538,19 @@ jobs:
       RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       REL: ${{ inputs.release_version }}
+    permissions:
+      id-token: write
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
+      - name: Authenticate private ECR and check isolation
+        uses: ./.github/actions/candidate-ecr
+        with:
+          mode: read
+      - name: Share runner authentication with Helm
+        run: echo "HELM_REGISTRY_CONFIG=${DOCKER_CONFIG:-$HOME/.docker}/config.json" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: qualification-candidate-${{ inputs.release_version }}
@@ -451,10 +564,10 @@ jobs:
           # digest. inputs.chart_digest is `sha256:...`; the ref is validated as a
           # pinned <ref>@sha256:<hex> before any pull, so a tag or malformed digest
           # is rejected fail-closed — never qualified.
-          # #989: the candidate chart lives in the ISOLATED charts-staging repo
+          # #989: the candidate chart lives in the ISOLATED charts-candidates repo
           # until promote (#913); the production `charts` repo does not have it at
           # qualify time. Pull by digest from staging, consistent with G4/G6_PVC.
-          CHART_OCI_REPO: oci://ghcr.io/elevarq/charts-staging/signals
+          CHART_OCI_REPO: oci://${{ vars.CANDIDATE_AWS_ACCOUNT_ID }}.dkr.ecr.us-east-1.amazonaws.com/elevarq/charts-candidates/signals
         run: |
           set +e
           (
@@ -522,11 +635,19 @@ jobs:
   # the three methods fails — so the aggregator rejects a candidate that is not
   # independently installable as standalone OSS. Reuses the same harness as the
   # pre-merge ci.yml clean-room jobs (no divergent implementation).
+      - name: Remove temporary ECR login
+        if: always() && env.CANDIDATE_CONFIG != ''
+        run: |
+          [[ "$CANDIDATE_CONFIG" == "$RUNNER_TEMP"/candidate-docker.* ]]
+          rm -f -- "$CANDIDATE_CONFIG/config.json"
+
   cleanroom:
+    environment: candidate-read
     name: Standalone clean-room (Docker + Helm + native, candidate by digest, independent)
     needs: verify-inventory
     runs-on: ubuntu-24.04
     permissions:
+      id-token: write
       contents: read
       actions: read   # native leg: `gh run download` of the release-artifacts bundle
     env:
@@ -542,6 +663,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
+      - name: Authenticate private ECR and check isolation
+        uses: ./.github/actions/candidate-ecr
+        with:
+          mode: read
+      - name: Share runner authentication with Helm
+        run: echo "HELM_REGISTRY_CONFIG=${DOCKER_CONFIG:-$HOME/.docker}/config.json" >> "$GITHUB_ENV"
+      - name: Install ORAS (pinned; OCI artifact copy-by-digest)
+        run: |
+          set -euo pipefail
+          bash scripts/install-pinned-tool.sh \
+            https://github.com/oras-project/oras/releases/download/v1.2.0/oras_1.2.0_linux_amd64.tar.gz \
+            5b3f1cbb86d869eee68120b9b45b9be983f3738442f87ee5f06b00edd0bab336 \
+            oras /usr/local/bin
+          oras version
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: qualification-candidate-${{ inputs.release_version }}
@@ -553,10 +689,10 @@ jobs:
       - name: Run the standalone clean-room — ALL THREE methods against the candidate
         id: gate
         env:
-          # #989: the candidate chart lives in the ISOLATED charts-staging repo
+          # #989: the candidate chart lives in the ISOLATED charts-candidates repo
           # until promote (#913); the production `charts` repo does not have it at
           # qualify time. Pull by digest from staging, consistent with G4/G6_PVC.
-          CHART_OCI_REPO: oci://ghcr.io/elevarq/charts-staging/signals
+          CHART_OCI_REPO: oci://${{ vars.CANDIDATE_AWS_ACCOUNT_ID }}.dkr.ecr.us-east-1.amazonaws.com/elevarq/charts-candidates/signals
         run: |
           set +e
           (
@@ -566,11 +702,11 @@ jobs:
             chart_ref="${CHART_OCI_REPO}@${CANDIDATE_CHART_DIGEST}"
             bash scripts/release-gates/validate-digest.sh "$chart_ref" chart
             cr=scripts/release-gates/ci-infra/standalone-cleanroom.sh
-            # (1) Docker — candidate image by digest, pulled anonymously.
+            # (1) Docker — candidate image by digest, authenticated with read-only package access.
             bash "$cr" docker "$CANDIDATE_IMAGE_DIGEST"
             # (2) Native — the distributed binaries from the candidate's build run,
             #     sha256-verified against the distributed SHA256SUMS.
-            bash "$cr" native "$BUILD_RUN_ID" "$REL"
+            PRIVATE_RECEIPT=cand/receipt bash "$cr" native "$BUILD_RUN_ID" "$REL"
             # (3) Helm — the candidate CHART pulled BY DIGEST + candidate image.
             mkdir -p "${RUNNER_TEMP}/cand-chart"
             helm pull "$chart_ref" --destination "${RUNNER_TEMP}/cand-chart"
@@ -614,6 +750,12 @@ jobs:
   # it is the only one that consumes the qualification signing secrets. An
   # environment reviewer therefore gates exposure of those secrets; G4/G5/G6 need
   # no secret and run without waiting, so runtime evidence is obtained promptly.
+      - name: Remove temporary ECR login
+        if: always() && env.CANDIDATE_CONFIG != ''
+        run: |
+          [[ "$CANDIDATE_CONFIG" == "$RUNNER_TEMP"/candidate-docker.* ]]
+          rm -f -- "$CANDIDATE_CONFIG/config.json"
+
   g3:
     name: G3 evidence + matrix (independent, signing-secret gated)
     needs: verify-inventory
@@ -624,6 +766,9 @@ jobs:
       HARNESS_SHA: ${{ needs.verify-inventory.outputs.harness_sha }}
       RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    permissions:
+      id-token: write
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -631,6 +776,10 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: go.mod
+      - name: Authenticate private ECR and check isolation
+        uses: ./.github/actions/candidate-ecr
+        with:
+          mode: read
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: qualification-candidate-${{ inputs.release_version }}
@@ -695,6 +844,12 @@ jobs:
           [ "$rc" = 0 ]
 
   # --- Requirement 4: FAIL-CLOSED aggregation (runs even if gates failed) -------
+      - name: Remove temporary ECR login
+        if: always() && env.CANDIDATE_CONFIG != ''
+        run: |
+          [[ "$CANDIDATE_CONFIG" == "$RUNNER_TEMP"/candidate-docker.* ]]
+          rm -f -- "$CANDIDATE_CONFIG/config.json"
+
   aggregate:
     name: Aggregate a fail-closed qualification decision
     needs: [verify-inventory, g1-g2, g3, g4, g5, g6, g6-k8s-pvc, helm-het-runtime, cleanroom]
