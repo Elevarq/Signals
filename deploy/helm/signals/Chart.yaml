@@ -6,8 +6,8 @@ type: application
 # kept in lockstep with the released container image and bumped together at an
 # image release.
 #
-version: 2.0.0-beta.6
-appVersion: "2.0.0-beta.6"
+version: 2.0.0-beta.7
+appVersion: "2.0.0-beta.7"
 keywords:
   - postgresql
   - mysql

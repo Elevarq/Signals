@@ -32,7 +32,7 @@ and one line never implies another. For MariaDB:
 - **Qualified (live CI):** MariaDB **10.6 LTS** (10.6.28), **10.11 LTS** (10.11.19),
   **11.4 LTS** (11.4.13), **11.8 LTS** (11.8.9), **12.3 LTS** (12.3.3), and the
   current rolling release **13.1** — each a pinned digest in the
-  `integration-mariadb` matrix, all 15 collectors `status=success`. Verified live
+  `integration-mariadb` matrix, all registered collectors `status=success`. Verified live
   with no version-specific SQL needed. 10.6 is actively maintained (community
   server 10.6.28) and qualified under the retain-EOL policy.
 - **Best-effort:** **13.0** (superseded rolling release — replaced by 13.1 with
@@ -66,22 +66,23 @@ all four qualified LTS lines.
 
 ## Native workload / storage evidence
 
-The 15-collector catalog (`mariadb-collectors.md`) is **MariaDB-native**, not a copy
-of MySQL's: identity, config/status via `information_schema.GLOBAL_VARIABLES` /
+The MariaDB catalog (`mariadb-collectors.md`) covers identity, config/status via `information_schema.GLOBAL_VARIABLES` /
 `GLOBAL_STATUS` (MySQL 8 moved these to `performance_schema`), InnoDB metrics
 (`ENABLED=1`, not MySQL's `STATUS='enabled'`), schema/table sizing, processlist,
 InnoDB transactions, **`information_schema.INNODB_LOCKS` / `INNODB_LOCK_WAITS`**
 (which MySQL 8.0 removed and MariaDB retains), metadata locks + statement digests
-(Performance Schema, off by default → legitimate empty), GTID-based replication
+(Performance Schema), GTID-based replication
 state, and Galera (wsrep) cluster status. The workload identity is the MariaDB
 `DIGEST` (`workload-measurement-model.md`), never equated with a PostgreSQL
 `queryid` or another engine's identity.
 
 ## Known limitations
 
-- `performance_schema` is **off by default** on MariaDB, so `metadata_locks` and
-  the statement-digest workload collection return a legitimate empty result until
-  an operator enables it — not a failure.
+- `performance_schema` is **off by default** on MariaDB, so metadata locks can
+  return zero rows. For an empty statement digest result, Signals checks
+  Performance Schema. If disabled, the result is `skipped` with reason
+  `perf_schema_disabled`. Live cadence CI enables Performance Schema and
+  requires every registered collector to succeed.
 - MariaDB has **Galera (wsrep)**, not MySQL Group Replication, and exposes replica
   state via **GTID server variables**, not a `SHOW SLAVE STATUS` table / the MySQL
   `performance_schema.replication_*` views; these collectors return the standalone
