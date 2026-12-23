@@ -13,21 +13,21 @@ locally.
 
 **Rule:** MDLQ-R002, MDLQ-R003, INV-MDLQ-03
 
-**Given:** a live seeded MariaDB (`SELECT, PROCESS`) on any qualified line and a
+**Given:** a live seeded MariaDB (`SELECT, PROCESS`) with Performance Schema enabled on any qualified line and a
 snapshot collected by the normal daemon.
 
 **When:** `VerifyCadenceSnapshot(s, ExpectedCollectorsFor("mariadb"), "mariadb", prefix)`
 runs over the persisted snapshot, where `prefix` is the running leg's
-`MARIADB_QUAL_VERSION_PREFIX` (`10.11.` / `11.4.` / `11.8.` / `12.3.` /
+`MARIADB_QUAL_VERSION_PREFIX` (`10.6.` / `10.11.` / `11.4.` / `11.8.` / `12.3.` /
 `13.1.`).
 
 **Then:** engine is `mariadb`, version matches the leg's prefix, the run set equals
-exactly the 17 MariaDB collectors, every collector is `status='success'`
-(replication/Galera legitimate standalone successes, `performance_schema`-gated
-collectors legitimate empty successes when it is off), and each success reconciles
+the full registered MariaDB catalog, every collector is `status='success'`
+(replication and Galera may report an empty success on a standalone server),
+and each success reconciles
 to a `query_results` row whose decoded row count equals `row_count`.
 
-**Expected Result:** Pass only when all 15 collectors succeeded with reconciled
+**Expected Result:** Pass only when all registered collectors succeeded with reconciled
 evidence.
 
 ---

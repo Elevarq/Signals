@@ -3,13 +3,13 @@
 ## Feature
 
 `specifications/version-support-policy.md` — the cross-engine version support
-tiers (#625), the MySQL 8.0 + 8.4 + 9.7 live qualification, and the MariaDB
+tiers (#625), the MySQL 8.0 + 8.4 + 9.7 + 26.10 live qualification, and the MariaDB
 10.6 + 10.11 + 11.4 + 11.8 + 12.3 LTS + 13.1 rolling live qualification
 (#638, #832, #838, #840).
 
 ## Test Cases
 
-### TC-VSP-01: MySQL 8.0 AND 8.4 are both live-qualified in CI (structural)
+### TC-VSP-01: All four MySQL lines are live-qualified in CI (structural)
 
 **Rule:** VSP-R001, VSP-R002, INV-VSP-01
 

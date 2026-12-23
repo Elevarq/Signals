@@ -73,8 +73,9 @@ equated with a PostgreSQL `queryid` or another engine's identity.
 
 ## Known limitations
 
-- `performance_schema` statement-digest collection is empty when Performance
-  Schema instrumentation is off — a legitimate empty result, not a failure.
+- `performance_schema` statement digests with zero rows trigger a check. When
+  Performance Schema is off the collector records `skipped` with reason
+  `perf_schema_disabled`. An enabled server may return a valid empty result.
 - `data_locks` / `data_lock_waits` require MySQL 8.0+ and are skipped on 5.7.
 - Replication / Group Replication collectors return empty on a standalone server.
 - Signals is read-only; it never requires a write/admin grant and never mutates

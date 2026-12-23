@@ -46,7 +46,7 @@ line.
 - **Qualified** (each a separate pinned live leg of `integration-mysql`, all
   registered collectors `status=success` through the real daemon → exporter):
   - **8.0** (`mysql@sha256:7dcddc01…`, 8.0.46) — widely deployed legacy line.
-  - **8.4 LTS** (`mysql@sha256:76f03588…`, 8.4.x).
+  - **8.4 LTS** (`mysql@sha256:76f03588…`, 8.4.13).
   - **9.7 LTS** (`mysql@sha256:8fb11c38…`, 9.7.4) — GA 2026-04-21; verified live
     with no version-specific SQL change needed.
   - **26.10** (`mysql@sha256:9092489f…`, 26.10.0) — current Innovation/calendar
@@ -69,7 +69,7 @@ engine with MariaDB-native catalog SQL, so a MySQL qualification establishes
 **nothing** here, and one MariaDB line qualified never implies another — each
 generation is evaluated on its own pinned image.
 
-- **Qualified** (each a separate pinned live leg of `integration-mariadb`, all 15
+- **Qualified** (each a separate pinned live leg of `integration-mariadb`, all registered
   collectors `status=success` through the real daemon → exporter; verified live
   across all with no version-specific SQL needed — including
   `information_schema.INNODB_LOCKS` / `INNODB_LOCK_WAITS`, which MariaDB retains on
@@ -80,7 +80,7 @@ generation is evaluated on its own pinned image.
   - **11.4 LTS** (`mariadb@sha256:250e1609…`, 11.4.13) — upstream EOL 2029-05-29.
   - **11.8 LTS** (`mariadb@sha256:f16d7a34…`, 11.8.9) — upstream EOL 2028-06-04.
   - **12.3 LTS** (`mariadb@sha256:99c125f1…`, 12.3.3) — upstream EOL 2029-06-12.
-  - **13.1** (`mariadb@sha256:b7738e01…`) — current rolling release.
+  - **13.1** (`mariadb@sha256:b7738e01…`, 13.1.2) — current rolling release.
   Each is evaluated independently; a green image on one line never established
   another.
 - **Best-effort:** **13.0** (superseded rolling release — replaced by 13.1 with
@@ -123,7 +123,7 @@ generation is evaluated on its own pinned image.
 - **VSP-R006** | MariaDB **10.6, 10.11, 11.4, 11.8, and 12.3 LTS plus the current
   rolling release 13.1 are each qualified** as separate pinned live legs of
   `integration-mariadb`; MariaDB qualification is independent of MySQL (a MySQL
-  8.0/8.4/9.7 result establishes nothing for MariaDB, and vice versa), and one
+  8.0/8.4/9.7/26.10 result establishes nothing for MariaDB, and vice versa), and one
   MariaDB line never implies another. 10.6 LTS is actively maintained (community
   server 10.6.28) and qualified under the retain-EOL policy. 13.0 is a superseded
   rolling release (replaced by 13.1) at community EOL — demoted to best-effort,

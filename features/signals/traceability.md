@@ -702,7 +702,7 @@ evidence. Verifier shared with SingleStore (engine-generic). Harness:
 
 | Rule ID | Rule Summary | Test ID(s) | Coverage Status | Evidence Type | Notes |
 |---------|-------------|------------|-----------------|---------------|-------|
-| MLQ-R001 | Producer is the normal cmd/signals daemon; never direct Collect/CatalogFor or a standalone ZIP writer | TestMySQLLiveCadenceQualification, TestMySQLLiveExportReconciliation | COVERED | INTEGRATION | `//go:build mysql_live`; driven by scripts/mysql-live-qual.sh against the pinned MySQL (CI service + local Dev Image). |
+| MLQ-R001 | Producer is the normal cmd/signals daemon; never direct Collect/CatalogFor or a standalone ZIP writer | TestMySQLLiveCadenceQualification, TestMySQLLiveExportReconciliation | COVERED | INTEGRATION | `//go:build mysql_live`; driven by scripts/mysql-live-qual.sh against the pinned MySQL (CI and local fixture). |
 | MLQ-R002 | Each MySQL snapshot passes VerifyCadenceSnapshot (engine=mysql, every collector status='success', reconciled evidence, ids unique, restart appends) | TestMySQLLiveCadenceQualification | COVERED | INTEGRATION | 11 snapshots, all success, local run; same shared verifier as SingleStore. |
 | MLQ-R003 | A legitimate zero-row success (mysql_replication_status_v1 on a standalone server) passes, never a failure | TestMySQLLiveCadenceQualification | COVERED | INTEGRATION | replication returns 0 rows; reconciled as success. |
 | MLQ-R004 | One exact snapshot passes VerifyExportReconciliation: metadata engine/version, no foreign PG collector, collected==persisted==exported, INFO redacted, manifest complete | TestMySQLLiveExportReconciliation, TestMySQLExportSerializationReconciles | COVERED | INTEGRATION | Live leg + deterministic serialization leg. |
@@ -724,7 +724,7 @@ Replay Tier-1 columns + index-inventory collectors (17 collectors).
 
 | Rule ID | Rule Summary | Test ID(s) | Coverage Status | Evidence Type | Notes |
 |---------|-------------|------------|-----------------|---------------|-------|
-| MDC-R001 | Every MariaDB catalog statement is a read-only SELECT | TestMariaDBCatalogReadOnly | COVERED | BEHAVIORAL | HasWrite false for all 17 collectors. |
+| MDC-R001 | Every MariaDB catalog statement is a read-only SELECT | TestMariaDBCatalogReadOnly | COVERED | BEHAVIORAL | HasWrite false across the MariaDB catalog. |
 | MDC-R002 | A collector error does not abort the others | TestCollectPartialFailureDoesNotAbort | COVERED | BEHAVIORAL | Shared Collect runtime, engine-agnostic. |
 | MDC-R003 | redactSensitive nils each SensitiveColumns value | TestMariaDBProcesslistRedaction | COVERED | BEHAVIORAL | INFO redacted to nil. |
 | MDC-R004 | A query-text column collector (INFO/trx_query/DIGEST_TEXT) is HighSensitivity with it in SensitiveColumns (exact result-row case) | TestMariaDBProcesslistRedaction, TestMariaDBInnodbTransactionsRedaction, TestMariaDBCatalogNoUnredactedSensitiveColumn | COVERED | BEHAVIORAL | processlist INFO, trx_query, digests DIGEST_TEXT (#616). |
@@ -771,12 +771,12 @@ SingleStore/MySQL (engine-generic). Harness:
 
 | Rule ID | Rule Summary | Test ID(s) | Coverage Status | Evidence Type | Notes |
 |---------|-------------|------------|-----------------|---------------|-------|
-| MDLQ-R001 | Producer is the normal cmd/signals daemon; never direct Collect/CatalogFor or a standalone ZIP writer | TestMariaDBLiveCadenceQualification, TestMariaDBLiveExportReconciliation | COVERED | INTEGRATION | `//go:build mariadb_live`; driven by scripts/mariadb-live-qual.sh against the pinned MariaDB (CI service + local Dev Image). |
-| MDLQ-R002 | Each MariaDB snapshot passes VerifyCadenceSnapshot (engine=mariadb, every collector status='success', reconciled evidence, ids unique, restart appends) | TestMariaDBLiveCadenceQualification | COVERED | INTEGRATION | #638/#832. All 15 collectors success on all six lines (10.11/11.4/11.8/12.3 LTS + 13.0/13.1 rolling), local runs; per-leg version prefix via MARIADB_QUAL_VERSION_PREFIX. |
-| MDLQ-R003 | Legitimate empty results are successes, never failures | TestMariaDBLiveCadenceQualification | COVERED | INTEGRATION | MariaDB catalog is all-green under SELECT,PROCESS across all six lines (perf_schema-gated + replication/Galera standalone = legitimate empties). |
+| MDLQ-R001 | Producer is the normal cmd/signals daemon; never direct Collect/CatalogFor or a standalone ZIP writer | TestMariaDBLiveCadenceQualification, TestMariaDBLiveExportReconciliation | COVERED | INTEGRATION | `//go:build mariadb_live`; driven by scripts/mariadb-live-qual.sh against the pinned MariaDB (CI and local fixture). |
+| MDLQ-R002 | Each MariaDB snapshot passes VerifyCadenceSnapshot (engine=mariadb, every collector status='success', reconciled evidence, ids unique, restart appends) | TestMariaDBLiveCadenceQualification | COVERED | INTEGRATION | #638/#832. All registered collectors must succeed on all six lines (10.6/10.11/11.4/11.8/12.3 LTS + 13.1 rolling), with a per-leg version prefix via MARIADB_QUAL_VERSION_PREFIX. |
+| MDLQ-R003 | Legitimate empty results are successes, never failures | TestMariaDBLiveCadenceQualification | COVERED | INTEGRATION | MariaDB catalog is all-green under SELECT,PROCESS across all six lines (Performance Schema enabled, standalone replication or Galera may be empty). |
 | MDLQ-R004 | One exact snapshot passes VerifyExportReconciliation: metadata engine/version, no foreign PG collector, collected==persisted==exported, INFO redacted, manifest complete | TestMariaDBLiveExportReconciliation, TestMariaDBExportSerializationReconciles | COVERED | INTEGRATION | Live + deterministic serialization legs. |
 | MDLQ-R005 | The MariaDB live qualification runs in CI as integration-mariadb and is a dependency of ci-gate | TestCIGateRequiresPostgreSQL | COVERED | STRUCTURAL | M0 guard asserts every integration-* job is in ci-gate.needs. |
-| MDLQ-R006 | integration-mariadb is a six-leg matrix (10.11/11.4/11.8/12.3 LTS + 13.0/13.1 rolling), each pinned by digest with its own version prefix; dropping a required leg goes red | TestMariaDBVersionMatrixQualifiesLTS | COVERED | STRUCTURAL | #638/#832. Parses ci.yml integration-mariadb matrix; mirrors the MySQL matrix guard. |
+| MDLQ-R006 | integration-mariadb is a six-leg matrix (10.6/10.11/11.4/11.8/12.3 LTS + 13.1 rolling), each pinned by digest with its own version prefix; dropping a required leg goes red | TestMariaDBVersionMatrixQualifiesLTS | COVERED | STRUCTURAL | #638/#832. Parses ci.yml integration-mariadb matrix; mirrors the MySQL matrix guard. |
 | INV-MDLQ-01 | Collection is read-only; no writes beyond the one-time seed | TestMariaDBLiveCadenceQualification | COVERED | INTEGRATION | Collectors are SELECT-only (MDC-R001). |
 | INV-MDLQ-02 | Dedicated container/service + isolated temp store; never touches a developer's own MariaDB | TestMariaDBLiveExportReconciliation | COVERED | INTEGRATION | mariadb-dev-fixture fail-closed, refuses existing container (#588); EXTERNAL mode for CI. |
 | INV-MDLQ-03 | status='success' is the success signal; a row/snapshot count is never sufficient | TestMariaDBLiveCadenceQualification | COVERED | INTEGRATION | Shared verifier asserts status, not counts. |
@@ -929,10 +929,9 @@ Specs: `specifications/version-support-policy.md` (ACTIVE, VSP-R001..R006,
 INV-VSP-01/02) + `specifications/mysql-support.md` (ACTIVE, MYS-R001/R002) +
 `specifications/mariadb-support.md` (ACTIVE, MDS-R001/R002, #638).
 Tiered qualified/best-effort/unsupported/unknown per engine (honest per-vendor
-release models); MySQL 8.0 + 8.4 LTS + 9.7 LTS live-qualified in the
-integration-mysql matrix; MariaDB 10.11 + 11.4 + 11.8 + 12.3 LTS + 13.0 + 13.1
-rolling live-qualified in the integration-mariadb matrix (#638/#832). No large
-per-engine matrix added.
+release models). MySQL 8.0, 8.4, 9.7 and 26.10 run in integration-mysql.
+MariaDB 10.6, 10.11, 11.4, 11.8, 12.3 and 13.1 run in integration-mariadb.
+MariaDB 13.0 remains best-effort.
 
 | Rule ID | Rule Summary | Test ID(s) | Coverage Status | Evidence Type | Notes |
 |---------|-------------|------------|-----------------|---------------|-------|

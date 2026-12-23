@@ -15,11 +15,9 @@ of the SingleStore live qualification
 engine-generic verifier; only the catalog, engine string, and version prefix
 differ.
 
-Unlike SingleStore (whose multi-GB Dev Image kept its live qualification
-opt-in/local), MariaDB's official image is a lightweight CI **service container**,
-so the MariaDB live qualification runs as a pinned CI job (`integration-mariadb`)
-wired into the PostgreSQL-mandatory terminal gate (`ci-gate.needs`), and is also
-runnable locally.
+The CI fixture starts the pinned MariaDB image with Performance Schema
+enabled. The integration-mariadb job feeds the mandatory terminal gate
+(`ci-gate.needs`). The same fixture runs locally.
 
 Per `version-support-policy.md` (VSP-R006), `integration-mariadb` is a **matrix of
 the six qualified MariaDB lines** — the LTS lines 10.6, 10.11, 11.4, 11.8, 12.3
@@ -67,10 +65,9 @@ across every supported generation and MySQL 8.0 removed).
 ## Behaviors
 
 - **Given** the seeded live MariaDB and a `SELECT, PROCESS` role, **when** the
-  daemon runs a cycle, **then** all 17 MariaDB collectors persist
+  daemon runs a cycle, **then** all registered MariaDB collectors persist
   `status='success'` — `mariadb_replication_status_v1` / `mariadb_galera_status_v1`
-  are legitimate standalone successes, and the `performance_schema`-gated
-  collectors are legitimate empty successes when it is off — each reconciled to a
+  can be empty on a standalone fixture. Each success reconciles to a
   `query_results` row whose decoded row count equals `query_runs.row_count`.
 - **Given** two cycles + a daemon restart, **when** snapshots are enumerated,
   **then** each is a distinct ULID (no overwrite), `engine=mariadb`, version
