@@ -192,8 +192,20 @@ echo "MySQL monitoring grants applied"
 #     without this override both PostgreSQL targets would connect but never
 #     collect (no snapshot => never reaching 3/3). A real deployment uses a
 #     least-privilege NOSUPERUSER monitoring role instead.
+runtime_image="$SIGNALS_IMAGE"
 image_args=()
-if [ -n "${SIGNALS_IMAGE:-}" ]; then
+if [[ -n ${CANDIDATE_IMAGE_DIGEST:-} ]]; then
+  # The runner alone has ECR read access. Load the digest as in G4, including
+  # for the negative loader pod, without delegating credentials to the cluster.
+  bash "$here/candidate-runtime.sh" private "$SIGNALS_IMAGE"
+  context="$(kubectl config current-context)"
+  [[ "$context" == kind-?* ]]
+  docker pull "$SIGNALS_IMAGE"
+  runtime_image="signals-het:${SIGNALS_EXPECTED_DIGEST#sha256:}"
+  docker tag "$SIGNALS_IMAGE" "$runtime_image"
+  kind load docker-image "$runtime_image" --name "${context#kind-}"
+  image_args=(--set image.repository=signals-het --set-string "image.tag=${runtime_image#*:}" --set image.pullPolicy=Never)
+else
   image_args=(--set "image.repository=${SIGNALS_IMAGE%%:*}" --set "image.tag=${SIGNALS_IMAGE##*:}")
 fi
 
@@ -396,7 +408,7 @@ YAML
 kubectl -n "$ns" create configmap neg-badcfg --from-file=signals.yaml="$badcfg" >/dev/null 2>&1 || true
 rm -f "$badcfg"
 # SIGNALS_IMAGE is REQUIRED above (:?), so no staging-tag default here (#991).
-img="${SIGNALS_IMAGE}"
+img="${runtime_image}"
 # Run the installed signals binary against the bad config inside a throwaway pod
 # built from the same image. The daemon validates the config at startup and
 # aborts on a hard error (CFG-R001 KnownFields), so a non-zero exit is the

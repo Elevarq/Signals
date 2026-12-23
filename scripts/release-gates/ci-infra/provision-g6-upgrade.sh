@@ -184,10 +184,13 @@ api_ready() { # container port -> wait for authenticated /status 200 (daemon up 
   done
   return 1
 }
-run_signals() { # name image hostport volume
+run_signals() { # name image hostport volume [fresh]
   local name="$1" image="$2" hp="$3" vol="$4"
+  # Keep the previous standalone account for both sides of a populated upgrade.
+  local identity=(--user "${SIGNALS_UID}:${SIGNALS_UID}")
+  if [[ ${5:-} == fresh ]]; then identity=(); fi
   docker rm -f "${name}" >/dev/null 2>&1 || true
-  if ! docker run -d --name "${name}" --network "${net}" --user "${SIGNALS_UID}:${SIGNALS_UID}" \
+  if ! docker run -d --name "${name}" --network "${net}" "${identity[@]}" \
       -p "${hp}:8081" \
       -e SIGNALS_API_TOKEN="${TOKEN}" -e SIGNALS_ENV=dev -e SIGNALS_ALLOW_INSECURE_PG_TLS=true \
       -e SIGNALS_LISTEN_ADDR=0.0.0.0:8081 -e PGPW=pw \
@@ -315,9 +318,11 @@ EOF
 # Clean candidate install leg: fresh volume -> startup, migrate, collect, export, restart.
 echo "=== G6[clean]: clean candidate install on a fresh volume ==="
 clean_vol="g6vol-clean"; VOLUMES="${VOLUMES} ${clean_vol}"; containers="${containers} g6-clean"
-exportdir="${work}/exp-clean"; mkdir -p "${exportdir}"; sudo chown "${SIGNALS_UID}:${SIGNALS_UID}" "${exportdir}" 2>/dev/null || true
+fresh_uid="$(bash "$here/candidate-runtime.sh" uid)"
+exportdir="${work}/exp-clean"
+sudo install -d -m 0700 -o "$fresh_uid" -g "$fresh_uid" "$exportdir"
 docker volume create "${clean_vol}" >/dev/null
-run_signals g6-clean "${CANDIDATE_IMAGE_DIGEST}" 38103 "${clean_vol}" || exit 1
+run_signals g6-clean "${CANDIDATE_IMAGE_DIGEST}" 38103 "${clean_vol}" fresh || exit 1
 api_ready g6-clean 38103 || { echo "G6[clean]: FAIL — clean candidate not ready" >&2; docker logs --tail 60 g6-clean >&2 2>&1 || true; exit 1; }
 curl -fsS -o /dev/null "http://127.0.0.1:38103/readyz" || { echo "G6[clean]: FAIL — clean /readyz" >&2; exit 1; }
 wait_export_grew g6-clean "${exportdir}" 0 || exit 1

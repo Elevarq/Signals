@@ -104,6 +104,7 @@ else
   bad "G5 hard-depends on setfacl (should detect capability + assert the access outcome)"
 fi
 
+bash "$here/candidate-runtime-test.sh" || bad "private candidate runtime checks failed"
 python3 "$here/g5-current-test.py" || bad "G5 request-to-ZIP rejection checks failed"
 
 echo "G5-STORAGE-HARNESS SELFTEST: ${pass} passed, ${fail} failed"

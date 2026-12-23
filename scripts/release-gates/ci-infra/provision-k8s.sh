@@ -10,9 +10,10 @@
 # must NOT be set.
 #
 # Inputs (env):
-#   CANDIDATE_IMAGE_DIGEST  ghcr.io/elevarq/signals@sha256:...
-#   CANDIDATE_CHART_REF     oci://ghcr.io/elevarq/charts/signals (+ --version)
-#   CANDIDATE_CHART_VERSION chart version/digest to install
+#   CANDIDATE_IMAGE_DIGEST  signed candidate image reference with digest
+#   CANDIDATE_CHART_REF     candidate OCI chart repository
+#   CANDIDATE_CHART_VERSION expected chart and application version
+#   CANDIDATE_CHART_DIGEST  immutable digest to install
 # Exit 0 = Helm install came up and /readyz passed; non-zero = failure.
 
 set -euo pipefail
@@ -58,8 +59,7 @@ chart_ref="${CANDIDATE_CHART_REF}@${CANDIDATE_CHART_DIGEST:?missing digest}"
 bash "$(dirname "$0")/../validate-digest.sh" "$chart_ref" chart
 mkdir "$RUNNER_TEMP/g4-chart"
 helm pull "$chart_ref" --destination "$RUNNER_TEMP/g4-chart"
-chart="$RUNNER_TEMP/g4-chart/signals-${CANDIDATE_CHART_VERSION}.tgz"
-test -f "$chart" || exit 1
+chart="$(bash "$(dirname "$0")/candidate-runtime.sh" chart "$RUNNER_TEMP/g4-chart" "$CANDIDATE_CHART_VERSION")"
 helm install signals "$chart" \
   --namespace "${NS}" \
   --set image.repository=signals-candidate \
