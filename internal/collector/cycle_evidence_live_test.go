@@ -89,9 +89,9 @@ func TestIntegration_CyclePermissionSkips_DeferredBaseline(t *testing.T) {
 		case 3:
 			check(recent.Name, 2, 2) // deferred baseline, despite six-hour cadence
 		case 4:
-			check(recent.Name, 3, 2) // only the denied query is due again
+			check(recent.Name, 2, 2) // no standalone retry of the optional denied query
 			outcome, found, err := store.GetCycleOutcome(recent.Name)
-			if err != nil || !found || outcome.Category != "no_successful_collectors" {
+			if err != nil || !found || outcome.Status != "success" || outcome.Category != "" {
 				t.Fatalf("after baseline got %+v, found=%t, err=%v", outcome, found, err)
 			}
 			stop()
