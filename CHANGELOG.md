@@ -6,6 +6,21 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.0.0-beta.7]
+
+### Installation and collection
+
+- The image uses a named non-root account and prepares private data and
+  credentials separately from the shared snapshot directory. Existing
+  standalone installations can still mount their credential directory.
+- With a mixed PostgreSQL profile, optional privilege checks retry alongside
+  the next due collection. All-denied profiles still report failure (#1116).
+- Preserve collected text when converting source encodings to UTF-8 (#1100).
+
+### Security
+
+- Refresh Go dependencies and pinned workflow actions (#1113, #1114).
+
 ## [2.0.0-beta.6]
 
 ### Installation and storage

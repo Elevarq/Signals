@@ -2,7 +2,7 @@
 
 image:
   repository: ghcr.io/elevarq/signals
-  tag: "2.0.0-beta.6"
+  tag: "2.0.0-beta.7"
   pullPolicy: IfNotPresent
 
 # Database target configuration. Rendered into the mounted signals.yaml
