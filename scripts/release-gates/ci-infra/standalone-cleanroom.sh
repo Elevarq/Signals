@@ -6,7 +6,7 @@
 # clean-room MUST use NO commercial dependency — no Analyzer / Insight /
 # Workbench, no commercial license, no Elevarq account, and NO
 # registry.elevarq.com credentials. Standalone Signals installs by pulling the
-# candidate image from GHCR from PUBLIC ghcr. (Issue #947's body mentions
+# public image from GHCR. Private qualification reads the signed ECR candidate. (Issue #947's body mentions
 # registry.elevarq.com onboarding; that is SUPERSEDED by this boundary.)
 #
 # What this proves, on a stock ubuntu-24.04 runner, from the PUBLISHED image
@@ -62,7 +62,7 @@
 #   - API: /status + /export require the bearer token; /readyz + /livez +
 #     /health are auth-exempt (internal/api/server.go). CLI verbs status /
 #     collect now / export against SIGNALS_API_TOKEN (cmd/signalsctl/main.go).
-#   - Image entrypoint: tini -- signals; VOLUME /data; USER 10001;
+#   - Image entrypoint: tini -- signals; VOLUME /data; non-root USER;
 #     SIGNALS_LISTEN_ADDR=0.0.0.0:8081 default (Dockerfile).
 #   - MySQL least-priv role: GRANT SELECT, PROCESS ON *.* (specifications/
 #     mysql-grants.md). PG least-priv role: GRANT pg_monitor (examples/init.sql).
@@ -85,7 +85,7 @@ set -euo pipefail
 # which is EXACTLY what candidate #9's published chart is built from; a pre-#976
 # published tag (e.g. 2.0.0-beta.3) cannot render a heterogeneous config and is
 # not a valid target. The RUNTIME IMAGE is still the distributed immutable
-# candidate, pulled ANONYMOUSLY from public ghcr and loaded into kind by digest
+# candidate, pulled from the approved registry and loaded into kind by digest
 # (pullPolicy Never), so what RUNS is the released artifact. A local OSS chart is
 # NOT a commercial dependency. Set CLEANROOM_CHART_VERSION to a published chart
 # tag (candidate #9's, once published) to install the published OCI chart instead.
@@ -411,7 +411,9 @@ assert_no_commercial_dependency() {
   case "$IMAGE_REF" in
     registry.elevarq.com*) die "image pulled from registry.elevarq.com (commercial)" ;;
     ghcr.io/*) info "OK: image is ghcr ($IMAGE_REF)" ;;
-    *) die "image ref is neither public ghcr nor expected ($IMAGE_REF)" ;;
+    *)
+      bash "$(dirname "$0")/candidate-runtime.sh" private "$IMAGE_REF" || die "unapproved private image"
+      info "OK: signed private inventory image ($IMAGE_REF)" ;;
   esac
   # Validate the chart ACTUALLY used by this run (empty in docker/native paths).
   if [ -n "${ACTIVE_CHART:-}" ]; then
@@ -535,11 +537,11 @@ run_docker() {
     sh -c "chown :${SHARE_GID} /x && chmod 2770 /x"
   assert_no_commercial_dependency
 
-  log "(f) Anonymous pull of the candidate image + timed install"
+  log "(f) Digest pull of the approved image + timed install"
   info "image: ${IMAGE_REF}"
   local t_start t_ready install_secs
   t_start="$(date +%s)"
-  # Anonymous pull — NO docker login, NO credentials of any kind.
+  # Public pulls are anonymous. Private qualification uses the isolated reader.
   docker pull "$IMAGE_REF"
 
   log "(a) Documented install: run the published image, mount config + volume"
@@ -558,6 +560,9 @@ run_docker() {
 
   wait_ready "$base"
   t_ready="$(date +%s)"
+  local daemon_uid
+  daemon_uid="$(docker exec cr947-signals id -u)"
+  [[ "$daemon_uid" =~ ^[1-9][0-9]*$ && "$daemon_uid" != 12345 ]] || die "invalid daemon uid"
   install_secs="$(( t_ready - t_start ))"
   log "(f) ELAPSED install time (pull -> Ready): ${install_secs}s"
 
@@ -607,16 +612,16 @@ sys.exit(0 if ok>=3 else 1)'; then
       --target-id "$tgt" -o "/exports/manual-export-${tgt}.zip"
     [ -f "$out_rel" ] \
       || die "manual export ZIP for target '${tgt}' not written to shared dir"
-    # The manual CLI export is mode 0600 owned by the daemon uid (10001) — by design
+    # The manual CLI export is mode 0600 owned by the daemon uid — by design
     # it is operator-scoped, NOT the share-group 0640 scheduled handoff — so the host
     # runner user cannot READ it on a real Linux bind mount (it could on Docker-
     # Desktop-for-Mac, which maps ownership, masking this). Verify the PK\x03\x04
     # magic + non-zero size as the OWNING uid via a throwaway reader, not the host.
     local magic bytes
-    magic="$(docker run --rm --user 10001:10001 --group-add "$SHARE_GID" -v "${EXPORT_DIR}:/x:ro" busybox:1.37 \
+    magic="$(docker run --rm --user "$daemon_uid:$daemon_uid" --group-add "$SHARE_GID" -v "${EXPORT_DIR}:/x:ro" busybox:1.37 \
       sh -c "head -c 4 '/x/manual-export-${tgt}.zip' | od -An -tx1 | tr -d ' '" 2>/dev/null)"
-    assert_eq "$magic" "504b0304" "manual export '${tgt}' is a valid ZIP (PK magic, read as owning uid 10001)"
-    bytes="$(docker run --rm --user 10001:10001 --group-add "$SHARE_GID" -v "${EXPORT_DIR}:/x:ro" busybox:1.37 \
+    assert_eq "$magic" "504b0304" "manual export '${tgt}' is a valid ZIP (PK magic, read as owning uid $daemon_uid)"
+    bytes="$(docker run --rm --user "$daemon_uid:$daemon_uid" --group-add "$SHARE_GID" -v "${EXPORT_DIR}:/x:ro" busybox:1.37 \
       sh -c "wc -c < '/x/manual-export-${tgt}.zip'" 2>/dev/null | tr -d '[:space:]')"
     assert_ge "$bytes" "1" "manual export '${tgt}' is non-empty (${bytes} bytes)"
     info "OK: scoped manual export present at exports/manual-export-${tgt}.zip (${bytes} bytes)"
@@ -652,7 +657,7 @@ sys.exit(0 if ok>=3 else 1)'; then
   # group inherited from the setgid exchange dir (revised SAR-R002 / RID-R003,
   # #1036) and (2) a separate container running as a DIFFERENT non-root uid
   # whose ONLY route is its supplementary share-group membership (group_add)
-  # can read it with NO ownership change. The daemon runs as uid 10001; the
+  # can read it with NO ownership change. The daemon runs as the image user; the
   # consumer runs as 12345 + group_add ${SHARE_GID}.
   local zip_rel zip_mode zip_grp
   zip_rel="$(list_scheduled_zips "$EXPORT_DIR" | head -n1)"
@@ -717,7 +722,7 @@ run_helm() {
 
   start_databases
 
-  log "Create kind cluster + load the candidate image from GHCR (by digest)"
+  log "Create kind cluster + load the candidate image from the approved registry (by digest)"
   kind create cluster --name "$release" --wait 120s
   docker pull "$IMAGE_REF"
   # Clean-room binding: what we load MUST be the immutable candidate. Verify the
@@ -1266,6 +1271,9 @@ resolve_image() {
     *@sha256:*) : ;;
     *) die "image must be pinned by digest (…@sha256:...), got '$image'" ;;
   esac
+  if [[ -n ${CANDIDATE_IMAGE_DIGEST:-} ]]; then
+    bash "$(dirname "$0")/candidate-runtime.sh" private "$image" || die "candidate inventory mismatch"
+  fi
   printf '%s' "$image"
 }
 
@@ -1296,7 +1304,7 @@ main() {
       local image
       image="$(resolve_image "${2:-}")"
       log "Standalone clean-room (#947): mode=${mode}, image=${image}"
-      info "boundary: digest-pinned ghcr pull; NO Analyzer/Workbench/Insight/license/registry.elevarq.com"
+      info "boundary: digest-pinned image pull; NO Analyzer/Workbench/Insight/license/registry.elevarq.com"
       case "$mode" in
         docker) run_docker "$image" ;;
         helm)   run_helm "$image" ;;

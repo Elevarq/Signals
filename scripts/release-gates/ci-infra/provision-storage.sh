@@ -14,7 +14,7 @@
 # #4: if kernel nfsd is unavailable on the hosted runner, falls back to userspace
 # nfs-ganesha. NFS is never silently skipped — if neither works it fails loud.
 #
-# Env: CANDIDATE_IMAGE_DIGEST (required), SIGNALS_UID (10001), CONSUMER_UID (1001).
+# Env: CANDIDATE_IMAGE_DIGEST (required), SHARED_GID (20001).
 # Exit 0 = bind + named volume + NFS + SMB all exercised a real Signals export with passing
 #          assertions; non-zero otherwise.
 
@@ -22,8 +22,7 @@ set -euo pipefail
 
 : "${CANDIDATE_IMAGE_DIGEST:?G5 requires CANDIDATE_IMAGE_DIGEST}"
 bash "$(dirname "$0")/../validate-digest.sh" "${CANDIDATE_IMAGE_DIGEST}" image
-SIGNALS_UID="${SIGNALS_UID:-10001}"
-CONSUMER_UID="${CONSUMER_UID:-1001}"
+SIGNALS_UID="$(bash "$(dirname "$0")/candidate-runtime.sh" uid)"
 SHARED_GID="${SHARED_GID:-20001}"
 TOKEN="g5-local-only-token-abcdefghijklmnopqrstuv"
 net="g5net"
@@ -104,7 +103,7 @@ signals_export_onto() {
   # FAIL LOUD on container start (#942 class): the suppressed `|| true` hid an
   # image-pull / invalid-flag start failure and left only an opaque readiness
   # timeout. Surface the docker error instead of swallowing it.
-  if ! docker run -d --name "${cname}" --network "${net}" --user "${SIGNALS_UID}:${SIGNALS_UID}" --group-add "${SHARED_GID}" \
+  if ! docker run -d --name "${cname}" --network "${net}" --group-add "${SHARED_GID}" \
       -e SIGNALS_API_TOKEN="${TOKEN}" -e SIGNALS_LISTEN_ADDR="0.0.0.0:8081" \
       -e SIGNALS_ENV=dev -e SIGNALS_LOG_JSON=true -e SIGNALS_ALLOW_INSECURE_PG_TLS=true \
       -e SIGNALS_EXPORT_DEST="/inbox" -e SIGNALS_EXPORT_ON_COLLECT=true \
@@ -229,7 +228,7 @@ targets:
     password_env: PGPW
     enabled: true
 YAML
-# mktemp creates the file mode 0600 (owner-only); the candidate runs as uid 10001
+# mktemp creates the file mode 0600 (owner-only); the candidate runs as its image user
 # and must READ the mounted config, so make it world-readable. No secret lives in
 # it — the credential is supplied via the PGPW env (password_env), never the file.
 chmod 0644 "${CFG}"
