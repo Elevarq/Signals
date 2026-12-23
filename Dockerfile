@@ -71,9 +71,12 @@ COPY --chmod=0755 deploy/docker/healthcheck.sh /usr/local/bin/healthcheck.sh
 
 # Docker populates fresh volumes from these image directories. Only the
 # exchange volume is shared. Keep the store and credential files separate.
+# Standalone mounts the child as another non-root user. Allow traversal
+# of its parent without granting directory listing or access to secrets.
 RUN mkdir -p /data /run/signals/credentials /srv/elevarq/exchange \
     && chown -R signals:signals /data /run/signals /srv/elevarq \
-    && chmod 0700 /data /run/signals /run/signals/credentials \
+    && chmod 0711 /run/signals \
+    && chmod 0700 /data /run/signals/credentials \
         /srv/elevarq /srv/elevarq/exchange
 VOLUME /data
 

@@ -145,6 +145,16 @@ def exercise(uid, gid, share):
         anchor = run("docker", "inspect", "--format", "{{.State.StartedAt}}", cid).strip()
         require(anchor and anchor != prior_start and (phase != "recreate" or cid != prior_cid), "no new process")
         prior_start, prior_cid = anchor, cid
+        if phase == "install":
+            # Only test access. Never emit the directory listing or file contents.
+            run(*writer, "sh", "-ec", """
+                test -x /run/signals && ! test -r /run/signals || exit 1
+                test -x /run/signals/credentials
+                for f in /run/signals/credentials/*; do test -f "$f" && test -r "$f" || exit 1; done
+            """)
+            run("docker", "compose", "exec", "-T", "--user", "65534:65534", "signals",
+                "sh", "-ec", "test -x /run/signals && ! test -r /run/signals/credentials && "
+                "! test -x /run/signals/credentials")
         # Read when a customer following the guide would check. A startup
         # success must not mask a later attempt producing only skips.
         if phase == "install":
@@ -159,8 +169,14 @@ def exercise(uid, gid, share):
                 record = json.loads(line)
                 if record.get("audit_event") != "collection_completed" or record.get("target") not in inputs:
                     continue
+                # Target was allow-listed above. Never log the full audit record or raw errors.
+                status = record["status"] if record["status"] in ("success", "partial", "failed") else "unknown"
+                counts = {key: record[key] for key in ("collectors_success", "collectors_failed", "collectors_skipped")
+                          if type(record.get(key)) is int}
                 require(record["collectors_success"] > 0 and record["status"] == "success" and
-                        record["collectors_failed"] == 0, "collection was not meaningful")
+                        record["collectors_failed"] == 0,
+                        f"collection was not meaningful: {phase} uid={uid} target={record['target']} "
+                        f"status={status} counts={counts}")
                 if record["snapshot_id"] != seen.get(record["target"]):
                     expected[record["target"]] = record["snapshot_id"]
             if state == "healthy" and expected.keys() == inputs.keys():
