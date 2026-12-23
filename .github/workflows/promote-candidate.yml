@@ -308,7 +308,7 @@ jobs:
             { echo "::error::Missing or invalid production registry-copy role" >&2; exit 1; }
       - name: Assume the registry-copy invoker role for this step only
         id: direct_auth
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e  # v6.3.2
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739  # v6.3.3
         with:
           role-to-assume: ${{ secrets.ELEVARQ_REGISTRY_COPY_ROLE_ARN }}
           aws-region: ${{ secrets.ELEVARQ_REGISTRY_COPY_REGION }}
@@ -510,7 +510,7 @@ jobs:
             echo "- Promoted from the qualified candidate by the qualification-decision contract (#936) — no rebuild, no repackage."
           } >> release-notes.md
       - name: Create GitHub release (distribute the pre-built binaries + SBOM)
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60  # v3
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5  # v3.0.6
         with:
           tag_name: v${{ inputs.release_version }}
           target_commitish: ${{ steps.refs.outputs.src_sha }}
