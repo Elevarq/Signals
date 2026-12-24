@@ -51,7 +51,7 @@ phases:
           -v "$cfg/registry.yml:/etc/distribution/config.yml:ro" \
           registry:3@sha256:29172d09b5bc18e830ee72cb587f969766f6305b479daacab52575e1bbc27469
         rm -f "$cfg/session"
-        curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://localhost:5000/v2/ >/dev/null
+        curl -fsS --retry 10 --retry-all-errors --retry-delay 1 http://localhost:5000/v2/ >/dev/null
 
   build:
     commands:
