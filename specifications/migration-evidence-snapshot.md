@@ -206,6 +206,16 @@ codes, verbatim action-<n> for unknown ones, state grant/deny with
 grant-option), and object ownership. Engines: ASE (#1087), Oracle (#1079),
 PostgreSQL (#1109).
 
+### New area: configuration-environment.v1 (2026-12-28, #1088)
+
+A fourth area joins the contract: server identity (verbatim version
+string, page size), the default charset and sort order with tri-state
+case sensitivity (part of the snapshot identity, epic #1084 decision 6),
+an allow-listed set of semantics-relevant server parameters, per-database
+decoded options with their raw status bits preserved, allocated sizes,
+and physical devices. First engine: ASE (#1088); Oracle and PostgreSQL
+counterparts follow their epics.
+
 ### Additive sequences on database scopes (2026-12-20, #1077)
 
 `structural-catalog.v1` database scopes gain an optional `sequences` list
