@@ -37,8 +37,8 @@ func TestASECollectCmd_CollectorFailure(t *testing.T) {
 	}
 }
 
-// AC-SEC-03 / AC-ACC-07 — every collected area in one verified document
-// (five since #1089). Gated on SIGNALS_ASE_DSN.
+// AC-SEC-03 / AC-ACC-07 / AC-ADP-05 — every collected area in one
+// verified document. Gated on SIGNALS_ASE_DSN.
 func TestLive_ASECollectThreeAreas(t *testing.T) {
 	dsn := os.Getenv("SIGNALS_ASE_DSN")
 	if dsn == "" {
@@ -78,6 +78,7 @@ func TestLive_ASECollectThreeAreas(t *testing.T) {
 		"security-ownership":        "security-ownership.v1",
 		"configuration-environment": "configuration-environment.v1",
 		"workload-usage":            "workload-usage.v1",
+		"data-profile":              "data-profile.v1",
 	} {
 		area, ok := doc.Areas[name]
 		if !ok || area.SchemaVersion != version {

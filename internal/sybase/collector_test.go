@@ -52,8 +52,10 @@ func TestASECollector_Live_Pubs2Structural(t *testing.T) {
 	// fixture (scripts/dev/ase-fixture-computed.sql, increment 3).
 	// + meta_parent, meta_child, meta_locked from the committed structural-
 	// metadata fixture (scripts/dev/ase-fixture-metadata.sql, increment 4).
-	if n := area.ItemCount(); n != 16 {
-		t.Fatalf("pubs2 user tables = %d, want 16", n)
+	// + meta_keyless, meta_keyed from the committed data-profile fixture
+	// (scripts/dev/ase-fixture-keyless.sql, #1090).
+	if n := area.ItemCount(); n != 18 {
+		t.Fatalf("pubs2 user tables = %d, want 18", n)
 	}
 	var titles *migrationsnapshot.Table
 	for i := range area.Databases[0].Tables {

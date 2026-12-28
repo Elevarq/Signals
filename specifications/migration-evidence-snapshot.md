@@ -216,6 +216,16 @@ when the capability gate passes. A failed gate is an honest unavailable
 naming the missing options verbatim; counters are volatile point-in-time
 values — determinism applies to shape and ordering only. First engine:
 ASE (#1089).
+### New area: data-profile.v1 (2026-12-28, #1090)
+
+Data-shape evidence for transfer planning and reconciliation: exact
+count(*) row counts (meaningful relative to the manifest's
+operator-declared consistency point), reserved/used/data pages and
+average row length, and the keyless flag (no declarative PK, no unique
+index — the reconciliation-strategy signal). Counts, sizes and flags
+only; customer row values never appear. Column statistics, LOB
+distribution, normalized column checksums and candidate-key analysis
+are later increments. First engine: ASE (#1090).
 
 ### New area: configuration-environment.v1 (2026-12-28, #1088)
 
