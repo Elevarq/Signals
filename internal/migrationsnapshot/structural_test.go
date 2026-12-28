@@ -100,3 +100,22 @@ func TestStructuralArea_Increment1BytesStable(t *testing.T) {
 		t.Fatalf("stability broken: %v", err)
 	}
 }
+
+// AC-ASC-18 — increment-4 fields are omitempty: content without them
+// keeps its increment-2/3 canonical bytes.
+func TestStructuralArea_Increment2BytesStable(t *testing.T) {
+	a := sampleArea()
+	b1, d1, err := a.MarshalDeterministic()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"lock_scheme", "identity_gap", "ignore_dup_key", "referential_action"} {
+		if bytes.Contains(b1, []byte(field)) {
+			t.Fatalf("empty increment-4 field %q must not serialize:\n%s", field, b1)
+		}
+	}
+	b2, d2, err := a.MarshalDeterministic()
+	if err != nil || d1 != d2 || !bytes.Equal(b1, b2) {
+		t.Fatalf("stability broken: %v", err)
+	}
+}

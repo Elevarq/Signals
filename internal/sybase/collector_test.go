@@ -50,8 +50,10 @@ func TestASECollector_Live_Pubs2Structural(t *testing.T) {
 	// 11 classic pubs2 tables + the committed parity_demo fixture table.
 	// 12 shipped pubs2 tables + order_lines from the committed computed-column
 	// fixture (scripts/dev/ase-fixture-computed.sql, increment 3).
-	if n := area.ItemCount(); n != 13 {
-		t.Fatalf("pubs2 user tables = %d, want 13", n)
+	// + meta_parent, meta_child, meta_locked from the committed structural-
+	// metadata fixture (scripts/dev/ase-fixture-metadata.sql, increment 4).
+	if n := area.ItemCount(); n != 16 {
+		t.Fatalf("pubs2 user tables = %d, want 16", n)
 	}
 	var titles *migrationsnapshot.Table
 	for i := range area.Databases[0].Tables {

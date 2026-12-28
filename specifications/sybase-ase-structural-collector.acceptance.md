@@ -125,3 +125,38 @@ without `SIGNALS_ASE_DSN`.
   verbatim expressions (`qty * unit_price materialized`, `upper(descr)`)
   in `default_expression`; ordinary columns are unchanged
 - test: TestLive_ASEComputedColumns
+
+## AC-ASC-15 — lock scheme and identity gap (increment 4, B11)
+
+- Given pubs2 with the committed fixture `scripts/dev/ase-fixture-metadata.sql`
+  (`meta_locked`: datarows lock scheme, identity column, identity_gap 250)
+- When the structural collector runs
+- Then `meta_locked` carries `lock_scheme: "datarows"` and
+  `identity_gap: 250`; an ordinary pubs2 table (e.g. `titles`) carries
+  `lock_scheme: "allpages"` and NO identity_gap field (omitempty)
+- test: TestLive_ASEStructuralMetadata
+
+## AC-ASC-16 — ignore_dup_key (increment 4, B12)
+
+- Given the fixture's unique index `ix_meta_dup` created `with
+  ignore_dup_key` and its plain index `ix_meta_plain`
+- When the structural collector runs
+- Then `ix_meta_dup` carries `ignore_dup_key: true` (and `unique: true`);
+  `ix_meta_plain` carries neither
+- test: TestLive_ASEStructuralMetadata
+
+## AC-ASC-17 — FK referential action restrict (increment 4, B13)
+
+- Given the fixture's declarative foreign key `meta_child -> meta_parent`
+- When the structural collector runs
+- Then the foreign key carries `referential_action: "restrict"`
+- test: TestLive_ASEStructuralMetadata
+
+## AC-ASC-18 — increment-2 bytes stable under increment-4 types (boundary)
+
+- Given an area containing no increment-4 facts (no identity gap, no
+  ignore_dup_key, lock scheme unset, no referential action)
+- When MarshalDeterministic runs under the increment-4 types
+- Then bytes are identical to the increment-2/3 marshaling (omitempty
+  evolution)
+- test: TestStructuralArea_Increment2BytesStable
