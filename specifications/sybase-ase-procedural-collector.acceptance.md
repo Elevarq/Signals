@@ -72,3 +72,32 @@ tests gate on `SIGNALS_ASE_DSN`.
   dependency edge `full_title -> titles`; procedures and triggers are
   unchanged
 - test: TestLive_ASEFunctions
+
+## AC-APC-09 — rules and defaults verbatim (increment 3, B6)
+
+- Given pubs2's shipped standalone rule/default objects (title_idrule,
+  pub_idrule, datedflt, phonedflt, typedflt) and its chk_qty_positive
+  CHECK-constraint artifact (type R, source `CONSTRAINT ... CHECK`,
+  live-verified)
+- When CollectProcedural runs
+- Then the five standalone objects appear with object_type rule/default,
+  verbatim source containing their create statements and 64-hex digests;
+  chk_qty_positive does NOT appear as a procedural object (it is the
+  structural check constraint)
+- test: TestLive_ASERulesDefaults
+
+## AC-APC-10 — bindings both ways (increment 3, B7)
+
+- Given titles.title_id bound to title_idrule (column rule via domain),
+  titles.type bound to typedflt and titles.pubdate bound to datedflt
+  (column defaults via cdefault), and the committed fixture
+  scripts/dev/ase-fixture-rulebind.sql (user type meta_code with
+  meta_code_rule and meta_code_dflt bound)
+- When CollectProcedural runs
+- Then title_idrule carries a column binding {titles, title_id},
+  typedflt and datedflt carry their column bindings, meta_code_rule and
+  meta_code_dflt each carry a user_type binding {meta_code}, phonedflt
+  carries its live-verified column binding {authors, phone}, and
+  bindings are deterministically ordered; the fixture's unbound
+  meta_unbound_dflt carries none
+- test: TestLive_ASERulesDefaults

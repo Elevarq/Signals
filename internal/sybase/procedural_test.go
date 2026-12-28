@@ -264,3 +264,92 @@ func TestLive_ASESecurityUnknownActions(t *testing.T) {
 		t.Fatalf("installed guest grants carry codes beyond the named set; none surfaced as action-<n>")
 	}
 }
+
+// AC-APC-09/10 — increment 3 (#1086): rules and defaults as code
+// objects with verbatim source and binding edges both ways (fixture:
+// scripts/dev/ase-fixture-rulebind.sql).
+func TestLive_ASERulesDefaults(t *testing.T) {
+	cfg := liveConfig(t)
+	cfg.Databases = []string{"pubs2"}
+	area, err := CollectProcedural(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	objs := map[string]migrationsnapshot.ProceduralObject{}
+	for _, d := range area.Databases {
+		for _, o := range d.Objects {
+			objs[o.Name] = o
+		}
+	}
+
+	// AC-APC-09 — the five standalone objects, verbatim with digests;
+	// the CHECK-constraint artifact stays structural.
+	if _, ok := objs["chk_qty_positive"]; ok {
+		t.Fatal("chk_qty_positive is a CHECK-constraint artifact, not a standalone rule — must not appear as a procedural object")
+	}
+	for name, typ := range map[string]string{
+		"title_idrule": "rule", "pub_idrule": "rule",
+		"datedflt": "default", "phonedflt": "default", "typedflt": "default",
+	} {
+		o, ok := objs[name]
+		if !ok {
+			t.Fatalf("object %s missing", name)
+		}
+		if o.ObjectType != typ || len(o.SourceDigest) != 64 ||
+			!strings.Contains(strings.ToLower(o.Source), "create "+typ) {
+			t.Fatalf("%s = {type %s, digest %d chars, source %.40q}", name, o.ObjectType, len(o.SourceDigest), o.Source)
+		}
+	}
+
+	// AC-APC-10 — bindings both ways, deterministically ordered.
+	wantCol := func(name, table, column string) {
+		t.Helper()
+		o := objs[name]
+		for _, b := range o.Bindings {
+			if b.Kind == "column" && b.Table == table && b.Column == column {
+				return
+			}
+		}
+		t.Fatalf("%s: column binding {%s,%s} missing: %+v", name, table, column, o.Bindings)
+	}
+	wantCol("title_idrule", "titles", "title_id")
+	wantCol("typedflt", "titles", "type")
+	wantCol("datedflt", "titles", "pubdate")
+	wantUT := func(name, ut string) {
+		t.Helper()
+		o := objs[name]
+		for _, b := range o.Bindings {
+			if b.Kind == "user_type" && b.UserType == ut {
+				return
+			}
+		}
+		t.Fatalf("%s: user_type binding %s missing: %+v", name, ut, o.Bindings)
+	}
+	wantUT("meta_code_rule", "meta_code")
+	wantUT("meta_code_dflt", "meta_code")
+	wantCol("phonedflt", "authors", "phone")
+	if n := len(objs["meta_unbound_dflt"].Bindings); n != 0 {
+		t.Fatalf("meta_unbound_dflt must carry no bindings, has %d", n)
+	}
+	if _, ok := objs["meta_unbound_dflt"]; !ok {
+		t.Fatal("fixture object meta_unbound_dflt missing (apply scripts/dev/ase-fixture-rulebind.sql)")
+	}
+	// Deterministic order: sorted by kind, then table/column/user_type.
+	for name, o := range objs {
+		if !sort.SliceIsSorted(o.Bindings, func(i, j int) bool {
+			a, b := o.Bindings[i], o.Bindings[j]
+			if a.Kind != b.Kind {
+				return a.Kind < b.Kind
+			}
+			if a.Table != b.Table {
+				return a.Table < b.Table
+			}
+			if a.Column != b.Column {
+				return a.Column < b.Column
+			}
+			return a.UserType < b.UserType
+		}) {
+			t.Fatalf("%s bindings not canonically ordered: %+v", name, o.Bindings)
+		}
+	}
+}

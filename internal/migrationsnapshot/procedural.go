@@ -34,7 +34,7 @@ type ProceduralObject struct {
 	Database      string   `json:"database"`
 	SchemaOrOwner string   `json:"schema_or_owner"`
 	Name          string   `json:"name"`
-	ObjectType    string   `json:"object_type"`             // procedure | trigger
+	ObjectType    string   `json:"object_type"`             // procedure | trigger | function | rule | default
 	GroupOrdinal  int      `json:"group_ordinal,omitempty"` // ASE procedure groups
 	Source        string   `json:"source"`
 	SourceDigest  string   `json:"source_digest"`
@@ -42,6 +42,17 @@ type ProceduralObject struct {
 	HiddenReason  string   `json:"hidden_reason,omitempty"`
 	TriggerTable  string   `json:"trigger_table,omitempty"`
 	TriggerEvents []string `json:"trigger_events,omitempty"` // insert|update|delete, sorted
+	// Bindings lists where a rule/default object is bound (#1086
+	// increment 3, B7); deterministically ordered, absent when unbound.
+	Bindings []RuleBinding `json:"bindings,omitempty"`
+}
+
+// RuleBinding is one binding edge of a rule or default object.
+type RuleBinding struct {
+	Kind     string `json:"kind"` // column | user_type
+	Table    string `json:"table,omitempty"`
+	Column   string `json:"column,omitempty"`
+	UserType string `json:"user_type,omitempty"`
 }
 
 // DependencyEdge is one declared dependency.

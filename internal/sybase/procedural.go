@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"sort"
+	"strings"
 
 	freetds "github.com/minus5/gofreetds"
 
@@ -107,7 +108,7 @@ func collectProceduralScope(conn *freetds.Conn, db string, scope *migrationsnaps
 	rs, err = conn.Exec(`
 select o.id, o.name, u.name, o.type, c.number, c.colid, c.status, c.text
 from sysobjects o, sysusers u, syscomments c
-where o.uid = u.uid and c.id = o.id and o.type in ('P', 'TR', 'SF')
+where o.uid = u.uid and c.id = o.id and o.type in ('P', 'TR', 'SF', 'R', 'D')
 order by o.name, c.number, c.colid`)
 	if err != nil {
 		return fmt.Errorf("source query: %w", err)
@@ -140,6 +141,10 @@ order by o.name, c.number, c.colid`)
 				objType = "trigger"
 			case "SF": // scalar SQL function (increment 2, #1086)
 				objType = "function"
+			case "R": // standalone rule (increment 3, #1086)
+				objType = "rule"
+			case "D": // standalone default (increment 3, #1086)
+				objType = "default"
 			}
 			a = &acc{obj: migrationsnapshot.ProceduralObject{
 				Database: db, SchemaOrOwner: owner, Name: name, ObjectType: objType,
@@ -163,6 +168,10 @@ order by o.name, c.number, c.colid`)
 			a.source += *text
 		}
 	}
+	ruleBindings, err := collectRuleBindings(conn)
+	if err != nil {
+		return err
+	}
 	for _, k := range order {
 		a := byKey[k]
 		if len(numbersPerID[k.id]) > 1 {
@@ -176,6 +185,16 @@ order by o.name, c.number, c.colid`)
 			a.obj.Source = a.source
 			sum := sha256.Sum256([]byte(a.source))
 			a.obj.SourceDigest = hex.EncodeToString(sum[:])
+		}
+		if a.obj.ObjectType == "rule" || a.obj.ObjectType == "default" {
+			// B6: a readable source without a leading `create` token is
+			// an inline-default artifact (stored as the bare
+			// `DEFAULT <expr>`), captured structurally, excluded here.
+			// Hidden sources cannot be classified and stay included.
+			if !a.hidden && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(a.source)), "create") {
+				continue
+			}
+			a.obj.Bindings = ruleBindings[k.id]
 		}
 		scope.Objects = append(scope.Objects, a.obj)
 	}
@@ -199,4 +218,58 @@ where d.id = o1.id and o1.uid = u1.uid and d.depid = o2.id and o2.uid = u2.uid`)
 		})
 	}
 	return nil
+}
+
+// collectRuleBindings reads the B7 binding edges for standalone rules
+// and defaults: column bindings via syscolumns.domain/cdefault and
+// user-type bindings via systypes.domain/tdefault (usertype > 99).
+// Entries are canonically ordered (kind, table, column, user_type).
+func collectRuleBindings(conn *freetds.Conn) (map[int][]migrationsnapshot.RuleBinding, error) {
+	out := map[int][]migrationsnapshot.RuleBinding{}
+	rs, err := conn.Exec(`
+select o.id, t.name, c.name from syscolumns c, sysobjects o, sysobjects t
+where c.id = t.id and t.type = 'U' and o.type in ('R', 'D')
+  and (c.domain = o.id or c.cdefault = o.id)`)
+	if err != nil {
+		return nil, fmt.Errorf("rule column bindings: %w", err)
+	}
+	for rs[0].Next() {
+		var id int
+		var table, column string
+		if err := rs[0].Scan(&id, &table, &column); err != nil {
+			return nil, fmt.Errorf("rule column bindings scan: %w", err)
+		}
+		out[id] = append(out[id], migrationsnapshot.RuleBinding{Kind: "column", Table: table, Column: column})
+	}
+	rs, err = conn.Exec(`
+select o.id, ut.name from systypes ut, sysobjects o
+where ut.usertype > 99 and o.type in ('R', 'D')
+  and (ut.domain = o.id or ut.tdefault = o.id)`)
+	if err != nil {
+		return nil, fmt.Errorf("rule user-type bindings: %w", err)
+	}
+	for rs[0].Next() {
+		var id int
+		var ut string
+		if err := rs[0].Scan(&id, &ut); err != nil {
+			return nil, fmt.Errorf("rule user-type bindings scan: %w", err)
+		}
+		out[id] = append(out[id], migrationsnapshot.RuleBinding{Kind: "user_type", UserType: ut})
+	}
+	for id := range out {
+		b := out[id]
+		sort.Slice(b, func(i, j int) bool {
+			if b[i].Kind != b[j].Kind {
+				return b[i].Kind < b[j].Kind
+			}
+			if b[i].Table != b[j].Table {
+				return b[i].Table < b[j].Table
+			}
+			if b[i].Column != b[j].Column {
+				return b[i].Column < b[j].Column
+			}
+			return b[i].UserType < b[j].UserType
+		})
+	}
+	return out, nil
 }
