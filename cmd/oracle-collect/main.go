@@ -6,6 +6,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"io"
@@ -74,6 +75,16 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		_, _ = fmt.Fprintf(stderr, "oracle-collect: %v\n", err)
 		return 1
 	}
+	env, err := oracle.CollectConfiguration(context.Background(), cfg)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "oracle-collect: %v\n", err)
+		return 1
+	}
+	envPayload, envDigest, err := env.MarshalDeterministic()
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "oracle-collect: %v\n", err)
+		return 1
+	}
 	ev := *engineVersion
 	if ev == "" {
 		ev = meta.ServerVersion
@@ -85,9 +96,10 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		ConsistencyPoint: migrationsnapshot.ConsistencyPoint{Mechanism: "none", Reference: "operator-declared", RecordedAt: now},
 		Target:           migrationsnapshot.TargetRef{Name: *service, Host: *host, Port: *port},
 	}, map[string]migrationsnapshot.AreaDoc{
-		"structural-catalog": {Status: string(area.Status), SchemaVersion: area.SchemaVersion, Digest: digest, ItemCount: area.ItemCount(), Payload: payload},
-		"procedural-source":  {Status: string(proc.Status), SchemaVersion: proc.SchemaVersion, Digest: procDigest, ItemCount: proc.ItemCount(), Payload: procPayload},
-		"security-ownership": {Status: string(sec.Status), SchemaVersion: sec.SchemaVersion, Digest: secDigest, ItemCount: sec.ItemCount(), Payload: secPayload},
+		"structural-catalog":        {Status: string(area.Status), SchemaVersion: area.SchemaVersion, Digest: digest, ItemCount: area.ItemCount(), Payload: payload},
+		"procedural-source":         {Status: string(proc.Status), SchemaVersion: proc.SchemaVersion, Digest: procDigest, ItemCount: proc.ItemCount(), Payload: procPayload},
+		"security-ownership":        {Status: string(sec.Status), SchemaVersion: sec.SchemaVersion, Digest: secDigest, ItemCount: sec.ItemCount(), Payload: secPayload},
+		"configuration-environment": {Status: string(env.Status), SchemaVersion: env.SchemaVersion, Digest: envDigest, ItemCount: env.ItemCount(), Payload: envPayload},
 	})
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "oracle-collect: %v\n", err)

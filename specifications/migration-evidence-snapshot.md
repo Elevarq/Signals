@@ -242,8 +242,11 @@ string, page size), the default charset and sort order with tri-state
 case sensitivity (part of the snapshot identity, epic #1084 decision 6),
 an allow-listed set of semantics-relevant server parameters, per-database
 decoded options with their raw status bits preserved, allocated sizes,
-and physical devices. First engine: ASE (#1088); Oracle and PostgreSQL
-counterparts follow their epics.
+and physical devices. Engines: ASE (#1088); Oracle (#1080, 2026-12-28:
+verbatim full-NLS set as text-valued parameters, grant-gated v$ facts
+with named ORA gaps, tri-state NLS_SORT case sensitivity; ConfigParameter
+gains the additive text_value for string-valued engines). PostgreSQL
+follows its epic.
 
 ### Additive per-database source identity (2026-12-28, #1096)
 
