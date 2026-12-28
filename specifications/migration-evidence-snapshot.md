@@ -206,6 +206,17 @@ codes, verbatim action-<n> for unknown ones, state grant/deny with
 grant-option), and object ownership. Engines: ASE (#1087), Oracle (#1079),
 PostgreSQL (#1109).
 
+### New area: workload-usage.v1 (2026-12-28, #1089)
+
+A fifth area joins the contract: monitoring capability state (always
+recorded — the enablement under which evidence was gathered is itself
+evidence) and per-object usage counters from the MDA tables (logical/
+physical reads, operations, used count, rows inserted per object/index)
+when the capability gate passes. A failed gate is an honest unavailable
+naming the missing options verbatim; counters are volatile point-in-time
+values — determinism applies to shape and ordering only. First engine:
+ASE (#1089).
+
 ### New area: configuration-environment.v1 (2026-12-28, #1088)
 
 A fourth area joins the contract: server identity (verbatim version
