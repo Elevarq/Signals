@@ -4,10 +4,12 @@ package sybase
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/elevarq/signals/internal/migrationsnapshot"
+	freetds "github.com/minus5/gofreetds"
 )
 
 func collectDB(t *testing.T, db string) migrationsnapshot.Database {
@@ -222,5 +224,41 @@ func TestLive_ASEStructuralMetadata(t *testing.T) {
 	}
 	if got := child.ForeignKeys[0].ReferentialAction; got != "restrict" {
 		t.Fatalf("meta_child fk referential_action = %q, want restrict", got)
+	}
+}
+
+// AC-ASC-19 — increment 5 (#1096): engine-native stable identity.
+func TestLive_ASESourceIdentity(t *testing.T) {
+	d1 := collectDB(t, "pubs2")
+	if d1.Identity == nil {
+		t.Fatal("pubs2 identity block missing")
+	}
+	if d1.Identity.EngineDBID <= 0 || d1.Identity.Created == "" || d1.Identity.ServerName != "MYSYBASE" {
+		t.Fatalf("identity = %+v", d1.Identity)
+	}
+	d2 := collectDB(t, "pubs2")
+	if d2.Identity == nil || *d1.Identity != *d2.Identity {
+		t.Fatalf("identity not stable across collections: %+v vs %+v", d1.Identity, d2.Identity)
+	}
+}
+
+// AC-ASC-21 — increment 5 (#1096): a failed identity read is a named
+// gap, never silent; the scope itself stays collected.
+func TestLive_ASESourceIdentityGap(t *testing.T) {
+	orig := readSourceIdentity
+	readSourceIdentity = func(conn *freetds.Conn, db string) (*migrationsnapshot.SourceIdentity, error) {
+		return nil, errors.New("injected identity failure")
+	}
+	defer func() { readSourceIdentity = orig }()
+
+	d := collectDB(t, "pubs2")
+	if d.Identity != nil {
+		t.Fatalf("identity must be absent on read failure: %+v", d.Identity)
+	}
+	if d.Status != migrationsnapshot.StatusCollected || len(d.Tables) == 0 {
+		t.Fatalf("scope must stay collected with tables: status=%s tables=%d", d.Status, len(d.Tables))
+	}
+	if !strings.Contains(d.StatusDetail, "identity") {
+		t.Fatalf("status_detail must name the identity gap, got %q", d.StatusDetail)
 	}
 }

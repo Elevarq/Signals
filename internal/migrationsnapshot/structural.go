@@ -44,6 +44,9 @@ type Database struct {
 	Views        []View     `json:"views,omitempty"`
 	UserTypes    []UserType `json:"user_types,omitempty"`
 	Sequences    []Sequence `json:"sequences,omitempty"`
+	// Identity is the engine-native stable identity (#1096, additive);
+	// absent when unreadable — the gap is named in StatusDetail.
+	Identity *SourceIdentity `json:"identity,omitempty"`
 }
 
 // Sequence is a named number generator with its snapshot-time state
@@ -100,6 +103,15 @@ type Table struct {
 	// IdentityGap is the configured identity gap (ASE
 	// sysindexes.identitygap; 0 = unconfigured, omitted).
 	IdentityGap int `json:"identity_gap,omitempty"`
+}
+
+// SourceIdentity is the engine-native stable identity of one database
+// (#1096): the fingerprinting key for per-database licensing. Created is
+// the engine-local wall-clock creation timestamp — no timezone invented.
+type SourceIdentity struct {
+	EngineDBID int    `json:"engine_db_id"`
+	Created    string `json:"created"`
+	ServerName string `json:"server_name,omitempty"`
 }
 
 // Key is a primary-key (or unique-key) constraint realized by an index.

@@ -223,3 +223,22 @@ foreign key, Then it carries `referential_action: "restrict"` explicitly,
 so the PostgreSQL rebuild emits `RESTRICT` deliberately rather than by
 accident of defaults. Trigger-implemented cascade behavior is procedural
 evidence (#1086), never inferred here.
+
+## Increment 5 — stable per-database source identity (#1096)
+
+Migrator licenses migrations per database and fingerprints snapshots;
+name/host identity is weak (changes on legitimate moves, evadable by
+rename). Structural database scopes gain an additive `identity` block
+keyed on the database itself.
+
+### B14 — Engine-native identity block
+
+Given a collectable database, When collected, Then its scope carries
+`identity` with `engine_db_id` (`master..sysdatabases.dbid`), `created`
+(`crdate`, rendered as the engine-local wall-clock timestamp — no
+timezone is invented), and `server_name` (`@@servername`), collected
+unconditionally when readable (live-verified sources, probe evidence on
+issue #1096). When the identity read fails, the block is ABSENT and the
+scope's `status_detail` names the gap while the scope's own status is
+unchanged — consumers falling back to name-based identity must be able
+to see that they are doing so (classified gap, never silent).
