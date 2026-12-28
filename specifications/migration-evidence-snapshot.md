@@ -227,6 +227,14 @@ only; customer row values never appear. Column statistics, LOB
 distribution, normalized column checksums and candidate-key analysis
 are later increments. First engine: ASE (#1090).
 
+### New area: operational-surface.v1 (2026-12-28, #1091)
+
+Remote-server dependencies (sysservers verbatim — never credentials;
+sysremotelogins is not read) and Job Scheduler state, where component
+absence is a named gap, never an empty success. Jobs enumeration,
+replication markers and integration-feature presence follow in later
+increments. First engine: ASE (#1091).
+
 ### New area: configuration-environment.v1 (2026-12-28, #1088)
 
 A fourth area joins the contract: server identity (verbatim version
