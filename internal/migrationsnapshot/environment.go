@@ -44,9 +44,12 @@ type ServerEnvironment struct {
 }
 
 // ConfigParameter is one allow-listed server parameter run value.
+// Value carries numeric engines (ASE); TextValue carries string-valued
+// engines (Oracle, #1080) — additive, one of the two is set.
 type ConfigParameter struct {
-	Name  string `json:"name"`
-	Value int    `json:"value"`
+	Name      string `json:"name"`
+	Value     int    `json:"value"`
+	TextValue string `json:"text_value,omitempty"`
 }
 
 // DatabaseOptions carries one database's decoded semantics options, the
