@@ -34,3 +34,12 @@ Live cases gate on `SIGNALS_ASE_DSN` with
 - Then structural-catalog, procedural-source and security-ownership all
   pass the digest gate
 - test: TestLive_ASECollectThreeAreas
+
+## AC-SEC-04 — aliases (increment 2, #1098)
+
+- Given the committed fixture scripts/dev/ase-fixture-parity2.sql
+  (lowpriv aliased to dbo in pubs2)
+- When CollectSecurity runs
+- Then the pubs2 scope carries alias {lowpriv, dbo}; privtest carries
+  none
+- test: TestLive_ASEUserMessagesAndParity

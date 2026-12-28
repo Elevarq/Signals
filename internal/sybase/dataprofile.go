@@ -92,6 +92,23 @@ order by o.name`)
 		p.Keyless = uniq == nil || *uniq == 0
 		out = append(out, p)
 	}
+	// B4 (#1098) — identity tables get the engine's next identity value
+	// (the backend's sequence-seeding read: next_identity).
+	idRs, err := conn.Exec(`
+select distinct o.name, user_name(o.uid) from sysobjects o, syscolumns c
+where o.type = 'U' and c.id = o.id and c.status & 128 = 128`)
+	if err != nil {
+		return nil, fmt.Errorf("identity tables: %w", err)
+	}
+	identityOwners := map[string]string{}
+	for idRs[0].Next() {
+		var name, owner string
+		if err := idRs[0].Scan(&name, &owner); err != nil {
+			return nil, fmt.Errorf("identity tables scan: %w", err)
+		}
+		identityOwners[name] = owner
+	}
+
 	// B1 — the exact count, one count(*) per table. Names come from
 	// sysobjects; a name outside the safe identifier class fails the
 	// scope honestly (never quoted into a statement — ASE double quotes
@@ -110,6 +127,21 @@ order by o.name`)
 				return nil, fmt.Errorf("count %s scan: %w", out[i].Name, err)
 			}
 			out[i].RowCount = int64(n)
+		}
+		if owner, ok := identityOwners[out[i].Name]; ok {
+			rs, err := conn.Exec(fmt.Sprintf(`select next_identity('%s.%s')`, owner, out[i].Name))
+			if err != nil {
+				return nil, fmt.Errorf("next_identity %s: %w", out[i].Name, err)
+			}
+			if rs[0].Next() {
+				var v *int64
+				if err := rs[0].Scan(&v); err != nil {
+					return nil, fmt.Errorf("next_identity %s scan: %w", out[i].Name, err)
+				}
+				if v != nil {
+					out[i].NextIdentity = *v
+				}
+			}
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })

@@ -242,3 +242,18 @@ issue #1096). When the identity read fails, the block is ABSENT and the
 scope's `status_detail` names the gap while the scope's own status is
 unchanged — consumers falling back to name-based identity must be able
 to see that they are doing so (classified gap, never silent).
+
+## Increment 6 — user-defined messages (#1098 parity)
+
+The qualified conversion backend resolves RAISERROR numbers through
+`sysusermessages` (verified from the pinned credativ-pg-migrator
+source: `SELECT error, description FROM sysusermessages ORDER BY
+error, langid`). The evidence layer may never know less than the
+converter acts on.
+
+### B15 — User messages verbatim
+
+Given a database with `sp_addmessage` entries, When collected, Then its
+scope carries `user_messages` with error number, verbatim description
+and langid, ordered by (error, langid) — the backend's exact read
+order. A database without entries carries none (omitempty).

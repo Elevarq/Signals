@@ -185,3 +185,12 @@ without `SIGNALS_ASE_DSN`.
 - Then the pubs2 scope carries NO identity block, its status is still
   collected (tables present), and status_detail names the identity gap
 - test: TestLive_ASESourceIdentityGap
+
+## AC-ASC-22 — user messages (increment 6, B15, #1098)
+
+- Given the committed fixture scripts/dev/ase-fixture-parity2.sql
+  (message 20001 in pubs2)
+- When the structural collector runs
+- Then pubs2 carries a user_messages entry {20001, "test message for
+  parity"} and entries are ordered by (error, langid)
+- test: TestLive_ASEUserMessagesAndParity

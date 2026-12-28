@@ -150,6 +150,24 @@ order by o.type, o.name`)
 			Object: name, ObjectType: objectTypeName(otype), Owner: owner,
 		})
 	}
+
+	// Aliases (#1098 parity): sysalternates name-resolved; names only,
+	// never credential material.
+	rs, err = conn.Exec(`select suser_name(a.suid), user_name(a.altsuid) from sysalternates a`)
+	if err != nil {
+		return scope, fmt.Errorf("aliases: %w", err)
+	}
+	for rs[0].Next() {
+		var login, user *string
+		if err := rs[0].Scan(&login, &user); err != nil {
+			return scope, fmt.Errorf("aliases scan: %w", err)
+		}
+		if login == nil || user == nil {
+			continue // dangling suid after a dropped login: no names to report
+		}
+		scope.Aliases = append(scope.Aliases, migrationsnapshot.Alias{Login: *login, User: *user})
+	}
+	sort.Slice(scope.Aliases, func(i, j int) bool { return scope.Aliases[i].Login < scope.Aliases[j].Login })
 	return scope, nil
 }
 
