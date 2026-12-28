@@ -36,7 +36,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	}
 	pwd := getenv("SIGNALS_ASE_PASSWORD")
 	if pwd == "" {
-		fmt.Fprintln(stderr, "ase-collect: SIGNALS_ASE_PASSWORD is required (passwords are never flags)")
+		_, _ = fmt.Fprintln(stderr, "ase-collect: SIGNALS_ASE_PASSWORD is required (passwords are never flags)")
 		return 1
 	}
 	cfg := sybase.Config{Host: *host, Port: *port, User: *user, Password: pwd}
@@ -47,37 +47,47 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	}
 	charset, err := sybase.ServerCharsetForConfig(cfg)
 	if err != nil {
-		fmt.Fprintf(stderr, "ase-collect: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "ase-collect: %v\n", err)
 		return 1
 	}
 	area, err := sybase.Collect(context.Background(), cfg)
 	if err != nil {
-		fmt.Fprintf(stderr, "ase-collect: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "ase-collect: %v\n", err)
 		return 1
 	}
 	payload, digest, err := area.MarshalDeterministic()
 	if err != nil {
-		fmt.Fprintf(stderr, "ase-collect: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "ase-collect: %v\n", err)
 		return 1
 	}
 	proc, err := sybase.CollectProcedural(context.Background(), cfg)
 	if err != nil {
-		fmt.Fprintf(stderr, "ase-collect: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "ase-collect: %v\n", err)
 		return 1
 	}
 	procPayload, procDigest, err := proc.MarshalDeterministic()
 	if err != nil {
-		fmt.Fprintf(stderr, "ase-collect: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "ase-collect: %v\n", err)
 		return 1
 	}
 	sec, err := sybase.CollectSecurity(context.Background(), cfg)
 	if err != nil {
-		fmt.Fprintf(stderr, "ase-collect: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "ase-collect: %v\n", err)
 		return 1
 	}
 	secPayload, secDigest, err := sec.MarshalDeterministic()
 	if err != nil {
-		fmt.Fprintf(stderr, "ase-collect: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "ase-collect: %v\n", err)
+		return 1
+	}
+	env, err := sybase.CollectConfiguration(context.Background(), cfg)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "ase-collect: %v\n", err)
+		return 1
+	}
+	envPayload, envDigest, err := env.MarshalDeterministic()
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "ase-collect: %v\n", err)
 		return 1
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -87,15 +97,16 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		ConsistencyPoint: migrationsnapshot.ConsistencyPoint{Mechanism: "none", Reference: "operator-declared", RecordedAt: now},
 		Target:           migrationsnapshot.TargetRef{Name: *host, Host: *host, Port: *port},
 	}, map[string]migrationsnapshot.AreaDoc{
-		"structural-catalog": {Status: string(area.Status), SchemaVersion: area.SchemaVersion, Digest: digest, ItemCount: area.ItemCount(), Payload: payload},
-		"procedural-source":  {Status: string(proc.Status), SchemaVersion: proc.SchemaVersion, Digest: procDigest, ItemCount: proc.ItemCount(), Payload: procPayload},
-		"security-ownership": {Status: string(sec.Status), SchemaVersion: sec.SchemaVersion, Digest: secDigest, ItemCount: sec.ItemCount(), Payload: secPayload},
+		"structural-catalog":        {Status: string(area.Status), SchemaVersion: area.SchemaVersion, Digest: digest, ItemCount: area.ItemCount(), Payload: payload},
+		"procedural-source":         {Status: string(proc.Status), SchemaVersion: proc.SchemaVersion, Digest: procDigest, ItemCount: proc.ItemCount(), Payload: procPayload},
+		"security-ownership":        {Status: string(sec.Status), SchemaVersion: sec.SchemaVersion, Digest: secDigest, ItemCount: sec.ItemCount(), Payload: secPayload},
+		"configuration-environment": {Status: string(env.Status), SchemaVersion: env.SchemaVersion, Digest: envDigest, ItemCount: env.ItemCount(), Payload: envPayload},
 	})
 	if err != nil {
-		fmt.Fprintf(stderr, "ase-collect: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "ase-collect: %v\n", err)
 		return 1
 	}
-	fmt.Fprintln(stdout, string(doc))
+	_, _ = fmt.Fprintln(stdout, string(doc))
 	return 0
 }
 

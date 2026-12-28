@@ -37,7 +37,8 @@ func TestASECollectCmd_CollectorFailure(t *testing.T) {
 	}
 }
 
-// AC-SEC-03 — three areas in one verified document. Gated on SIGNALS_ASE_DSN.
+// AC-SEC-03 / AC-ACC-07 — every collected area in one verified document
+// (four since #1088). Gated on SIGNALS_ASE_DSN.
 func TestLive_ASECollectThreeAreas(t *testing.T) {
 	dsn := os.Getenv("SIGNALS_ASE_DSN")
 	if dsn == "" {
@@ -72,9 +73,10 @@ func TestLive_ASECollectThreeAreas(t *testing.T) {
 		t.Fatalf("document: %v", err)
 	}
 	for name, version := range map[string]string{
-		"structural-catalog": "structural-catalog.v1",
-		"procedural-source":  "procedural-source.v1",
-		"security-ownership": "security-ownership.v1",
+		"structural-catalog":        "structural-catalog.v1",
+		"procedural-source":         "procedural-source.v1",
+		"security-ownership":        "security-ownership.v1",
+		"configuration-environment": "configuration-environment.v1",
 	} {
 		area, ok := doc.Areas[name]
 		if !ok || area.SchemaVersion != version {
