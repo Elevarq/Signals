@@ -57,3 +57,17 @@ detail, encryption-key ownership, proxy identities.
 Per-scope classification identical to the structural collector (absent ->
 unavailable, denied -> insufficient-privileges); connect/config sentinels
 shared via Config.
+
+## Increment 2 — aliases (#1098 parity)
+
+The conversion backend's capability surface includes aliases; they were
+explicitly out of scope in increment 1. `sysalternates` rows resolve to
+login -> user mappings via `suser_name(suid)` / `user_name(altsuid)`
+(live-verified).
+
+### B-SEC-ALIAS — Aliases per scope
+
+Given a database with `sp_addalias` entries, When collected, Then its
+scope carries `aliases` as {login, user} pairs, deterministically
+ordered; a database without aliases carries none. No credential
+material is involved (names only).

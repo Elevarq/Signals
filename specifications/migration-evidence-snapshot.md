@@ -256,6 +256,17 @@ sysdatabases.dbid; Oracle V$DATABASE DBID when its collector lands),
 instead of name/host; falling back to name-based identity is visible,
 never silent.
 
+### Additive parity-completion fields (2026-12-28, #1098)
+
+Three additive fields close the verified backend-parity gaps (matrix:
+sybase-ase-parity-matrix.md): structural database scopes gain
+`user_messages` (sp_addmessage entries, the backend's RAISERROR
+resolution source, in its exact read order); data-profile table entries
+gain `next_identity` (identity tables only — the backend's
+sequence-seeding read); security scopes gain `aliases` (sysalternates
+name-resolved; superset evidence — the pinned backend's alias hook is a
+stub). All omitempty.
+
 ### Additive sequences on database scopes (2026-12-20, #1077)
 
 `structural-catalog.v1` database scopes gain an optional `sequences` list

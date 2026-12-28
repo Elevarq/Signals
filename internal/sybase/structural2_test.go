@@ -5,6 +5,7 @@ package sybase
 import (
 	"context"
 	"errors"
+	"sort"
 	"strings"
 	"testing"
 
@@ -260,5 +261,66 @@ func TestLive_ASESourceIdentityGap(t *testing.T) {
 	}
 	if !strings.Contains(d.StatusDetail, "identity") {
 		t.Fatalf("status_detail must name the identity gap, got %q", d.StatusDetail)
+	}
+}
+
+// AC-ASC-22 / AC-SEC-04 — #1098 parity: user messages verbatim in the
+// backend's read order, and aliases name-resolved (fixture:
+// scripts/dev/ase-fixture-parity2.sql).
+func TestLive_ASEUserMessagesAndParity(t *testing.T) {
+	d := collectDB(t, "pubs2")
+	var msg *migrationsnapshot.UserMessage
+	for i := range d.UserMessages {
+		if d.UserMessages[i].Error == 20001 {
+			msg = &d.UserMessages[i]
+		}
+	}
+	if msg == nil || msg.Description != "test message for parity" {
+		t.Fatalf("user message 20001 = %+v (apply scripts/dev/ase-fixture-parity2.sql)", msg)
+	}
+	if !sort.SliceIsSorted(d.UserMessages, func(i, j int) bool {
+		a, b := d.UserMessages[i], d.UserMessages[j]
+		if a.Error != b.Error {
+			return a.Error < b.Error
+		}
+		return a.LangID < b.LangID
+	}) {
+		t.Fatal("user messages not in the backend's (error, langid) order")
+	}
+
+	cfg := liveConfig(t)
+	cfg.Databases = []string{"pubs2", "privtest"}
+	sec, err := CollectSecurity(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("security: %v", err)
+	}
+	byDB := map[string]migrationsnapshot.SecurityDatabase{}
+	for _, db := range sec.Databases {
+		byDB[db.Name] = db
+	}
+	found := false
+	for _, a := range byDB["pubs2"].Aliases {
+		if a.Login == "lowpriv" && a.User == "dbo" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("pubs2 alias lowpriv->dbo missing: %+v", byDB["pubs2"].Aliases)
+	}
+	if n := len(byDB["privtest"].Aliases); n != 0 {
+		t.Fatalf("privtest must carry no aliases, has %d", n)
+	}
+	// B-SEC-ALIAS ordering: two fixture aliases make order observable.
+	al := byDB["pubs2"].Aliases
+	if len(al) < 2 {
+		t.Fatalf("fixture provides two aliases, got %d", len(al))
+	}
+	if !sort.SliceIsSorted(al, func(i, j int) bool { return al[i].Login < al[j].Login }) {
+		t.Fatalf("aliases not canonically ordered: %+v", al)
+	}
+	// B15 omitempty: a message-less scope carries no user_messages.
+	pv := collectDB(t, "privtest")
+	if n := len(pv.UserMessages); n != 0 {
+		t.Fatalf("privtest must carry no user_messages, has %d", n)
 	}
 }

@@ -47,6 +47,16 @@ type Database struct {
 	// Identity is the engine-native stable identity (#1096, additive);
 	// absent when unreadable — the gap is named in StatusDetail.
 	Identity *SourceIdentity `json:"identity,omitempty"`
+	// UserMessages are sp_addmessage entries (#1098 parity): the
+	// conversion backend resolves RAISERROR numbers through them.
+	UserMessages []UserMessage `json:"user_messages,omitempty"`
+}
+
+// UserMessage is one sysusermessages entry, verbatim.
+type UserMessage struct {
+	Error       int    `json:"error"`
+	Description string `json:"description"`
+	LangID      int    `json:"langid"`
 }
 
 // Sequence is a named number generator with its snapshot-time state

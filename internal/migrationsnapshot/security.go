@@ -30,6 +30,15 @@ type SecurityDatabase struct {
 	Memberships  []Membership `json:"memberships,omitempty"`
 	Grants       []Grant      `json:"grants"`
 	Ownership    []Ownership  `json:"ownership"`
+	// Aliases are sp_addalias login->user mappings (#1098 parity);
+	// names only, never credential material.
+	Aliases []Alias `json:"aliases,omitempty"`
+}
+
+// Alias is one sysalternates mapping, name-resolved.
+type Alias struct {
+	Login string `json:"login"`
+	User  string `json:"user"`
 }
 
 // Principal is a user, group, role, or login visible in the scope.

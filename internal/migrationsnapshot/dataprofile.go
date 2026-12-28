@@ -40,6 +40,9 @@ type TableProfile struct {
 	// Keyless marks a table with neither a declarative primary key nor
 	// any unique index (B3) — a reconciliation-strategy signal.
 	Keyless bool `json:"keyless,omitempty"`
+	// NextIdentity is the engine's reported next identity value for
+	// identity tables (#1098 parity); absent otherwise.
+	NextIdentity int64 `json:"next_identity,omitempty"`
 }
 
 // ItemCount returns the number of table entries across scopes.

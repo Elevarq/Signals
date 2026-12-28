@@ -40,3 +40,25 @@ var readSourceIdentity = func(conn *freetds.Conn, db string) (*migrationsnapshot
 		ServerName: server,
 	}, nil
 }
+
+// collectUserMessages reads sysusermessages in the conversion backend's
+// exact read order (#1098 B15; credativ connector:1620).
+func collectUserMessages(conn *freetds.Conn) ([]migrationsnapshot.UserMessage, error) {
+	rs, err := conn.Exec(`select error, description, langid from sysusermessages order by error, langid`)
+	if err != nil {
+		return nil, fmt.Errorf("sysusermessages: %w", err)
+	}
+	var out []migrationsnapshot.UserMessage
+	for rs[0].Next() {
+		var m migrationsnapshot.UserMessage
+		var lang *int
+		if err := rs[0].Scan(&m.Error, &m.Description, &lang); err != nil {
+			return nil, fmt.Errorf("sysusermessages scan: %w", err)
+		}
+		if lang != nil {
+			m.LangID = *lang
+		}
+		out = append(out, m)
+	}
+	return out, nil
+}

@@ -39,3 +39,12 @@
 - Then it carries a data-profile area with status, schema_version
   data-profile.v1, digest and item_count
 - test: TestLive_ASECollectThreeAreas (extended with the data-profile area)
+
+## AC-ADP-06 — next identity (increment 2, B4, #1098)
+
+- Given pubs2's order_lines (identity column, empty table) and titles
+  (no identity column)
+- When CollectDataProfile runs
+- Then order_lines carries next_identity >= 1 and titles carries no
+  next_identity field
+- test: TestLive_ASEDataProfileNextIdentity

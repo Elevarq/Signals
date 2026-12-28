@@ -108,6 +108,15 @@ func Collect(ctx context.Context, cfg Config) (migrationsnapshot.StructuralArea,
 			} else {
 				scope.Identity = id
 			}
+			// B15 (#1098): user messages in the backend's exact read
+			// order; a query failure classifies the scope.
+			if msgs, err := collectUserMessages(conn); err != nil {
+				scope.Status = migrationsnapshot.StatusUnavailable
+				scope.StatusDetail = err.Error()
+				scope.Tables, scope.Views, scope.UserTypes = nil, nil, nil
+			} else {
+				scope.UserMessages = msgs
+			}
 		}
 		area.Databases = append(area.Databases, scope)
 	}

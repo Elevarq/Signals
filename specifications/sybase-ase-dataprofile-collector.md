@@ -88,3 +88,18 @@ carries no flag (omitempty).
 |---|---|
 | Database not openable | Scope `insufficient-privileges` with server message |
 | count/size query failure mid-scope | Scope `unavailable` with the error; no partial table list |
+
+## Increment 2 — identity next value (#1098 parity)
+
+The conversion backend seeds PostgreSQL sequences from
+`SELECT next_identity('owner.table')` (verified from the pinned
+credativ-pg-migrator source, connector line 5323; live-verified).
+
+### B4 — Next identity for identity tables
+
+Given a table with an identity column, When collected, Then its profile
+carries `next_identity` (the engine's reported next value); tables
+without an identity column carry no field (omitempty). A failed
+next_identity read is covered by the existing failure row "count/size
+query failure mid-scope" — the scope classifies `unavailable`, no
+partial table list.

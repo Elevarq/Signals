@@ -76,3 +76,27 @@ func TestLive_ASEDataProfilePrivileges(t *testing.T) {
 		t.Fatalf("privtest scope = %+v", s)
 	}
 }
+
+// AC-ADP-06 — #1098 parity: next identity for identity tables only.
+func TestLive_ASEDataProfileNextIdentity(t *testing.T) {
+	cfg := liveConfig(t)
+	cfg.Databases = []string{"pubs2"}
+	area, err := CollectDataProfile(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	byName := map[string]migrationsnapshot.TableProfile{}
+	for _, tb := range area.Databases[0].Tables {
+		byName[tb.Name] = tb
+	}
+	ol, ok := byName["order_lines"]
+	if !ok {
+		t.Fatal("order_lines missing (apply scripts/dev/ase-fixture-computed.sql)")
+	}
+	if ol.NextIdentity < 1 {
+		t.Fatalf("order_lines next_identity = %d, want >= 1", ol.NextIdentity)
+	}
+	if titles := byName["titles"]; titles.NextIdentity != 0 {
+		t.Fatalf("titles has no identity column; next_identity must be absent, got %d", titles.NextIdentity)
+	}
+}
