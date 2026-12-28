@@ -101,3 +101,44 @@ and no digest — never a fabricated or partial source.
 ## Constraints
 
 Same driver, tag, and production-impact posture as the structural collector.
+
+## Increment 3 — rules and defaults as code objects (#1086)
+
+ASE rules and defaults (`sysobjects` types `R`/`D`) are standalone code
+objects created with their own DDL and bound to columns and user types;
+the PostgreSQL rebuild re-expresses them as CHECK constraints/DOMAINs
+and column defaults. Until now they appeared only as bound-source
+references on user types (structural B9). This increment makes them
+first-class procedural objects.
+
+### B6 — Rules and defaults collected verbatim
+
+Given `sysobjects` rows of type `R` and `D`, When collected, Then each
+STANDALONE object appears as a procedural object with `object_type`
+`rule` or `default`, verbatim concatenated `syscomments` source with
+digest, and the same hidden-source classification as every other
+procedural object. Inline column defaults also create type-D rows
+(live-verified: auto-named `<table>_<column>_<id>`, source stored as
+the bare `DEFAULT <expr>` with no create statement; sysstat does NOT
+discriminate — both are 6) — they are EXCLUDED here and remain captured
+as the column's `default_expression` in the structural area. The same applies to table CHECK
+constraints, which ASE stores as type-R artifacts (live-verified:
+pubs2's chk_qty_positive, source `CONSTRAINT ... CHECK (...)`) — they
+are captured as structural check constraints, not procedural objects.
+The discriminator is catalog semantics, not a name heuristic: a
+standalone object's syscomments text is its `create rule`/`create
+default` DDL verbatim; an object whose readable source carries no
+leading `create` token is a constraint or inline artifact. A hidden (sp_hidetext) R/D object has no
+readable source to classify and is INCLUDED as standalone with the
+hidden flag — an honest over-inclusion, never a silent drop.
+
+### B7 — Bindings both ways
+
+Given column bindings (`syscolumns.domain` for rules,
+`syscolumns.cdefault` for defaults, excluding inline defaults that have
+no standalone object) and user-type bindings (`systypes.domain` /
+`systypes.tdefault`, usertype > 99), When collected, Then each rule or
+default object carries its `bindings` list: `{kind: column, table,
+column}` and `{kind: user_type, user_type}` entries, deterministically
+ordered. A rule or default with no bindings carries none (not an
+error).
