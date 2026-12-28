@@ -122,6 +122,9 @@ type SourceIdentity struct {
 	EngineDBID int    `json:"engine_db_id"`
 	Created    string `json:"created"`
 	ServerName string `json:"server_name,omitempty"`
+	// PDBGuid is Oracle's multitenant-stable PDB identity (#1096);
+	// absent for engines/configurations without one.
+	PDBGuid string `json:"pdb_guid,omitempty"`
 }
 
 // Key is a primary-key (or unique-key) constraint realized by an index.

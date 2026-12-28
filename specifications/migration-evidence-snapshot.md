@@ -253,7 +253,9 @@ follows its epic.
 `structural-catalog.v1` database scopes gain an optional `identity`
 block (omitted when unreadable; the gap is named in the scope's
 `status_detail`): `engine_db_id` (engine-native stable id — ASE
-sysdatabases.dbid; Oracle V$DATABASE DBID when its collector lands),
+sysdatabases.dbid; Oracle V$DATABASE DBID, landed 2026-12-28 with the
+additive `pdb_guid` from V$PDBS for multitenant-stable identity;
+partial identity — dbid without guid — is explicit, never silent),
 `created` (engine-local creation timestamp, no timezone invented),
 `server_name`. Fingerprinting consumers key on the database itself
 instead of name/host; falling back to name-based identity is visible,
