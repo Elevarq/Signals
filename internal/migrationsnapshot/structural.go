@@ -94,6 +94,12 @@ type Table struct {
 	ForeignKeys   []ForeignKey `json:"foreign_keys,omitempty"`
 	Checks        []Check      `json:"checks,omitempty"`
 	Indexes       []Index      `json:"indexes,omitempty"`
+	// LockScheme is the engine's table locking scheme (ASE: allpages /
+	// datapages / datarows via the lockscheme() builtin; increment 4).
+	LockScheme string `json:"lock_scheme,omitempty"`
+	// IdentityGap is the configured identity gap (ASE
+	// sysindexes.identitygap; 0 = unconfigured, omitted).
+	IdentityGap int `json:"identity_gap,omitempty"`
 }
 
 // Key is a primary-key (or unique-key) constraint realized by an index.
@@ -111,6 +117,9 @@ type ForeignKey struct {
 	RefOwner    string   `json:"ref_owner"`
 	RefTable    string   `json:"ref_table"`
 	RefColumns  []string `json:"ref_columns"`
+	// ReferentialAction is the declared on-delete/on-update semantic.
+	// ASE declarative RI is restrict-only (increment 4, B13).
+	ReferentialAction string `json:"referential_action,omitempty"`
 }
 
 // Check is a check constraint with its verbatim expression text.
@@ -127,6 +136,9 @@ type Index struct {
 	Clustered    bool           `json:"clustered"`
 	Columns      []string       `json:"columns"`
 	EngineStatus map[string]int `json:"engine_status,omitempty"`
+	// IgnoreDupKey marks ASE's with ignore_dup_key semantic
+	// (sysindexes.status bit 1; increment 4, B12).
+	IgnoreDupKey bool `json:"ignore_dup_key,omitempty"`
 }
 
 // Column carries verbatim and parsed type facts per contract MES-R002 and the

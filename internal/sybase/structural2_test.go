@@ -172,3 +172,55 @@ func TestLive_ASEComputedColumns(t *testing.T) {
 		t.Fatalf("ordinary column polluted: %+v", qty)
 	}
 }
+
+// AC-ASC-15/16/17 — increment 4 (#1085): lock scheme, identity gap,
+// ignore_dup_key, and the fixed restrict referential action.
+func TestLive_ASEStructuralMetadata(t *testing.T) {
+	d := collectDB(t, "pubs2")
+	tables := map[string]*migrationsnapshot.Table{}
+	for i := range d.Tables {
+		tables[d.Tables[i].Name] = &d.Tables[i]
+	}
+	locked := tables["meta_locked"]
+	if locked == nil {
+		t.Fatalf("fixture table meta_locked missing (apply scripts/dev/ase-fixture-metadata.sql)")
+	}
+
+	// AC-ASC-15 — lock scheme + identity gap.
+	if locked.LockScheme != "datarows" {
+		t.Fatalf("meta_locked lock_scheme = %q, want datarows", locked.LockScheme)
+	}
+	if locked.IdentityGap != 250 {
+		t.Fatalf("meta_locked identity_gap = %d, want 250", locked.IdentityGap)
+	}
+	titles := tables["titles"]
+	if titles == nil || titles.LockScheme != "allpages" {
+		t.Fatalf("titles lock_scheme = %+v, want allpages", titles)
+	}
+	if titles.IdentityGap != 0 {
+		t.Fatalf("titles identity_gap = %d, want 0 (unset)", titles.IdentityGap)
+	}
+
+	// AC-ASC-16 — ignore_dup_key derived from status bit 1.
+	byIdx := map[string]migrationsnapshot.Index{}
+	for _, ix := range locked.Indexes {
+		byIdx[ix.Name] = ix
+	}
+	dup, ok := byIdx["ix_meta_dup"]
+	if !ok || !dup.IgnoreDupKey || !dup.Unique {
+		t.Fatalf("ix_meta_dup = %+v (want unique + ignore_dup_key)", dup)
+	}
+	plain, ok := byIdx["ix_meta_plain"]
+	if !ok || plain.IgnoreDupKey || plain.Unique {
+		t.Fatalf("ix_meta_plain = %+v (want neither)", plain)
+	}
+
+	// AC-ASC-17 — declarative FK carries the fixed restrict action.
+	child := tables["meta_child"]
+	if child == nil || len(child.ForeignKeys) == 0 {
+		t.Fatalf("meta_child foreign key missing: %+v", child)
+	}
+	if got := child.ForeignKeys[0].ReferentialAction; got != "restrict" {
+		t.Fatalf("meta_child fk referential_action = %q, want restrict", got)
+	}
+}

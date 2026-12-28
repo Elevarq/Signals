@@ -186,3 +186,40 @@ classifies every scope `unavailable` with the charset named — snapshots never
 carry silently replaced or invalid UTF-8 text (contract constraint:
 transcoding failures are fidelity findings, not silent replacements). The
 emitter records the source charset in the manifest.
+
+## Increment 4 — structural metadata completion (#1085)
+
+Table- and index-level semantics the PostgreSQL rebuild needs, from
+catalog facts verified against a live ASE 16.0 SP02 (probe evidence on
+issue #1085, 2026-12-28). Proxy-table flagging stays OUT of this
+increment with reason: there is no live-verifiable fact source without a
+remote-server fixture, and unverified status bits do not enter this
+specification. Partitioning, comments and sequences-equivalents remain
+later increments.
+
+### B11 — Lock scheme and identity gap
+
+Given a user table, When collected, Then the table carries its lock
+scheme (`allpages` / `datapages` / `datarows`) as returned by the
+`lockscheme(id)` builtin — never decoded from raw bits — and, when an
+identity gap is configured, the `identity_gap` value from
+`sysindexes.identitygap` on the table's data-layer row (`indid <= 1`;
+storage location verified from the `sp_chgattribute` source text). An
+unconfigured identity gap (0) is omitted from the snapshot bytes, so
+increment-2 content keeps its canonical bytes.
+
+### B12 — ignore_dup_key indexes
+
+Given an index created `with ignore_dup_key`, When collected, Then the
+index carries `ignore_dup_key: true`, derived from `sysindexes.status`
+bit 1 (live-verified: unique+ignore_dup_key index status = 3, plain
+index = 0). The raw bits remain preserved in `engine_status` as before.
+
+### B13 — Foreign-key referential action
+
+ASE declarative referential integrity is restrict-only — `ON DELETE
+CASCADE` is a syntax error (live-verified, Msg 156). Given a collected
+foreign key, Then it carries `referential_action: "restrict"` explicitly,
+so the PostgreSQL rebuild emits `RESTRICT` deliberately rather than by
+accident of defaults. Trigger-implemented cascade behavior is procedural
+evidence (#1086), never inferred here.

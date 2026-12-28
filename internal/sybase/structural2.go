@@ -118,6 +118,35 @@ where ut.usertype > 99 and bt.type = ut.type
 		scope.UserTypes = append(scope.UserTypes, ut)
 	}
 
+	// Lock scheme and identity gap (B11, increment 4): the lockscheme()
+	// builtin is authoritative (never bit-decoded); identitygap lives on
+	// the table's data-layer sysindexes row (indid 0 heap / 1 clustered).
+	rs, err = conn.Exec(`
+select o.name, lockscheme(o.id), i.identitygap
+from sysobjects o, sysindexes i
+where o.type = 'U' and i.id = o.id and i.indid <= 1`)
+	if err != nil {
+		return fmt.Errorf("lock scheme: %w", err)
+	}
+	for rs[0].Next() {
+		var tname string
+		var scheme *string
+		var gap *int
+		if err := rs[0].Scan(&tname, &scheme, &gap); err != nil {
+			return fmt.Errorf("lock scheme scan: %w", err)
+		}
+		tb := byName[tname]
+		if tb == nil {
+			continue
+		}
+		if scheme != nil {
+			tb.LockScheme = strings.TrimSpace(*scheme)
+		}
+		if gap != nil {
+			tb.IdentityGap = *gap
+		}
+	}
+
 	// Indexes and keys (B6).
 	type idxRow struct {
 		table, owner, name          string
@@ -151,6 +180,8 @@ where i.id = o.id and o.uid = u.uid and o.type = 'U' and i.indid between 1 and 2
 			Name: strings.TrimSpace(r.name), Unique: r.status&2 != 0, Clustered: r.indid == 1,
 			Columns:      cols,
 			EngineStatus: map[string]int{"status": r.status, "status2": r.status2, "indid": r.indid},
+			// B12 (increment 4): with ignore_dup_key is status bit 1.
+			IgnoreDupKey: r.status&1 != 0,
 		}
 		tb.Indexes = append(tb.Indexes, idx)
 		if r.status2&2 != 0 && idx.Unique && tb.PrimaryKey == nil {
@@ -190,7 +221,8 @@ where fo.id = r.tableid and ro.id = r.reftabid and ru.uid = ro.uid`,
 		if ftab == nil || byName[*ftab] == nil {
 			continue
 		}
-		fk := migrationsnapshot.ForeignKey{RefDatabase: db}
+		// B13 (increment 4): ASE declarative RI is restrict-only.
+		fk := migrationsnapshot.ForeignKey{RefDatabase: db, ReferentialAction: "restrict"}
 		if cname != nil {
 			fk.Name = *cname
 		}
