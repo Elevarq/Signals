@@ -216,6 +216,17 @@ decoded options with their raw status bits preserved, allocated sizes,
 and physical devices. First engine: ASE (#1088); Oracle and PostgreSQL
 counterparts follow their epics.
 
+### Additive per-database source identity (2026-12-28, #1096)
+
+`structural-catalog.v1` database scopes gain an optional `identity`
+block (omitted when unreadable; the gap is named in the scope's
+`status_detail`): `engine_db_id` (engine-native stable id — ASE
+sysdatabases.dbid; Oracle V$DATABASE DBID when its collector lands),
+`created` (engine-local creation timestamp, no timezone invented),
+`server_name`. Fingerprinting consumers key on the database itself
+instead of name/host; falling back to name-based identity is visible,
+never silent.
+
 ### Additive sequences on database scopes (2026-12-20, #1077)
 
 `structural-catalog.v1` database scopes gain an optional `sequences` list

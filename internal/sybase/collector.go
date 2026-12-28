@@ -100,6 +100,15 @@ func Collect(ctx context.Context, cfg Config) (migrationsnapshot.StructuralArea,
 				scope.Tables, scope.Views, scope.UserTypes = nil, nil, nil
 			}
 		}
+		if scope.Status == migrationsnapshot.StatusCollected {
+			// B14 (#1096): identity is supplementary — a failed read is
+			// a NAMED gap, never silent and never a scope failure.
+			if id, err := readSourceIdentity(conn, db); err != nil {
+				scope.StatusDetail = "identity unavailable: " + err.Error()
+			} else {
+				scope.Identity = id
+			}
+		}
 		area.Databases = append(area.Databases, scope)
 	}
 	transcodeStructural(&area, tr)

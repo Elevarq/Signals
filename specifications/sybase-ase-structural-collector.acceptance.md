@@ -160,3 +160,28 @@ without `SIGNALS_ASE_DSN`.
 - Then bytes are identical to the increment-2/3 marshaling (omitempty
   evolution)
 - test: TestStructuralArea_Increment2BytesStable
+
+## AC-ASC-19 — per-database identity (increment 5, B14, #1096)
+
+- Given the live dev server
+- When the structural collector runs for pubs2
+- Then the pubs2 scope carries identity with engine_db_id > 0, a
+  non-empty created timestamp, and server_name "MYSYBASE"; two
+  collections yield byte-identical identity blocks (crdate is stable)
+- test: TestLive_ASESourceIdentity
+
+## AC-ASC-20 — identity bytes are additive (boundary)
+
+- Given an area without identity blocks
+- When MarshalDeterministic runs under the increment-5 types
+- Then bytes are identical to the increment-4 marshaling (omitempty)
+- test: TestStructuralArea_Increment2BytesStable (extended with engine_db_id)
+
+## AC-ASC-21 — identity read failure is a named gap (increment 5, B14, failure)
+
+- Given a live collection where the identity read fails (fault-injected
+  at the identity query seam; the rest of the collection is real)
+- When the structural collector runs for pubs2
+- Then the pubs2 scope carries NO identity block, its status is still
+  collected (tables present), and status_detail names the identity gap
+- test: TestLive_ASESourceIdentityGap
