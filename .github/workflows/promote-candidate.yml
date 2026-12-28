@@ -531,7 +531,7 @@ jobs:
           test "$(oras resolve "$IMAGE_NAME:$REL")" = "${IMAGE_DIGEST##*@}"
           test "$(oras resolve "${CHART_REPO#oci://}/signals:$REL")" = "${CHART_DIGEST##*@}"
       - name: Create GitHub release (distribute the pre-built binaries + SBOM)
-        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5  # v3.0.6
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5  # v3.1.1
         with:
           tag_name: v${{ inputs.release_version }}
           target_commitish: ${{ steps.refs.outputs.src_sha }}
