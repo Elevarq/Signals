@@ -90,6 +90,16 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		_, _ = fmt.Fprintf(stderr, "ase-collect: %v\n", err)
 		return 1
 	}
+	dp, err := sybase.CollectDataProfile(context.Background(), cfg)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "ase-collect: %v\n", err)
+		return 1
+	}
+	dpPayload, dpDigest, err := dp.MarshalDeterministic()
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "ase-collect: %v\n", err)
+		return 1
+	}
 	env, err := sybase.CollectConfiguration(context.Background(), cfg)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "ase-collect: %v\n", err)
@@ -112,6 +122,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		"security-ownership":        {Status: string(sec.Status), SchemaVersion: sec.SchemaVersion, Digest: secDigest, ItemCount: sec.ItemCount(), Payload: secPayload},
 		"configuration-environment": {Status: string(env.Status), SchemaVersion: env.SchemaVersion, Digest: envDigest, ItemCount: env.ItemCount(), Payload: envPayload},
 		"workload-usage":            {Status: string(wl.Status), SchemaVersion: wl.SchemaVersion, Digest: wlDigest, ItemCount: wl.ItemCount(), Payload: wlPayload},
+		"data-profile":              {Status: string(dp.Status), SchemaVersion: dp.SchemaVersion, Digest: dpDigest, ItemCount: dp.ItemCount(), Payload: dpPayload},
 	})
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "ase-collect: %v\n", err)
