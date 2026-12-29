@@ -143,6 +143,19 @@ as an attempt/row count.
   — it does not bring the Dev Image up or down. Locally (`SINGLESTORE_QUAL_EXTERNAL`
   unset) the script brings the pinned Dev Image up via
   `scripts/singlestore-dev-fixture.sh` and tears it down on exit. (#577/#555)
+- **SLQ-R011** — Before the first producer collection cycle, the harness MUST
+  gate on a system-view readiness probe: representative
+  `information_schema` `MV_*` queries (the same surfaces the collectors read —
+  `MV_NODES` and `MV_SYSINFO_DISK`) executed as the monitoring user
+  (`signals_ro`), retried with a bounded attempt count. An authenticated
+  `SELECT 1` / container-health signal is NOT sufficient readiness: on a cold
+  Dev Image the handshake succeeds while the cluster metadata views are still
+  unqueryable, so every collector fails `execution_error` in the first cycle
+  (#981). When the bound is exhausted the harness fails loudly with
+  last-attempt diagnostics surfaced, before any daemon run — a cold fixture
+  must red the gate with a readiness error, never with a wall of collector
+  `execution_error`s. (#981; mirrors the authenticated-readiness hardening of
+  #943/#974)
 
 ## Invariants
 
@@ -158,6 +171,9 @@ as an attempt/row count.
 
 - Any expected collector missing, non-`success`, or lacking reconciled result
   evidence → qualification error (loud failure), never a pass.
+- System-view readiness probe exhausts its bounded retries → qualification
+  error before any daemon run, with the final probe attempt's diagnostics
+  surfaced (SLQ-R011); never a silent proceed against a cold fixture.
 - A ZIP member absent from `manifest.json` (or vice versa) → error.
 - A redacted column present with a non-null value in an exported payload → error.
 
