@@ -234,6 +234,15 @@ exact counts + VERBATIM nullable optimizer statistics as distinct facts
 — stat_num_rows/stat_blocks/last_analyzed additive on TableProfile with
 size_bytes from own-schema segments; never conflated with exact counts).
 
+### New area: collation-locale.v1 (2026-12-29, #1129)
+
+The first PG-upgrade evidence area (epic #1128; the pg-collect document
+routes to Migrator): the database locale posture (collate/ctype,
+provider, ICU locale, datcollversion — the index-corruption-risk fact),
+versioned collations enumerated with the unversioned bulk counted, and
+collation-dependent indexes via pg_depend — the REINDEX-decision
+inputs. Facts only; the N->M evaluation is downstream.
+
 ### New area: operational-surface.v1 (2026-12-28, #1091)
 
 Remote-server dependencies (sysservers verbatim — never credentials;
