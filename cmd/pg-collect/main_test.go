@@ -56,10 +56,11 @@ func TestLive_PGCollectCommand(t *testing.T) {
 		t.Fatalf("manifest metadata = %+v", doc.Metadata)
 	}
 	for name, version := range map[string]string{
-		"structural-catalog": "structural-catalog.v1",
-		"procedural-source":  "procedural-source.v1",
-		"security-ownership": "security-ownership.v1",
-		"collation-locale":   "collation-locale.v1",
+		"structural-catalog":  "structural-catalog.v1",
+		"procedural-source":   "procedural-source.v1",
+		"security-ownership":  "security-ownership.v1",
+		"collation-locale":    "collation-locale.v1",
+		"extension-inventory": "extension-inventory.v1",
 	} {
 		area, ok := doc.Areas[name]
 		if !ok || area.SchemaVersion != version {
