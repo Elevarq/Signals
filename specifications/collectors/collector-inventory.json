@@ -475,6 +475,11 @@
       "name": "index_health_summary_v2"
     },
     {
+      "category": "io",
+      "engine": "postgresql",
+      "name": "io_timing_flags_v1"
+    },
+    {
       "category": "tables",
       "engine": "postgresql",
       "name": "largest_relations_v1"

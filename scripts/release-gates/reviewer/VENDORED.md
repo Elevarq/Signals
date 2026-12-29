@@ -40,7 +40,7 @@ g4_reviewer_entrypoint.sh  sha256:8f0adabc633baa20122d076ab71d56f1c368bfc0be5614
 g5_reviewer_entrypoint.sh  sha256:b65bd485ab497f0d688cc4e47709485f3228779a617e79f9cf47fb78d03d262c
 g6_lineage_provenance.sh   sha256:f791d86a76c251a2118963fc1c44bb2f09ee97069d83df3a0bb17a3e2eef75e6
 g3-verify.py               sha256:36f29a56a3a8b3461c130a75a55c3b630b233b3d040c81d4721f6602f34acea9
-g3-expected.json           sha256:cb00eee244f2e5861307dc6921566ef8f9baa08a63f86b42580ab151b9fe500d
+g3-expected.json           sha256:37a6b00629190a35c9ae90f96ebe2eaf768f6fd95a02f2cef6090f200b853481
 g3_negative_test.sh        sha256:5e8594e4225e0862f73453d1318029515fd0988a1d942268d3c055f553beaa1e
 EVIDENCE-CONTRACT.md       sha256:4b86c51971b6d92abb6d674191b31e003e6ff8c26b125de4cc9b3ea0db79b70a
 INFRA-INTERFACE.md         sha256:a0b5fef8cf01b9a9a746966dc0337bc069ae803ebf5acd0b02fb59f729ae105e
@@ -64,6 +64,12 @@ Re-vendor only from the reviewer's released suite, preserving the assertions
 exactly.
 
 ## #996 correction — no longer byte-identical to the delivery branch
+
+`g3-expected.json` was extended under #825 (2026-12-29): `io_timing_flags_v1`
+(new ungated PG flag collector; spec
+`specifications/collectors/io_timing_flags_v1.md`) added to
+`mandatory_collectors` of every PostgreSQL/TimescaleDB leg except postgresql:16 (preserved-evidence replay leg; see provenance), provenance note
+appended, digest refreshed. No other legs or semantics touched.
 
 `g3-expected.json`, `g3-verify.py` and `g3_negative_test.sh` were CORRECTED under
 **#996** and the digests above were recomputed; they are intentionally no longer

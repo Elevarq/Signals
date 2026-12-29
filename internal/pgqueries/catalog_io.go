@@ -62,6 +62,29 @@ func init() {
 		Cadence:        Cadence15m,
 	})
 
+	// io_timing_flags_v1: the I/O-timing instrumentation flags, explicit
+	// (IOTF-R001, #825). pg_stat_io / pg_stat_wal *_time columns are only
+	// populated when track_io_timing (and, for WAL, track_wal_io_timing) is
+	// on; consumers must know whether a zero timing means "fast" or "not
+	// measured" without fishing in the generic pg_settings_v1 dump. `source`
+	// distinguishes "off by default" from "explicitly disabled". No version
+	// gate: track_io_timing exists on every supported major and the WHERE
+	// filter degrades gracefully if a GUC is absent.
+	//
+	// Specification: specifications/collectors/io_timing_flags_v1.md
+	Register(QueryDef{
+		ID:       "io_timing_flags_v1",
+		Category: "io",
+		SQL: `SELECT name, setting, source
+		FROM pg_settings
+		WHERE name IN ('track_io_timing', 'track_wal_io_timing')
+		ORDER BY name`,
+		ResultKind:     ResultRowset,
+		RetentionClass: RetentionMedium,
+		Timeout:        10 * time.Second,
+		Cadence:        Cadence15m,
+	})
+
 	// pg_stat_wal_v1: cluster-wide WAL generation, write, and sync counters.
 	// Introduced in PG 14. Feeds wal-retention-risk, checkpoint-pressure,
 	// and the io-cost-calibration detector's WAL pressure dimension.
