@@ -431,9 +431,9 @@ start_databases() {
   mkdir "${SIGNALS_TEST_KIT}"
   (
     cd "${SIGNALS_TEST_KIT}"
-    cp "${REPO_ROOT}"/deploy/standalone/{INSTALL.md,STORAGE.md,config.yaml,compose.bind.yaml,docker-compose.yml} .
+    cp "${REPO_ROOT}"/deploy/standalone/{INSTALL.md,STORAGE.md,DATABASES.md,config.yaml,compose.bind.yaml,docker-compose.yml} .
     sed "s|^SIGNALS_IMAGE=.*|SIGNALS_IMAGE=${IMAGE}|" "${REPO_ROOT}/deploy/standalone/.env.example" > .env.example
-    sha256sum INSTALL.md STORAGE.md config.yaml compose.bind.yaml docker-compose.yml .env.example > CHECKSUMS.txt
+    sha256sum INSTALL.md STORAGE.md DATABASES.md config.yaml compose.bind.yaml docker-compose.yml .env.example > CHECKSUMS.txt
   )
   python3 "${REPO_ROOT}/scripts/release-gates/ci-infra/customer-guide-test.py" \
     "${WORK}" "${IMAGE}" "${HOST_IP}" "${PG1_C}" "${PG2_C}" "${MYSQL_C}" \
