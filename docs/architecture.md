@@ -77,3 +77,50 @@ flowchart TB
 ## Deployment topology
 
 A single non-root container (digest-pinned, multi-arch amd64/arm64, read-only root filesystem, all capabilities dropped). Deployed via the Helm chart (`oci://ghcr.io/elevarq/charts/signals`) with a liveness probe on `/livez` and a readiness probe on `/readyz`, resource limits, an optional NetworkPolicy (deny-all except DNS + the Postgres targets), and a dedicated ServiceAccount with no Kubernetes API access. The connection password and API token are injected from Kubernetes Secrets; collector configuration is mounted read-only from a ConfigMap. See [install/kubernetes-production.md](install/kubernetes-production.md) and [container.md](container.md).
+
+## Collection modes & evidence storage (current + Signals 2.1)
+
+Signals has two collection modes. Everything in the left column below is
+**shipped behavior**; the right column is the **proposed Signals 2.1**
+documentation mode per the DRAFT decision record
+[`specifications/documentation-evidence-storage.md`](../specifications/documentation-evidence-storage.md)
+— nothing there changes 2.0 behavior, formats, or Analyzer consumption.
+
+| | Observation (shipped, 1.x/2.0) | Documentation/migration (2.1 proposal) |
+|---|---|---|
+| Trigger | Scheduler (per-target cadence) | Explicit, authorized, on-demand only |
+| Collected | Operational metrics, configuration, catalog observations | Structures, DDL, procedural source, dependencies, permissions |
+| Interim store | Local SQLite (`/data/signals.db`) | None required — single-document collection |
+| Document | `signals-snapshot.v1` (operational) | `signals-snapshot.v1`, `kind: migration-evidence`, versioned `areas` (**shipped**: `ase-collect`/`oracle-collect`/`pg-collect` emit this to stdout today) |
+| Package | Signed ZIP (7 members, `manifest.json` + Ed25519 `.sig`) | Signed ZIP (document + same manifest/signing path) — **2.1 addition** |
+| Destination | `export_dest` (dir / NFS / SMB / `s3://`) | `<export_dest>/migration-evidence/` namespace, separately permissioned — **2.1 addition** |
+| Retention | `export_max_files` / `export_retention_days` / S3 lifecycle | Exempt from observation pruning; Signals copy is a transfer artifact |
+| Consumer | Analyzer (polls, verifies manifest+signature) | Migrator (imports, verifies digests+signature, retains its own immutable copy in its registry + hash-chained audit — shipped on the Migrator side) |
+| Consumer boundary | Analyzer accepts operational kind only | Analyzer **rejects** `kind: migration-evidence` before parsing (shipped) |
+
+```mermaid
+flowchart LR
+    subgraph customer["Customer environment (trust boundary)"]
+        subgraph signals["Signals"]
+            sched["Scheduler"] --> obs["Observation collection<br/>(shipped)"]
+            obs --> store[("SQLite store")]
+            store --> exp["Exporter: signed ZIP"]
+            op(["Operator / Migrator request<br/>(explicitly authorized)"]) -.-> docm["Documentation collection<br/>kind: migration-evidence<br/>(collectors shipped; packaging = 2.1)"]
+            docm -.-> pack["Signed ZIP package<br/>(2.1 proposal)"]
+        end
+        exp --> dest["export_dest<br/>dir / NFS / SMB / S3"]
+        pack -.-> mdest["export_dest/migration-evidence/<br/>separately permissioned (2.1)"]
+        dest --> analyzer["Analyzer<br/>(rejects migration-evidence kind)"]
+        mdest -.-> migrator["Migrator<br/>imports + verifies + retains<br/>immutable copy (registry + audit chain)"]
+    end
+    style docm stroke-dasharray: 5 5
+    style pack stroke-dasharray: 5 5
+    style mdest stroke-dasharray: 5 5
+```
+
+Solid arrows = current behavior; dashed = proposed 2.1. Ownership rule:
+the Migrator-imported copy is authoritative for a project — removing
+Signals never strands a migration, long-running projects keep their
+original baselines by digest, and separate projects hold independent
+copies. Details, alternatives considered, lifecycle, security boundaries
+and open decisions: the decision record above.
