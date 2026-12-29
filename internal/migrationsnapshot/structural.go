@@ -254,6 +254,11 @@ type Column struct {
 	Virtual bool `json:"virtual,omitempty"`
 	// Comment is the verbatim column comment (#1077 increment 4).
 	Comment string `json:"comment,omitempty"`
+	// IdentityGeneration/IdentityOptions carry the engine's identity
+	// generation detail verbatim (#1077 parity: ALWAYS / BY DEFAULT +
+	// the options string — the backend's sequence-rebuild read).
+	IdentityGeneration string `json:"identity_generation,omitempty"`
+	IdentityOptions    string `json:"identity_options,omitempty"`
 	// Invisible marks a column excluded from implicit star-expansion
 	// (#1077, additive); structural truth, never dropped.
 	Invisible bool `json:"invisible,omitempty"`

@@ -22,10 +22,11 @@ In scope (increment 1), per requested schema:
   `ALL_TABLES` — statistics-based, nullable (live-verified: a
   never-analyzed table carries NULLs), and NEVER conflated with the
   exact counts. Staleness is visible through `last_analyzed`.
-- Segment bytes from `USER_SEGMENTS`, this increment ONLY when the
-  requested schema is the connected user (cross-schema sizes need a
-  DBA_SEGMENTS grant — deferred with that reason); absence for other
-  schemas is expected shape, not a gap.
+- Segment bytes: `DBA_SEGMENTS` under the documented grant (ceremony:
+  scripts/dev/oracle-fixture-config.sql; #1077 parity completion closed
+  the original own-schema deferral), falling back to `USER_SEGMENTS`
+  for the connected schema when the grant is absent — the fallback is
+  named in the scope detail, never silent.
 - Keyless flag: no P/U constraint (`ALL_CONSTRAINTS`) and no unique
   index (`ALL_INDEXES`) — the reconciliation-strategy signal.
 

@@ -191,3 +191,13 @@ nullability, default expression — the domain's definition surface,
 which is exactly what the pinned backend reads) and, when the domain
 declares one, its display expression (`DATA_DISPLAY` — live-verified
 NULL for a plain domain; the field is optional, never fabricated).
+
+## Increment 6 — identity generation detail (#1077, #1098 parity)
+
+### B13 — Identity generation verbatim
+
+Given a column in `ALL_TAB_IDENTITY_COLS`, When collected, Then it
+carries `identity_generation` (`ALWAYS` / `BY DEFAULT`) and the verbatim
+`identity_options` string (START WITH / INCREMENT BY / CACHE ... — the
+backend's sequence-rebuild read, live-verified). Non-identity columns
+carry neither (omitempty).

@@ -67,11 +67,13 @@ type DatabaseOptions struct {
 	SizeBytes    int64      `json:"size_bytes"`
 }
 
-// Device is one physical database device.
+// Device is one physical database device (ASE sysdevices) or datafile
+// (Oracle DBA_DATA_FILES, #1077 parity: Name = tablespace).
 type Device struct {
 	Name         string `json:"name"`
 	PhysicalName string `json:"physical_name"`
-	RawStatus    int    `json:"raw_status"`
+	RawStatus    int    `json:"raw_status,omitempty"`
+	SizeBytes    int64  `json:"size_bytes,omitempty"`
 }
 
 // ItemCount returns the number of database scopes.

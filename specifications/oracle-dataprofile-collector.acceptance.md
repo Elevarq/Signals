@@ -40,3 +40,23 @@
 - Then it carries a data-profile area with schema_version
   data-profile.v1, digest and item_count
 - test: TestLive_OracleCollectCommand (extended)
+
+
+## AC-ODP-06 — cross-schema sizes under the grant (#1077 parity)
+
+- Given the committed ceremony (DBA_SEGMENTS grant + the locked
+  ELEVARQ_AUX fixture schema with one sized table visible to the
+  collection user)
+- When CollectDataProfile runs for ELEVARQ_AUX
+- Then AUX_SIZED carries size_bytes > 0 — an observable only
+  DBA_SEGMENTS can satisfy (USER_SEGMENTS cannot size another schema) —
+  and the scope detail carries no fallback note
+- test: TestLive_OracleDataProfileCrossSchema
+
+## AC-ODP-07 — the sizing fallback is named, never silent (failure)
+
+- Given a DBA_SEGMENTS read failing (fault-injected at the sizing seam)
+- When CollectDataProfile runs for the connected schema
+- Then own-schema sizes still come from USER_SEGMENTS and the scope
+  detail NAMES the fallback
+- test: TestLive_OracleDataProfileSizeFallback
