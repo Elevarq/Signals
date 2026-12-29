@@ -105,6 +105,16 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		_, _ = fmt.Fprintf(stderr, "oracle-collect: %v\n", err)
 		return 1
 	}
+	op, err := oracle.CollectOperational(context.Background(), cfg)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "oracle-collect: %v\n", err)
+		return 1
+	}
+	opPayload, opDigest, err := op.MarshalDeterministic()
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "oracle-collect: %v\n", err)
+		return 1
+	}
 	ev := *engineVersion
 	if ev == "" {
 		ev = meta.ServerVersion
@@ -122,6 +132,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		"configuration-environment": {Status: string(env.Status), SchemaVersion: env.SchemaVersion, Digest: envDigest, ItemCount: env.ItemCount(), Payload: envPayload},
 		"data-profile":              {Status: string(dp.Status), SchemaVersion: dp.SchemaVersion, Digest: dpDigest, ItemCount: dp.ItemCount(), Payload: dpPayload},
 		"workload-usage":            {Status: string(wl.Status), SchemaVersion: wl.SchemaVersion, Digest: wlDigest, ItemCount: wl.ItemCount(), Payload: wlPayload},
+		"operational-surface":       {Status: string(op.Status), SchemaVersion: op.SchemaVersion, Digest: opDigest, ItemCount: op.ItemCount(), Payload: opPayload},
 	})
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "oracle-collect: %v\n", err)

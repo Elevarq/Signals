@@ -22,20 +22,36 @@ type OperationalArea struct {
 	Jobs          JobsScope      `json:"jobs"`
 }
 
-// RemoteServer is one sysservers entry, verbatim, credential-free.
+// RemoteServer is one remote-server/db-link entry, verbatim,
+// credential-free (ASE sysservers; Oracle ALL_DB_LINKS #1083).
 type RemoteServer struct {
 	Name    string `json:"name"`
 	NetName string `json:"net_name"`
 	// Class is the engine's server class as reported; absent when the
 	// catalog reports null.
 	Class *int `json:"class,omitempty"`
+	// User is the link's connected username (Oracle; never a password).
+	User string `json:"user,omitempty"`
 }
 
-// JobsScope is the Job Scheduler state. Component absence is a named
-// gap, never an empty success (INV-AOP-03).
+// JobsScope is the scheduled-work state. For engines where component
+// absence is detectable (ASE Job Scheduler), absence is a named gap,
+// never an empty success (INV-AOP-03); for engines where jobs are
+// first-class dictionary rows (Oracle #1083), Jobs enumerates them and
+// an empty list under a collected status IS establishable.
 type JobsScope struct {
-	Status       AreaStatus `json:"status"`
-	StatusDetail string     `json:"status_detail,omitempty"`
+	Status       AreaStatus     `json:"status"`
+	StatusDetail string         `json:"status_detail,omitempty"`
+	Jobs         []ScheduledJob `json:"jobs,omitempty"`
+}
+
+// ScheduledJob is one scheduler job with its verbatim action (#1083).
+type ScheduledJob struct {
+	Name     string `json:"name"`
+	Type     string `json:"type"`
+	Enabled  bool   `json:"enabled"`
+	Schedule string `json:"schedule,omitempty"`
+	Action   string `json:"action,omitempty"`
 }
 
 // ItemCount returns the number of remote-server entries.
