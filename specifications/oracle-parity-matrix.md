@@ -35,9 +35,9 @@ superset territory, not backend parity.
 | ALL_TRIGGERS | procedural-source triggers (body, events, table) | collected (#1078 i1) |
 | ALL_OBJECTS | security ownership + object-type joins | collected (#1079 i1) |
 | V$VERSION | configuration-environment version banner | collected (#1080 i1) |
-| ALL_MVIEWS | structural materialized views | MISSING (#1077 next increments) |
-| ALL_SYNONYMS | structural synonyms | MISSING (#1077 next increments) |
-| ALL_TAB_COMMENTS + ALL_COL_COMMENTS | structural comments | MISSING (#1077 next increments) |
+| ALL_MVIEWS | structural materialized_views (verbatim query + digest + refresh facts) | collected (#1077 i4) |
+| ALL_SYNONYMS | structural synonyms (target owner/table/db_link) | collected (#1077 i4) |
+| ALL_TAB_COMMENTS + ALL_COL_COMMENTS | structural Table.Comment / Column.Comment (verbatim) | collected (#1077 i4) |
 | ALL_TYPES + ALL_TYPE_ATTRS + ALL_COLL_TYPES | user-defined object/collection types (attrs structural; DDL via ALL_SOURCE TYPE/TYPE BODY in procedural) | MISSING (#1077/#1078 next increments) |
 | ALL_DOMAINS + ALL_DOMAIN_COLS (23ai) | structural domains | MISSING (#1077 next increments) |
 | ALL_TAB_IDENTITY_COLS (generation detail) | structural column identity seed/increment | MISSING (#1077 next increments; the identity flag is collected) |

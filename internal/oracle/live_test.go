@@ -444,3 +444,69 @@ func TestLive_OracleSourceIdentityPartial(t *testing.T) {
 		t.Fatalf("status_detail must name the pdb_guid gap, got %q", d.StatusDetail)
 	}
 }
+
+// AC-OSC-12/13/14 — increment 4 (#1077/#1098): materialized views,
+// synonyms, comments (fixtures in scripts/dev/oracle-fixture-parity.sql).
+func TestLive_OracleMviewsSynonymsComments(t *testing.T) {
+	area, _, err := Collect(liveCfg(t, "ELEVARQ_MIGRATION"))
+	if err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	d := area.Databases[0]
+
+	// AC-OSC-12 — the fixture mview with refresh facts.
+	var mv *migrationsnapshot.MaterializedView
+	for i := range d.MaterializedViews {
+		if d.MaterializedViews[i].Name == "WARD_CENSUS_MV" {
+			mv = &d.MaterializedViews[i]
+		}
+	}
+	if mv == nil {
+		t.Fatal("WARD_CENSUS_MV missing (apply scripts/dev/oracle-fixture-parity.sql)")
+	}
+	if !strings.Contains(strings.ToLower(mv.Query), "group by ward") || len(mv.SourceDigest) != 64 {
+		t.Fatalf("mview = %+v", mv)
+	}
+	if mv.RefreshMode != "DEMAND" || mv.RefreshMethod != "COMPLETE" || mv.BuildMode != "IMMEDIATE" {
+		t.Fatalf("mview refresh facts = %+v", mv)
+	}
+
+	// AC-OSC-13 — the fixture synonym.
+	var syn *migrationsnapshot.Synonym
+	for i := range d.Synonyms {
+		if d.Synonyms[i].Name == "PATIENTS_SYN" {
+			syn = &d.Synonyms[i]
+		}
+	}
+	if syn == nil || syn.TargetOwner != "ELEVARQ_MIGRATION" || syn.TargetName != "PATIENTS" || syn.DBLink != "" {
+		t.Fatalf("synonym = %+v", syn)
+	}
+
+	// AC-OSC-14 — verbatim comments, omitempty elsewhere.
+	byName := map[string]*migrationsnapshot.Table{}
+	for i := range d.Tables {
+		byName[d.Tables[i].Name] = &d.Tables[i]
+	}
+	p := byName["PATIENTS"]
+	if p == nil || p.Comment != "Master patient index" {
+		t.Fatalf("patients comment = %+v", p)
+	}
+	mrnFound := false
+	for _, c := range p.Columns {
+		if c.Name == "MRN" {
+			mrnFound = true
+			if c.Comment != "Medical record number" {
+				t.Fatalf("mrn comment = %q", c.Comment)
+			}
+		} else if c.Comment != "" && c.Name != "MRN" {
+			// only MRN is commented in the fixture
+			t.Fatalf("unexpected comment on %s: %q", c.Name, c.Comment)
+		}
+	}
+	if !mrnFound {
+		t.Fatal("MRN column missing")
+	}
+	if a := byName["ADMISSIONS"]; a == nil || a.Comment != "" {
+		t.Fatalf("admissions must carry no comment: %+v", a)
+	}
+}

@@ -44,6 +44,10 @@ type Database struct {
 	Views        []View     `json:"views,omitempty"`
 	UserTypes    []UserType `json:"user_types,omitempty"`
 	Sequences    []Sequence `json:"sequences,omitempty"`
+	// MaterializedViews and Synonyms are backend-parity additions
+	// (#1077 increment 4 / #1098); additive, omitempty.
+	MaterializedViews []MaterializedView `json:"materialized_views,omitempty"`
+	Synonyms          []Synonym          `json:"synonyms,omitempty"`
 	// Identity is the engine-native stable identity (#1096, additive);
 	// absent when unreadable — the gap is named in StatusDetail.
 	Identity *SourceIdentity `json:"identity,omitempty"`
@@ -57,6 +61,25 @@ type UserMessage struct {
 	Error       int    `json:"error"`
 	Description string `json:"description"`
 	LangID      int    `json:"langid"`
+}
+
+// MaterializedView is one mview with its verbatim query and refresh
+// facts (#1077 increment 4).
+type MaterializedView struct {
+	Name          string `json:"name"`
+	Query         string `json:"query"`
+	SourceDigest  string `json:"source_digest"`
+	RefreshMode   string `json:"refresh_mode,omitempty"`
+	RefreshMethod string `json:"refresh_method,omitempty"`
+	BuildMode     string `json:"build_mode,omitempty"`
+}
+
+// Synonym is one name -> target mapping (#1077 increment 4).
+type Synonym struct {
+	Name        string `json:"name"`
+	TargetOwner string `json:"target_owner,omitempty"`
+	TargetName  string `json:"target_name"`
+	DBLink      string `json:"db_link,omitempty"`
 }
 
 // Sequence is a named number generator with its snapshot-time state
@@ -107,6 +130,8 @@ type Table struct {
 	ForeignKeys   []ForeignKey `json:"foreign_keys,omitempty"`
 	Checks        []Check      `json:"checks,omitempty"`
 	Indexes       []Index      `json:"indexes,omitempty"`
+	// Comment is the verbatim table comment (#1077 increment 4).
+	Comment string `json:"comment,omitempty"`
 	// LockScheme is the engine's table locking scheme (ASE: allpages /
 	// datapages / datarows via the lockscheme() builtin; increment 4).
 	LockScheme string `json:"lock_scheme,omitempty"`
@@ -184,6 +209,8 @@ type Column struct {
 	DefaultExpression string `json:"default_expression,omitempty"`
 	// Virtual marks a generated/computed column (#1077, additive).
 	Virtual bool `json:"virtual,omitempty"`
+	// Comment is the verbatim column comment (#1077 increment 4).
+	Comment string `json:"comment,omitempty"`
 	// Invisible marks a column excluded from implicit star-expansion
 	// (#1077, additive); structural truth, never dropped.
 	Invisible bool `json:"invisible,omitempty"`

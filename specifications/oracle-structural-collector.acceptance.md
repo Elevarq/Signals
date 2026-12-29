@@ -115,3 +115,29 @@ Live cases gate on `SIGNALS_ORACLE_DSN` (go-ora URL for the dev container's
   pdb_guid, the scope stays collected, and status_detail names the
   pdb_guid gap
 - test: TestLive_OracleSourceIdentityPartial
+
+## AC-OSC-12 — materialized views (increment 4, B8)
+
+- Given the fixture mview ward_census_mv (refresh complete on demand)
+- When the structural collector runs
+- Then it appears with a verbatim query containing "group by ward", a
+  64-hex digest, refresh_mode DEMAND, refresh_method COMPLETE and
+  build_mode IMMEDIATE
+- test: TestLive_OracleMviewsSynonymsComments
+
+## AC-OSC-13 — synonyms (increment 4, B9)
+
+- Given the fixture synonym patients_syn -> ELEVARQ_MIGRATION.PATIENTS
+- When the structural collector runs
+- Then it appears with that target and no db_link
+- test: TestLive_OracleMviewsSynonymsComments
+
+## AC-OSC-14 — comments verbatim with omitempty (increment 4, B10)
+
+- Given the fixture comments (patients: 'Master patient index';
+  patients.mrn: 'Medical record number')
+- When the structural collector runs
+- Then the patients table carries its comment and the mrn column its
+  comment verbatim; an uncommented table (admissions) and column carry
+  none
+- test: TestLive_OracleMviewsSynonymsComments

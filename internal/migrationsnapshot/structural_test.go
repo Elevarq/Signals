@@ -109,7 +109,7 @@ func TestStructuralArea_Increment2BytesStable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range []string{"lock_scheme", "identity_gap", "ignore_dup_key", "referential_action", "engine_db_id"} {
+	for _, field := range []string{"lock_scheme", "identity_gap", "ignore_dup_key", "referential_action", "engine_db_id", "materialized_views", "synonyms", "\"comment\""} {
 		if bytes.Contains(b1, []byte(field)) {
 			t.Fatalf("empty increment-4 field %q must not serialize:\n%s", field, b1)
 		}

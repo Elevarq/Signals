@@ -143,6 +143,9 @@ func Collect(cfg Config) (*migrationsnapshot.StructuralArea, Meta, error) {
 			if err := enrichSchema(db, schema, &scope); err != nil {
 				return nil, Meta{}, err
 			}
+			if err := enrichSchemaParity(db, schema, &scope); err != nil {
+				return nil, Meta{}, err
+			}
 			// B7 (#1096): identity is supplementary — failures and
 			// partial reads are NAMED gaps, never silent, never a
 			// scope failure.
