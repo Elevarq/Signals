@@ -85,6 +85,16 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		_, _ = fmt.Fprintf(stderr, "oracle-collect: %v\n", err)
 		return 1
 	}
+	dp, err := oracle.CollectDataProfile(context.Background(), cfg)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "oracle-collect: %v\n", err)
+		return 1
+	}
+	dpPayload, dpDigest, err := dp.MarshalDeterministic()
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "oracle-collect: %v\n", err)
+		return 1
+	}
 	ev := *engineVersion
 	if ev == "" {
 		ev = meta.ServerVersion
@@ -100,6 +110,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		"procedural-source":         {Status: string(proc.Status), SchemaVersion: proc.SchemaVersion, Digest: procDigest, ItemCount: proc.ItemCount(), Payload: procPayload},
 		"security-ownership":        {Status: string(sec.Status), SchemaVersion: sec.SchemaVersion, Digest: secDigest, ItemCount: sec.ItemCount(), Payload: secPayload},
 		"configuration-environment": {Status: string(env.Status), SchemaVersion: env.SchemaVersion, Digest: envDigest, ItemCount: env.ItemCount(), Payload: envPayload},
+		"data-profile":              {Status: string(dp.Status), SchemaVersion: dp.SchemaVersion, Digest: dpDigest, ItemCount: dp.ItemCount(), Payload: dpPayload},
 	})
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "oracle-collect: %v\n", err)

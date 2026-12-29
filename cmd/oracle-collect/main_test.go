@@ -63,6 +63,7 @@ func TestLive_OracleCollectCommand(t *testing.T) {
 		"procedural-source":         "procedural-source.v1",
 		"security-ownership":        "security-ownership.v1",
 		"configuration-environment": "configuration-environment.v1",
+		"data-profile":              "data-profile.v1",
 	} {
 		area, ok := doc.Areas[name]
 		if !ok || area.SchemaVersion != version {

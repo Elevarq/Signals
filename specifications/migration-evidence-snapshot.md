@@ -225,7 +225,10 @@ average row length, and the keyless flag (no declarative PK, no unique
 index — the reconciliation-strategy signal). Counts, sizes and flags
 only; customer row values never appear. Column statistics, LOB
 distribution, normalized column checksums and candidate-key analysis
-are later increments. First engine: ASE (#1090).
+are later increments. Engines: ASE (#1090); Oracle (#1082, 2026-12-28:
+exact counts + VERBATIM nullable optimizer statistics as distinct facts
+— stat_num_rows/stat_blocks/last_analyzed additive on TableProfile with
+size_bytes from own-schema segments; never conflated with exact counts).
 
 ### New area: operational-surface.v1 (2026-12-28, #1091)
 
