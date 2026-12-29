@@ -28,7 +28,7 @@ Use 0 to keep all files. For bind mounts see [optional storage](STORAGE.md).
 ## 2. Create monitoring logins
 In an admin **psql** session on each new PostgreSQL cluster, run the following.
 Use a unique generated password per cluster. Reuse the role within a cluster.
-If revoked, grant CONNECT on each monitored database to this role.
+Verify every login created below as the monitoring user per [DATABASES.md](DATABASES.md).
 
 ```sql
 CREATE ROLE signals_ro LOGIN;
@@ -92,8 +92,9 @@ docker compose logs --since "$started" signals 2>&1 | grep collection_completed
 docker compose --profile check run --rm reader
 ```
 
-For **each** target, require `success` on its **latest** completion, positive
-`collectors_success` and zero failures. Match its `snapshot_id` to the ZIP `id`,
-time, name and engine. Require `collection_status` of `ok`. Optional skips are
-normal. Missing or stale results fail. Inspect `docker compose logs signals`.
+For **each** target, require `success` on its **latest** completion, after the
+start captured above, positive `collectors_success`, zero failures, and
+`collection_status` of `ok`. Match `snapshot_id` to the ZIP `id`, time, name,
+engine — a healthy process or redelivered ZIP is not fresh ([DATABASES.md](DATABASES.md)).
+Optional skips are normal; missing or stale results fail. Inspect `docker compose logs signals`.
 After edits run `docker compose up -d --force-recreate signals`. Keep both volumes.
