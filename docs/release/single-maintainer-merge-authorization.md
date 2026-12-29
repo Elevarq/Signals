@@ -64,10 +64,23 @@ it; it does capture → verify HEAD+CI → temporary toggle → **merge commit**
 always-restore → verify → audit):
 ```bash
 REPO=Elevarq/Signals PR=902 SHA=<exact-accepted-head-sha> \
-ACCEPTANCE_URL=<reviewer source-acceptance verdict URL> \
+ACCEPT_ID=<independent acceptance artifact id> \
+ACCEPT_TYPE=comment|review \
 AUTH="<owner authorization: names the SHA, reason=single-maintainer/enforce_admins, scope=this merge only>" \
 bash scripts/release-gates/owner-admin-merge.sh
 ```
+
+`ACCEPT_TYPE=comment` (default) reads an issue-comment id; `ACCEPT_TYPE=review`
+reads a PR-review id (`pulls/<PR>/reviews/<id>`). Either way the script
+re-verifies at run time that the artifact references the exact accepted SHA and
+records an ACCEPT. The script is the hardened canonical of #918 (D1-D8; spec
+`specifications/owner-admin-merge.md`, regression selftest
+`scripts/release-gates/owner-admin-merge-test.sh` in CI): it also asserts the
+actor is a repo admin, the PR is OPEN on `main` at the accepted HEAD, every
+REQUIRED context is present AND SUCCESS (an unreported required check aborts),
+merges with `--merge --admin --match-head-commit`, traps INT/TERM, refuses to
+be sourced, and verifies the COMPLETE restored protection configuration
+byte-for-byte (normalized) — not just `enforce_admins`.
 What the script guarantees (each a requirement):
 - **Exact accepted HEAD** — aborts unless the live PR HEAD == `SHA`, and merges
   with `--match-head-commit "$SHA"`.
