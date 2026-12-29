@@ -5,6 +5,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"io"
@@ -68,6 +69,16 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		_, _ = fmt.Fprintf(stderr, "pg-collect: %v\n", err)
 		return 1
 	}
+	coll, err := postgres.CollectCollation(context.Background(), cfg)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "pg-collect: %v\n", err)
+		return 1
+	}
+	collPayload, collDigest, err := coll.MarshalDeterministic()
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "pg-collect: %v\n", err)
+		return 1
+	}
 	ev := *engineVersion
 	if ev == "" {
 		ev = meta.ServerVersion
@@ -82,6 +93,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		"structural-catalog": {Status: string(st.Status), SchemaVersion: st.SchemaVersion, Digest: stDigest, ItemCount: st.ItemCount(), Payload: stPayload},
 		"procedural-source":  {Status: string(pr.Status), SchemaVersion: pr.SchemaVersion, Digest: prDigest, ItemCount: pr.ItemCount(), Payload: prPayload},
 		"security-ownership": {Status: string(sec.Status), SchemaVersion: sec.SchemaVersion, Digest: secDigest, ItemCount: sec.ItemCount(), Payload: secPayload},
+		"collation-locale":   {Status: string(coll.Status), SchemaVersion: coll.SchemaVersion, Digest: collDigest, ItemCount: coll.ItemCount(), Payload: collPayload},
 	})
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "pg-collect: %v\n", err)
