@@ -42,6 +42,12 @@ type UsageEntry struct {
 	Operations    int64  `json:"operations"`
 	UsedCount     int64  `json:"used_count"`
 	RowsInserted  int64  `json:"rows_inserted"`
+	// RowsUpdated/RowsDeleted/Truncated/Since are DML-tracking facts
+	// (Oracle ALL_TAB_MODIFICATIONS, #1081); additive, ASE untouched.
+	RowsUpdated int64  `json:"rows_updated,omitempty"`
+	RowsDeleted int64  `json:"rows_deleted,omitempty"`
+	Truncated   bool   `json:"truncated,omitempty"`
+	Since       string `json:"since,omitempty"`
 }
 
 // ItemCount returns the number of usage rows across scopes.

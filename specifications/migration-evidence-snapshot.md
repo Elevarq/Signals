@@ -214,8 +214,12 @@ evidence) and per-object usage counters from the MDA tables (logical/
 physical reads, operations, used count, rows inserted per object/index)
 when the capability gate passes. A failed gate is an honest unavailable
 naming the missing options verbatim; counters are volatile point-in-time
-values — determinism applies to shape and ordering only. First engine:
-ASE (#1089).
+values — determinism applies to shape and ordering only. Engines: ASE
+(#1089); Oracle (#1081, 2026-12-28: license-free by design — the
+control_management_pack_access state always recorded, usage from
+ALL_TAB_MODIFICATIONS with additive rows_updated/rows_deleted/
+truncated/since on UsageEntry; ASH/DBA_HIST/SQL-text explicitly
+deferred behind a future operator license-assertion increment).
 ### New area: data-profile.v1 (2026-12-28, #1090)
 
 Data-shape evidence for transfer planning and reconciliation: exact
