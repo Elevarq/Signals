@@ -234,6 +234,15 @@ exact counts + VERBATIM nullable optimizer statistics as distinct facts
 — stat_num_rows/stat_blocks/last_analyzed additive on TableProfile with
 size_bytes from own-schema segments; never conflated with exact counts).
 
+### New areas: extension-inventory.v1 + config-surface.v1 (2026-12-29, #1130/#1131)
+
+Two more PG-upgrade evidence areas (epic #1128): installed extensions
+with the available-vs-installed pair and requires-edges (#1130 —
+target availability is downstream; the managed-PG epics consume this),
+and the non-default configuration surface with source attribution,
+file:line provenance (named gap when denied), per-database/per-role
+overrides, and shared_preload_libraries always recorded (#1131).
+
 ### New area: collation-locale.v1 (2026-12-29, #1129)
 
 The first PG-upgrade evidence area (epic #1128; the pg-collect document

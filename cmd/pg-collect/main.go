@@ -89,6 +89,16 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		_, _ = fmt.Fprintf(stderr, "pg-collect: %v\n", err)
 		return 1
 	}
+	cs, err := postgres.CollectConfigSurface(context.Background(), cfg)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "pg-collect: %v\n", err)
+		return 1
+	}
+	csPayload, csDigest, err := cs.MarshalDeterministic()
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "pg-collect: %v\n", err)
+		return 1
+	}
 	ev := *engineVersion
 	if ev == "" {
 		ev = meta.ServerVersion
@@ -105,6 +115,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		"security-ownership":  {Status: string(sec.Status), SchemaVersion: sec.SchemaVersion, Digest: secDigest, ItemCount: sec.ItemCount(), Payload: secPayload},
 		"collation-locale":    {Status: string(coll.Status), SchemaVersion: coll.SchemaVersion, Digest: collDigest, ItemCount: coll.ItemCount(), Payload: collPayload},
 		"extension-inventory": {Status: string(ext.Status), SchemaVersion: ext.SchemaVersion, Digest: extDigest, ItemCount: ext.ItemCount(), Payload: extPayload},
+		"config-surface":      {Status: string(cs.Status), SchemaVersion: cs.SchemaVersion, Digest: csDigest, ItemCount: cs.ItemCount(), Payload: csPayload},
 	})
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "pg-collect: %v\n", err)
