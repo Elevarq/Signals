@@ -62,6 +62,7 @@ func TestLive_PGCollectCommand(t *testing.T) {
 		"collation-locale":    "collation-locale.v1",
 		"extension-inventory": "extension-inventory.v1",
 		"config-surface":      "config-surface.v1",
+		"upgrade-blockers":    "upgrade-blockers.v1",
 	} {
 		area, ok := doc.Areas[name]
 		if !ok || area.SchemaVersion != version {

@@ -234,6 +234,15 @@ exact counts + VERBATIM nullable optimizer statistics as distinct facts
 — stat_num_rows/stat_blocks/last_analyzed additive on TableProfile with
 size_bytes from own-schema segments; never conflated with exact counts).
 
+### New area: upgrade-blockers.v1 (2026-12-29, #1132)
+
+The catalog facts pg_upgrade --check and per-major release-note breaks
+reason about: prepared transactions (count + enumerated), tablespaces
+with locations, reg*-typed user columns, large-object count (contents
+never), the public-schema ACL verbatim (the PG15 CREATE-revocation
+evidence), event triggers, and matviews with populated state. Facts
+only; the per-target evaluation is downstream.
+
 ### New areas: extension-inventory.v1 + config-surface.v1 (2026-12-29, #1130/#1131)
 
 Two more PG-upgrade evidence areas (epic #1128): installed extensions

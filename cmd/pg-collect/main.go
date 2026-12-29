@@ -99,6 +99,16 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		_, _ = fmt.Fprintf(stderr, "pg-collect: %v\n", err)
 		return 1
 	}
+	bl, err := postgres.CollectUpgradeBlockers(context.Background(), cfg)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "pg-collect: %v\n", err)
+		return 1
+	}
+	blPayload, blDigest, err := bl.MarshalDeterministic()
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "pg-collect: %v\n", err)
+		return 1
+	}
 	ev := *engineVersion
 	if ev == "" {
 		ev = meta.ServerVersion
@@ -116,6 +126,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		"collation-locale":    {Status: string(coll.Status), SchemaVersion: coll.SchemaVersion, Digest: collDigest, ItemCount: coll.ItemCount(), Payload: collPayload},
 		"extension-inventory": {Status: string(ext.Status), SchemaVersion: ext.SchemaVersion, Digest: extDigest, ItemCount: ext.ItemCount(), Payload: extPayload},
 		"config-surface":      {Status: string(cs.Status), SchemaVersion: cs.SchemaVersion, Digest: csDigest, ItemCount: cs.ItemCount(), Payload: csPayload},
+		"upgrade-blockers":    {Status: string(bl.Status), SchemaVersion: bl.SchemaVersion, Digest: blDigest, ItemCount: bl.ItemCount(), Payload: blPayload},
 	})
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "pg-collect: %v\n", err)
