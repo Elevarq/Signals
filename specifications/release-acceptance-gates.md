@@ -42,6 +42,28 @@ every gate implementation must satisfy.
   (`tests/release_enforcement_contract_test.go`,
   `tests/ci_postgresql_gate_test.go` `TestCIGateHasNoHollowDependencies`,
   `qualification-selftest.sh`).
+- **RAG-R007 (spec-anchored canonical inventory — no two-sided deletion):** the
+  canonical mandatory sets are declared ONCE, machine-readably, in the
+  `gate-inventory` block below. The enforcement audit
+  (`tests/release_enforcement_contract_test.go`) derives both sets from that
+  block — never from a hardcoded test slice — and fails closed if the block is
+  missing, malformed, or empty. Consequence: a gate or merge acceptance can only
+  be added or removed by editing this specification — a reviewable, auditable
+  change — and any one-sided edit (spec vs `MANDATORY_GATES` /
+  `ci-gate.needs`, either direction) reds the test. This closes the
+  two-sided-deletion hole where removing a gate from both the workflow and a
+  hardcoded slice passed silently (#982).
+
+  ```gate-inventory
+  release-gates: G1, G2, G3, G4, G5, G6, G6_PVC, G_HELM_HET, G_CLEANROOM
+  merge-acceptances: docker-cleanroom, helm-cleanroom, native-cleanroom, helm-heterogeneous-runtime
+  ```
+
+  G6_PVC (#961), G_HELM_HET (#976/#978) and G_CLEANROOM (#947/#980) are the
+  recovery additions beyond the base G1-G6. The merge acceptances are the heavy
+  behavioural installs/runtime proofs that must block a merge: the three
+  standalone clean-room installation methods (#947) and the heterogeneous Helm
+  runtime (#976).
 - **RAG-R006 (single authoritative publication path — no bypass entry point):**
   customer-facing publication (image retag to a customer tag, Docker Hub mirror,
   moving `latest`, or pushing the chart to the customer repo) MUST be reachable
