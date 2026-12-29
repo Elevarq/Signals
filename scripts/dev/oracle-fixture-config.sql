@@ -14,6 +14,9 @@ grant select on sys.dba_data_files to ELEVARQ_MIGRATION;
 -- #1081 workload test fixture: flush of DML monitoring info (the TEST
 -- flushes after its own fixture DML; the collector never does).
 grant analyze any to ELEVARQ_MIGRATION;
+-- #1083 operational fixtures: the job and db-link creation privileges.
+grant create job to ELEVARQ_MIGRATION;
+grant create database link to ELEVARQ_MIGRATION;
 -- #1077 parity: cross-schema sizing fixture (locked aux schema with
 -- one sized table visible to the collection user).
 declare n number; begin

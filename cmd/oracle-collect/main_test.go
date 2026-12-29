@@ -65,6 +65,7 @@ func TestLive_OracleCollectCommand(t *testing.T) {
 		"configuration-environment": "configuration-environment.v1",
 		"data-profile":              "data-profile.v1",
 		"workload-usage":            "workload-usage.v1",
+		"operational-surface":       "operational-surface.v1",
 	} {
 		area, ok := doc.Areas[name]
 		if !ok || area.SchemaVersion != version {

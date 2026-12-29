@@ -240,7 +240,11 @@ Remote-server dependencies (sysservers verbatim — never credentials;
 sysremotelogins is not read) and Job Scheduler state, where component
 absence is a named gap, never an empty success. Jobs enumeration,
 replication markers and integration-feature presence follow in later
-increments. First engine: ASE (#1091).
+increments. Engines: ASE (#1091); Oracle (#1083, 2026-12-29: scheduler
+jobs enumerated with verbatim actions — an empty list under a collected
+status is establishable there, unlike the ASE component-presence case —
+and db links as credential-free remote servers with the additive user
+field; AQ queues deferred: not a pinned-backend read, no AQ fixture).
 
 ### New area: configuration-environment.v1 (2026-12-28, #1088)
 
