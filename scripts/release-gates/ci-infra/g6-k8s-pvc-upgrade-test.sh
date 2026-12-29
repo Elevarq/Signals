@@ -32,7 +32,9 @@ fi
 
 # 2) It is a REAL Kubernetes-PVC helm upgrade: kind cluster + helm upgrade + the
 #    chart's PVC, against the candidate image.
-if printf '%s' "${code}" | grep -q 'kind create cluster' \
+# #983: the bounded retry wrapper (kind-create-retry.sh) is the
+# canonical create path; it contains the literal kind create cluster.
+if printf '%s' "${code}" | grep -qE 'kind create cluster|kind_create_with_retry' \
    && printf '%s' "${code}" | grep -qE 'helm_release upgrade|helm (upgrade|"\$\{mode\}")'; then
   ok "stands up a real kind cluster and performs a helm upgrade (not an offline/data-layer substitute)"
 else

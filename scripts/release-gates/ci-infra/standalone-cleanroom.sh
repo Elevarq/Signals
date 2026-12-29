@@ -70,6 +70,7 @@
 #     (examples/mysql-daemon.yaml).
 
 set -euo pipefail
+. "$(dirname "$0")/kind-create-retry.sh"  # #983: bounded kind-create retry
 
 # ---------------------------------------------------------------------------
 # Image + chart under test (private qualification or public baseline).
@@ -723,7 +724,7 @@ run_helm() {
   start_databases
 
   log "Create kind cluster + load the candidate image from the approved registry (by digest)"
-  kind create cluster --name "$release" --wait 120s
+  kind_create_with_retry "$release" 120s
   docker pull "$IMAGE_REF"
   # Clean-room binding: what we load MUST be the immutable candidate. Verify the
   # pulled image's repo digest equals the candidate digest; fail closed on drift.
