@@ -37,6 +37,7 @@ log_fail() { printf "%s   ✗ %s%s\n" "${C_RED}"   "$1" "${C_RESET}" >&2; }
 
 # Basenames allowed to be non-ACTIVE, each with a reason. Format: "name reason".
 SPEC_STATUS_ALLOW=(
+  "documentation-evidence-storage.md Signals 2.1 decision record (#1172): nothing shipped against it yet; becomes ACTIVE with the 2.1 implementation"
   "migration-evidence-snapshot.md DRAFT contract (#1092); ACTIVE requires conformance fixtures + producer/consumer tests"
   "sybase-ase-structural-collector.md DRAFT increment 1 (#1085); ACTIVE with the full structural scope + CI-run live qualification"
   "migration-evidence-emitter.md DRAFT (#1085); ACTIVE with the collected engine version + CI-run live qualification"
