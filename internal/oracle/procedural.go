@@ -78,7 +78,7 @@ func collectProceduralSchema(db *sql.DB, schema string) (migrationsnapshot.Proce
 	// B1/B2: verbatim ALL_SOURCE lines per (name, type), in line order.
 	rows, err := db.Query(`
 		select name, type, text from all_source
-		where owner = :1 and type in ('PROCEDURE','FUNCTION','PACKAGE','PACKAGE BODY')
+		where owner = :1 and type in ('PROCEDURE','FUNCTION','PACKAGE','PACKAGE BODY','TYPE','TYPE BODY')
 		order by name, type, line`, schema)
 	if err != nil {
 		if isPrivilegeError(err) {

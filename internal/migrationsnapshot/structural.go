@@ -48,6 +48,12 @@ type Database struct {
 	// (#1077 increment 4 / #1098); additive, omitempty.
 	MaterializedViews []MaterializedView `json:"materialized_views,omitempty"`
 	Synonyms          []Synonym          `json:"synonyms,omitempty"`
+	// ObjectTypes, CollectionTypes and Domains are the user-defined
+	// type FACTS (#1077 increment 5); verbatim DDL lives in
+	// procedural-source.
+	ObjectTypes     []ObjectType     `json:"object_types,omitempty"`
+	CollectionTypes []CollectionType `json:"collection_types,omitempty"`
+	Domains         []Domain         `json:"domains,omitempty"`
 	// Identity is the engine-native stable identity (#1096, additive);
 	// absent when unreadable — the gap is named in StatusDetail.
 	Identity *SourceIdentity `json:"identity,omitempty"`
@@ -61,6 +67,43 @@ type UserMessage struct {
 	Error       int    `json:"error"`
 	Description string `json:"description"`
 	LangID      int    `json:"langid"`
+}
+
+// ObjectType is one user-defined object type's dictionary facts
+// (#1077 increment 5).
+type ObjectType struct {
+	Name  string          `json:"name"`
+	Attrs []TypeAttribute `json:"attrs"`
+}
+
+// TypeAttribute is one ordered attribute of an object type.
+type TypeAttribute struct {
+	Name     string `json:"name"`
+	Type     string `json:"type"`
+	Position int    `json:"position"`
+}
+
+// CollectionType is one collection type's shape.
+type CollectionType struct {
+	Name       string `json:"name"`
+	Kind       string `json:"kind"` // VARYING ARRAY | TABLE
+	UpperBound int    `json:"upper_bound,omitempty"`
+	ElemType   string `json:"elem_type"`
+}
+
+// Domain is one (23ai) domain definition with its column structure.
+type Domain struct {
+	Name    string         `json:"name"`
+	Display string         `json:"display,omitempty"`
+	Columns []DomainColumn `json:"columns,omitempty"`
+}
+
+// DomainColumn is one column of a domain definition.
+type DomainColumn struct {
+	Name     string `json:"name"`
+	DataType string `json:"data_type"`
+	Nullable bool   `json:"nullable"`
+	Default  string `json:"default,omitempty"`
 }
 
 // MaterializedView is one mview with its verbatim query and refresh

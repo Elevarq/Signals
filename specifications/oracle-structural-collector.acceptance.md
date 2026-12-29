@@ -141,3 +141,22 @@ Live cases gate on `SIGNALS_ORACLE_DSN` (go-ora URL for the dev container's
   comment verbatim; an uncommented table (admissions) and column carry
   none
 - test: TestLive_OracleMviewsSynonymsComments
+
+## AC-OSC-15 — object/collection types (increment 5, B11)
+
+- Given the fixtures address_t (object: street, city) and tag_list_t
+  (varray(10) of varchar2)
+- When the structural collector runs
+- Then address_t appears typecode OBJECT with ordered attrs
+  street/city (VARCHAR2); tag_list_t appears typecode COLLECTION with
+  kind VARYING ARRAY, upper bound 10, element VARCHAR2
+- test: TestLive_OracleTypesAndDomains
+
+## AC-OSC-16 — domains (increment 5, B12)
+
+- Given the fixture domain mrn_d (varchar2(12) with a check constraint)
+- When the structural collector runs
+- Then mrn_d appears with one domain column of data type VARCHAR2 and
+  NO display expression (plain domains carry none — live-verified; an
+  invented value would be fabrication)
+- test: TestLive_OracleTypesAndDomains

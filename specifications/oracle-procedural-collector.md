@@ -76,3 +76,14 @@ per-scope classification, charset refusal is the emitter's shared gate).
 Read-only `ALL_*` dictionary queries, bind-parameterized; deterministic
 ordering (schema, object name, object type, line). Pure Go (go-ora), default
 build.
+
+## Increment 2 — type DDL verbatim (#1077/#1098 parity)
+
+### B7 — Types as procedural objects
+
+Given `ALL_SOURCE` rows of type `TYPE` and `TYPE BODY`, When collected,
+Then each appears as a procedural object (`object_type` `type` /
+`type body`) with verbatim concatenated source and digest, the same
+wrapped-source classification as every other object, and the same
+scope gates. The structural type FACTS (increment 5 there) never
+substitute for this DDL.

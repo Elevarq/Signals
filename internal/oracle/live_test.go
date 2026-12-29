@@ -510,3 +510,87 @@ func TestLive_OracleMviewsSynonymsComments(t *testing.T) {
 		t.Fatalf("admissions must carry no comment: %+v", a)
 	}
 }
+
+// AC-OSC-15/16 — increment 5 (#1077/#1098): type facts and domains.
+func TestLive_OracleTypesAndDomains(t *testing.T) {
+	area, _, err := Collect(liveCfg(t, "ELEVARQ_MIGRATION"))
+	if err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	d := area.Databases[0]
+
+	var addr *migrationsnapshot.ObjectType
+	for i := range d.ObjectTypes {
+		if d.ObjectTypes[i].Name == "ADDRESS_T" {
+			addr = &d.ObjectTypes[i]
+		}
+	}
+	if addr == nil || len(addr.Attrs) != 2 {
+		t.Fatalf("ADDRESS_T = %+v (apply scripts/dev/oracle-fixture-parity.sql)", addr)
+	}
+	if addr.Attrs[0].Name != "STREET" || addr.Attrs[1].Name != "CITY" || addr.Attrs[0].Type != "VARCHAR2" {
+		t.Fatalf("ADDRESS_T attrs = %+v (ordered)", addr.Attrs)
+	}
+
+	var tags *migrationsnapshot.CollectionType
+	for i := range d.CollectionTypes {
+		if d.CollectionTypes[i].Name == "TAG_LIST_T" {
+			tags = &d.CollectionTypes[i]
+		}
+	}
+	if tags == nil || tags.Kind != "VARYING ARRAY" || tags.UpperBound != 10 || tags.ElemType != "VARCHAR2" {
+		t.Fatalf("TAG_LIST_T = %+v", tags)
+	}
+
+	var dom *migrationsnapshot.Domain
+	for i := range d.Domains {
+		if d.Domains[i].Name == "MRN_D" {
+			dom = &d.Domains[i]
+		}
+	}
+	if dom == nil || len(dom.Columns) != 1 || dom.Columns[0].DataType != "VARCHAR2" {
+		t.Fatalf("MRN_D = %+v", dom)
+	}
+	if dom.Display != "" {
+		t.Fatalf("MRN_D is a plain domain: display must be absent, got %q (AC-OSC-16 — never fabricated)", dom.Display)
+	}
+}
+
+// AC-OPC-06 — increment 2 (#1077/#1098): type DDL verbatim.
+func TestLive_OracleTypeDDL(t *testing.T) {
+	area, err := CollectProcedural(liveCfg(t, "ELEVARQ_MIGRATION"))
+	if err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	byName := map[string]migrationsnapshot.ProceduralObject{}
+	for _, o := range area.Databases[0].Objects {
+		if o.ObjectType == "type" || o.ObjectType == "type body" {
+			byName[o.Name] = o
+		}
+	}
+	addr, ok := byName["ADDRESS_T"]
+	if !ok || !strings.Contains(strings.ToLower(addr.Source), "street") || len(addr.SourceDigest) != 64 {
+		t.Fatalf("ADDRESS_T DDL = %+v (present %v)", addr, ok)
+	}
+	tags, ok := byName["TAG_LIST_T"]
+	if !ok || !strings.Contains(strings.ToLower(tags.Source), "varray(10)") {
+		t.Fatalf("TAG_LIST_T DDL = %+v (present %v)", tags, ok)
+	}
+	// B7's TYPE BODY branch: the fixture type with a member function.
+	spec, ok := byName["MEASURED_T"]
+	if !ok || spec.ObjectType != "type body" && spec.ObjectType != "type" {
+		t.Fatalf("MEASURED_T = %+v (present %v)", spec, ok)
+	}
+	bodyFound := false
+	for _, o := range area.Databases[0].Objects {
+		if o.Name == "MEASURED_T" && o.ObjectType == "type body" {
+			bodyFound = true
+			if !strings.Contains(strings.ToLower(o.Source), "doubled") || len(o.SourceDigest) != 64 {
+				t.Fatalf("MEASURED_T body = %+v", o)
+			}
+		}
+	}
+	if !bodyFound {
+		t.Fatal("MEASURED_T type body missing as object_type \"type body\"")
+	}
+}
