@@ -200,6 +200,38 @@ their modes. Mode errors abort delivery before publication.
 - POSIX group semantics are the contract; ACLs MAY additionally be granted by
   an administrator but are never required by Signals.
 
+- **RID-R009** — *(#1039, remote shared storage)* The G5 storage
+  qualification exercises the ACTUAL candidate export path (real daemon,
+  live target, forced collect, requested-cycle ZIP validation — never a
+  bare filesystem write probe) on NFS and SMB/CIFS in three leg classes
+  beyond the default-identity export:
+  - **Identity:** a CUSTOM selected `uid:gid` (non-default, with the share
+    group) is exercised through the backend's identity mapping — NFS squash
+    (`anonuid`/`anongid`) and the CIFS forced `uid=`/`gid=` mount mapping —
+    while the candidate runs as its image identity (the harness never
+    overrides it); the same 0640/share-group/consumer-read assertions as
+    the default legs must pass and the delivered artifact must be OWNED by
+    the selected identity (the mapping proven end to end).
+  - **Denial:** when the backend's mapping/permissions exclude the selected
+    runtime identity, the C7 diagnostic reports the denial FOR THAT
+    identity (RID-R006) and NO requested-cycle ZIP is published; the
+    failure is the documented loud outcome, never a silent skip or a
+    false success.
+  - **Interruption:** with the storage server stopped mid-operation, no new
+    valid `*.zip` for the in-flight/forced request may appear (enforced by
+    the exporter's temp-file + atomic-rename contract,
+    `internal/export/scheduled.go` — a `*.zip` name exists only after a
+    complete write); the daemon survives; after the server returns, a
+    SUBSEQUENT forced cycle publishes a valid ZIP passing the full
+    default-leg assertions. Harness execution is BOUNDED: interruption
+    legs mount NFS/CIFS with soft/timeout options and wrap every probe in
+    `timeout`, so NFS hard-mount D-state blocking and CIFS reconnection
+    stalls can never hang the gate; outage-window assertions read the
+    SERVER-SIDE export root (always reachable) rather than the possibly
+    blocked client mount.
+  The existing default-identity legs and their assertions are unchanged;
+  new legs extend, never replace, the recorded G5 evidence backends.
+
 ## Decision record — the `/data` mechanism (RID-R005)
 
 **Chosen:** `/data` joins the share-group model — image default

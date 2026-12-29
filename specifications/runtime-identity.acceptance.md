@@ -149,3 +149,41 @@ confirm its project and data volume differ from the customer's. Check that
 both ports bind only to loopback. Use a mock Docker command to check teardown.
 Replace each advanced input with a directory and an empty file in isolation.
 Every substitution must fail the documented preflight.
+
+### TC-RID-G5-Remote (#1039, RID-R009)
+
+On both NFS and SMB/CIFS, beyond the default-identity export leg:
+
+**Custom identity.** Re-map the backend to a non-default selected uid:gid
+(NFS `anonuid`/`anongid`; CIFS `uid=`/`gid=` mount options). The candidate
+runs as its image identity (the candidate-runtime invariant forbids the
+harness overriding it); the full real-export assertion set must pass AND the
+delivered artifact's ownership must equal the selected identity — proving
+the backend mapping end to end (requested-cycle ZIP, mode 0640, share group,
+different-uid consumer read). Reject any weakening of the default-leg
+assertions.
+
+**Denial.** Re-map/permission the backend so the selected runtime identity
+cannot write. Require the C7 diagnostic to report the denial for the actual
+selected identity, and require that NO ZIP for a forced collect request is
+published on the backend. A silent skip, a bare container crash without the
+documented diagnostic, or a published archive is a failure.
+
+**Interruption.** Stop the storage server while the daemon runs; force a
+collect. Within a bounded window (every probe under `timeout`; interruption
+legs mounted with soft/timeout options; outage assertions against the
+server-side export root, never the blocked client mount), require: no new
+valid `*.zip` for that request appears; any temp files present are not
+valid ZIPs and carry temp names (atomic-rename contract); the daemon stays
+alive. Restart the server, force another collect, and require the FULL
+default-leg assertion set to pass for the new request — fresh valid ZIP,
+0640, share group, consumer read.
+
+The structural guard (`g5-storage-harness-test.sh`) pins the legs' presence,
+bounded execution, server-side outage assertions and the extended evidence
+backends; the behavioral verdicts run in the qualification G5 job
+(`provision-storage.sh`, qualify-candidate.yml).
+
+test: g5-storage-harness-test.sh (structural, ci-gate);
+provision-storage.sh legs nfs-custom/nfs-denial/nfs-interrupt +
+smb-custom/smb-denial/smb-interrupt (behavioral, qualification)
