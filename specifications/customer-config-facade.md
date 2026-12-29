@@ -127,6 +127,19 @@ never silently downgrades to plaintext.
   and credential reference before joining paths, including unused references.
   Both are single filename tokens matching `[A-Za-z0-9._-]+`. Reject `.` and
   any occurrence of `..`. Report the field and target name or index on error.
+- **CCF-R011** | `label` is the preferred spelling of the per-entry identity
+  key (#1146): `databases[].label` and `databases[].name` are aliases for the
+  SAME value — the Workbench-visible target identity (`TargetConfig.Name`) and
+  the CCF-R004 default credential reference. Exactly one of the two MUST be
+  set per entry: both together is a hard load error with a correction naming
+  both keys ("set label, drop name"); neither is the existing missing-identity
+  error. Existing `name:` configs keep loading unchanged (pinned packages stay
+  compatible). The effective value is validated and deduplicated exactly as
+  `name` (CCF-R003/R004 token rules; uniqueness across entries applies to the
+  effective values regardless of which spelling each entry uses). Messages
+  refer to the identity as the label, distinct from `database` (the connection
+  database). NOTE: changing a label value changes the CCF-R004 default
+  credential reference — an explicit `credential:` pins it.
 - **CCF-R005** | TLS resolution: `defaults.ca_file`, when set, is applied as every
   target's CA (`SSLRootCertFile`) unless the target supplies its own `ca_file`,
   which overrides it for that target. The facade always sets `sslmode: verify-full`

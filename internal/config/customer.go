@@ -54,6 +54,10 @@ type customerDefaults struct {
 }
 
 type customerDatabase struct {
+	// Label is the preferred spelling of the Workbench-visible target identity
+	// (CCF-R011, #1146); Name is the legacy alias kept for pinned packages.
+	// Exactly one of the two may be set; identity() resolves the effective value.
+	Label    string    `yaml:"label"`
 	Name     string    `yaml:"name"`
 	Engine   string    `yaml:"engine"`
 	Host     string    `yaml:"host"`
@@ -91,6 +95,16 @@ type customerDatabase struct {
 // endpoint validates the YAML scalars before conversion. Decoding straight
 // into int truncates floating point values, and a bool also accepts YAML 1.1
 // strings such as "off". Neither coercion may change the connection.
+// identity returns the effective Workbench-visible label (CCF-R011): the
+// preferred `label` key, or the legacy `name` alias. Both-set is rejected in
+// validateCustomer before any use.
+func (d customerDatabase) identity() string {
+	if strings.TrimSpace(d.Label) != "" {
+		return d.Label
+	}
+	return d.Name
+}
+
 func (d customerDatabase) endpoint() (port int, tlsDisabled bool, err error) {
 	p := &d.Port
 	if p.Kind == yaml.AliasNode {
@@ -99,7 +113,7 @@ func (d customerDatabase) endpoint() (port int, tlsDisabled bool, err error) {
 	if p.Kind != 0 {
 		n, parseErr := strconv.ParseUint(p.Value, 10, 16)
 		if p.Kind != yaml.ScalarNode || p.ShortTag() != "!!int" || parseErr != nil {
-			return 0, false, fmt.Errorf("config.yaml line %d: database %q port must be a decimal integer in 1–65535 or 0 for the engine default", d.Port.Line, d.Name)
+			return 0, false, fmt.Errorf("config.yaml line %d: database %q port must be a decimal integer in 1–65535 or 0 for the engine default", d.Port.Line, d.identity())
 		}
 		port = int(n)
 	}
@@ -109,7 +123,7 @@ func (d customerDatabase) endpoint() (port int, tlsDisabled bool, err error) {
 	}
 	if f.Kind != 0 {
 		if f.Kind != yaml.ScalarNode || f.ShortTag() != "!!bool" || (!strings.EqualFold(f.Value, "true") && !strings.EqualFold(f.Value, "false")) {
-			return 0, false, fmt.Errorf("config.yaml line %d: database %q tls must be true or false", d.TLS.Line, d.Name)
+			return 0, false, fmt.Errorf("config.yaml line %d: database %q tls must be true or false", d.TLS.Line, d.identity())
 		}
 		tlsDisabled = strings.EqualFold(f.Value, "false")
 	}
@@ -253,7 +267,7 @@ func loadCustomerConfig(data []byte) (Config, error) {
 		}
 		if tlsDisabled && strings.TrimSpace(d.CAFile) != "" {
 			return cfg, fmt.Errorf("config.yaml: database %q sets both tls: false and ca_file — contradictory: "+
-				"tls: false is an unencrypted connection, so a CA cannot apply; remove one of the two", d.Name)
+				"tls: false is an unencrypted connection, so a CA cannot apply; remove one of the two", d.identity())
 		}
 		// Same contradiction class for TLS-dependent auth: an mTLS client
 		// certificate is presented INSIDE the TLS handshake, so it cannot ride
@@ -262,11 +276,11 @@ func loadCustomerConfig(data []byte) (Config, error) {
 		// sslmode, which a facade customer never sees.
 		if tlsDisabled && (d.AuthMethod == AuthMethodMTLS || d.SSLCert != "" || d.SSLKey != "") {
 			return cfg, fmt.Errorf("config.yaml: database %q sets tls: false together with mTLS client-certificate auth — contradictory: "+
-				"the client certificate is presented inside the TLS handshake; remove tls: false or use a different auth method", d.Name)
+				"the client certificate is presented inside the TLS handshake; remove tls: false or use a different auth method", d.identity())
 		}
 
 		t := TargetConfig{
-			Name:    d.Name,
+			Name:    d.identity(),
 			Host:    d.Host,
 			Port:    port,
 			DBName:  d.Database,
@@ -312,7 +326,7 @@ func loadCustomerConfig(data []byte) (Config, error) {
 		if !d.hasAdvancedAuth() {
 			ref := d.Credential
 			if ref == "" {
-				ref = d.Name
+				ref = d.identity()
 			}
 			t.PasswordFile = filepath.Join(CredentialMountDir, ref)
 		}
@@ -386,23 +400,34 @@ func validateCustomer(cc customerConfig) error {
 	}
 	seen := make(map[string]struct{}, len(cc.Databases))
 	for i, d := range cc.Databases {
-		where := d.Name
+		// CCF-R011 (#1146): label is the preferred spelling, name the legacy
+		// alias for the SAME value (the Workbench-visible label, distinct from
+		// 'database', the connection database). Exactly one may be set.
+		if strings.TrimSpace(d.Label) != "" && strings.TrimSpace(d.Name) != "" {
+			return fmt.Errorf("config.yaml: databases[%d] sets both 'label' (%q) and 'name' (%q) — they are the same setting, the label shown in Workbench (distinct from 'database', the database to connect to); set 'label' and drop 'name'", i, d.Label, d.Name)
+		}
+		idKey := "name"
+		if strings.TrimSpace(d.Label) != "" {
+			idKey = "label"
+		}
+		id := d.identity()
+		where := id
 		if where == "" {
 			where = fmt.Sprintf("databases[%d]", i)
 		}
-		if strings.TrimSpace(d.Name) == "" {
-			return fmt.Errorf("config.yaml: %s is missing the required field 'name'", where)
+		if strings.TrimSpace(id) == "" {
+			return fmt.Errorf("config.yaml: %s is missing the required field 'label' (or its legacy alias 'name')", where)
 		}
-		if !validCredentialRef(d.Name) {
-			return fmt.Errorf("config.yaml: databases[%d].name must match [A-Za-z0-9._-]+ and must not be . or contain two consecutive dots", i)
+		if !validCredentialRef(id) {
+			return fmt.Errorf("config.yaml: databases[%d].%s must match [A-Za-z0-9._-]+ and must not be . or contain two consecutive dots", i, idKey)
 		}
 		if d.Credential != "" && !validCredentialRef(d.Credential) {
-			return fmt.Errorf("config.yaml: database %q credential must match [A-Za-z0-9._-]+ and must not be . or contain two consecutive dots", d.Name)
+			return fmt.Errorf("config.yaml: database %q credential must match [A-Za-z0-9._-]+ and must not be . or contain two consecutive dots", id)
 		}
-		if _, dup := seen[d.Name]; dup {
-			return fmt.Errorf("config.yaml: duplicate database name %q", d.Name)
+		if _, dup := seen[id]; dup {
+			return fmt.Errorf("config.yaml: duplicate database label %q (labels and legacy names share one namespace)", id)
 		}
-		seen[d.Name] = struct{}{}
+		seen[id] = struct{}{}
 		if strings.TrimSpace(d.Engine) == "" {
 			return fmt.Errorf("config.yaml: database %q is missing the required field 'engine'", where)
 		}
