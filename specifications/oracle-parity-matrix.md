@@ -38,8 +38,8 @@ superset territory, not backend parity.
 | ALL_MVIEWS | structural materialized_views (verbatim query + digest + refresh facts) | collected (#1077 i4) |
 | ALL_SYNONYMS | structural synonyms (target owner/table/db_link) | collected (#1077 i4) |
 | ALL_TAB_COMMENTS + ALL_COL_COMMENTS | structural Table.Comment / Column.Comment (verbatim) | collected (#1077 i4) |
-| ALL_TYPES + ALL_TYPE_ATTRS + ALL_COLL_TYPES | user-defined object/collection types (attrs structural; DDL via ALL_SOURCE TYPE/TYPE BODY in procedural) | MISSING (#1077/#1078 next increments) |
-| ALL_DOMAINS + ALL_DOMAIN_COLS (23ai) | structural domains | MISSING (#1077 next increments) |
+| ALL_TYPES + ALL_TYPE_ATTRS + ALL_COLL_TYPES | structural object_types/collection_types (facts) + procedural type/type-body DDL verbatim | collected (#1077 i5 / procedural i2) |
+| ALL_DOMAINS + ALL_DOMAIN_COLS (23ai) | structural domains (column structure; display only when declared) | collected (#1077 i5) |
 | ALL_TAB_IDENTITY_COLS (generation detail) | structural column identity seed/increment | MISSING (#1077 next increments; the identity flag is collected) |
 | DBA_SEGMENTS (cross-schema sizes) | data-profile size_bytes | PARTIAL (#1082: own-schema USER_SEGMENTS collected; cross-schema needs the grant-ceremony extension) |
 | DBA_DATA_FILES | configuration-environment datafile layout | MISSING (#1080 later increments) |

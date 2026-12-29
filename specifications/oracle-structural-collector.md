@@ -167,3 +167,27 @@ target (owner, table, optional db_link), deterministically ordered.
 Given `ALL_TAB_COMMENTS`/`ALL_COL_COMMENTS` rows with non-null text,
 When collected, Then the table and its columns carry the verbatim
 comments; objects without comments carry none (omitempty).
+
+## Increment 5 — object/collection types and domains (#1077, #1098 parity)
+
+The dictionary FACTS of user-defined types land here; the VERBATIM type
+DDL is procedural-source material (ALL_SOURCE types TYPE/TYPE BODY,
+procedural increment 2) — the rebuild's source of truth. All sources
+verified live (probe evidence on issue #1077, 2026-12-28).
+
+### B11 — Object and collection types
+
+Given `ALL_TYPES` rows, When collected, Then each appears with its
+typecode; an OBJECT type carries its ordered attributes
+(`ALL_TYPE_ATTRS`: name, type, position) and a COLLECTION type its
+shape (`ALL_COLL_TYPES`: collection kind, upper bound where bounded,
+element type). Deterministic ordering throughout.
+
+### B12 — Domains (23ai)
+
+Given `ALL_DOMAINS` rows, When collected, Then each domain appears with
+its own column structure from `ALL_DOMAIN_COLS` (name, data type,
+nullability, default expression — the domain's definition surface,
+which is exactly what the pinned backend reads) and, when the domain
+declares one, its display expression (`DATA_DISPLAY` — live-verified
+NULL for a plain domain; the field is optional, never fabricated).

@@ -47,3 +47,13 @@ Live cases gate on `SIGNALS_ORACLE_DSN` with the committed fixture applied.
 - Then it carries `structural-catalog` and `procedural-source` areas, each
   passing the digest gate
 - test: TestLive_OracleCollectCommand
+
+## AC-OPC-06 — type DDL verbatim (increment 2, B7)
+
+- Given the fixtures address_t and tag_list_t
+- When CollectProcedural runs
+- Then both appear as object_type "type" with verbatim source
+  containing their definitions ("street" / "varray(10)") and 64-hex
+  digests; the fixture measured_t (member function) additionally
+  appears as object_type "type body" with its verbatim body
+- test: TestLive_OracleTypeDDL
