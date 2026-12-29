@@ -134,6 +134,7 @@ operation running). Every member is gated to PG 14+.
 
 | Query ID | PostgreSQL source | Cadence | Notes |
 |----------|-------------------|---------|-------|
+| `io_timing_flags_v1` | `pg_settings` | 15m | Explicit track_io_timing / track_wal_io_timing state with GUC source — whether pg_stat_io/pg_stat_wal timings are measured (#825) |
 | `pg_stat_io_v1` | `pg_stat_io` | 15m | Per (backend_type, object, context) physical I/O counters (PG 16+); PG 18 column-shape changes normalised |
 | `pg_stat_wal_v1` | `pg_stat_wal` | 15m | Cluster-wide WAL generation, write, sync counters (PG 14+); PG 18 column-shape changes normalised |
 
