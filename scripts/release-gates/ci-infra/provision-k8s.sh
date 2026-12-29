@@ -17,6 +17,7 @@
 # Exit 0 = Helm install came up and /readyz passed; non-zero = failure.
 
 set -euo pipefail
+. "$(dirname "$0")/kind-create-retry.sh"  # #983: bounded kind-create retry
 
 : "${CANDIDATE_IMAGE_DIGEST:?G4 K8s requires CANDIDATE_IMAGE_DIGEST}"
 bash "$(dirname "$0")/../validate-digest.sh" "${CANDIDATE_IMAGE_DIGEST}" image
@@ -45,7 +46,7 @@ on_exit() { local rc=$?; capture_gate_diagnostics g4-k8s "${NS}" signals || true
 trap on_exit EXIT
 
 echo "G4 K8s: create ephemeral kind cluster"
-kind create cluster --name "${CLUSTER}" --wait 120s
+kind_create_with_retry "${CLUSTER}" 120s
 
 echo "G4 K8s: load the EXACT candidate image into the cluster (digest-bound)"
 docker pull "${CANDIDATE_IMAGE_DIGEST}"

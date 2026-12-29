@@ -831,6 +831,16 @@ jobs:
   # #923: regression for the qualification-provisioning diagnostics contract —
   # capture BEFORE cleanup, preserve the original exit code, redact secrets.
   # Exercises the REAL capture-gate-diagnostics.sh helper (no live infra).
+  # #983: bounded kind-create retry — recreate once on transient etcd/
+  # apiserver failure; persistent failure stays bounded and propagates.
+  kind-retry-selftest:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: kind-create retry selftest
+        run: bash scripts/release-gates/ci-infra/kind-create-retry-test.sh
+
   gate-diagnostics-selftest:
     runs-on: ubuntu-24.04
     steps:
@@ -1260,7 +1270,7 @@ jobs:
         run: bash scripts/release-gates/verify-action-pins.sh
 
   ci-gate:
-    needs: [test, verify-action-pins, integration-pg, integration-timescaledb, integration-mysql, integration-mariadb, integration-clickhouse, integration-clickhouse-replicated, integration-singlestore, built-image-smoke, security-scan, g3-verifier-negatives, g3-producer-verifier-compat, integration-mysql-replica-lag, gate-diagnostics-selftest, deploy-resolver-selftest, jkl-export-match-selftest, jkl-clear-exports-selftest, jkl-db-readiness-selftest, qualification-selftest, qualification-orchestration-selftest, promote-authz-negatives-selftest, g5-storage-harness-selftest, g1-inbound-listener-selftest, provision-evidence-selftest, g3-producer-readiness-selftest, g6-upgrade-helpers-selftest, g3-fixture-client-selftest, g3-collect-verb-selftest, g3-matrix-completeness-selftest, g3-replay-regression-selftest, g3-fixture-id-binding-selftest, g6-k8s-pvc-upgrade-selftest, helm-target-engine-render-selftest, helm-heterogeneous-runtime, docker-cleanroom, helm-cleanroom, native-cleanroom, cleanroom-readiness-selftest, premerge-artifact-guard-selftest, staged-chart-retrieval-selftest, chart-promotion-copy-selftest, installer-e2e]
+    needs: [test, verify-action-pins, integration-pg, integration-timescaledb, integration-mysql, integration-mariadb, integration-clickhouse, integration-clickhouse-replicated, integration-singlestore, built-image-smoke, security-scan, g3-verifier-negatives, g3-producer-verifier-compat, integration-mysql-replica-lag, gate-diagnostics-selftest, kind-retry-selftest, deploy-resolver-selftest, jkl-export-match-selftest, jkl-clear-exports-selftest, jkl-db-readiness-selftest, qualification-selftest, qualification-orchestration-selftest, promote-authz-negatives-selftest, g5-storage-harness-selftest, g1-inbound-listener-selftest, provision-evidence-selftest, g3-producer-readiness-selftest, g6-upgrade-helpers-selftest, g3-fixture-client-selftest, g3-collect-verb-selftest, g3-matrix-completeness-selftest, g3-replay-regression-selftest, g3-fixture-id-binding-selftest, g6-k8s-pvc-upgrade-selftest, helm-target-engine-render-selftest, helm-heterogeneous-runtime, docker-cleanroom, helm-cleanroom, native-cleanroom, cleanroom-readiness-selftest, premerge-artifact-guard-selftest, staged-chart-retrieval-selftest, chart-promotion-copy-selftest, installer-e2e]
     if: always()
     runs-on: ubuntu-24.04
     steps:
@@ -1281,6 +1291,7 @@ jobs:
           RESULT_G3COMPAT: ${{ needs.g3-producer-verifier-compat.result }}
           RESULT_MYSQLREPL: ${{ needs.integration-mysql-replica-lag.result }}
           RESULT_GATEDIAG: ${{ needs.gate-diagnostics-selftest.result }}
+          RESULT_KINDRETRY: ${{ needs.kind-retry-selftest.result }}
           RESULT_DEPLOYRES: ${{ needs.deploy-resolver-selftest.result }}
           RESULT_JKLMATCH: ${{ needs.jkl-export-match-selftest.result }}
           RESULT_JKLCLEAR: ${{ needs.jkl-clear-exports-selftest.result }}
@@ -1329,6 +1340,7 @@ jobs:
             "g3-producer-verifier-compat:$RESULT_G3COMPAT" \
             "integration-mysql-replica-lag:$RESULT_MYSQLREPL" \
             "gate-diagnostics-selftest:$RESULT_GATEDIAG" \
+            "kind-retry-selftest:$RESULT_KINDRETRY" \
             "deploy-resolver-selftest:$RESULT_DEPLOYRES" \
             "jkl-export-match-selftest:$RESULT_JKLMATCH" \
             "jkl-clear-exports-selftest:$RESULT_JKLCLEAR" \

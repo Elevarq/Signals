@@ -41,6 +41,7 @@
 # a real Kubernetes PVC.
 
 set -euo pipefail
+. "$(dirname "$0")/kind-create-retry.sh"  # #983: bounded kind-create retry
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Reuse the #945 preservation oracle + pinned historical digests. provision-g6-
@@ -121,7 +122,7 @@ on_exit() {
 trap on_exit EXIT
 
 echo "###### G6 KUBERNETES-PVC populated-upgrade acceptance vs ${CANDIDATE_IMAGE_DIGEST} ######"
-kind create cluster --name "${CLUSTER}" --wait 120s
+kind_create_with_retry "${CLUSTER}" 120s
 
 # load_image REF@DIGEST LOCALTAG — pull a digest-pinned image on the host and load it
 # into the kind node under a stable local tag (so the chart can reference it with
