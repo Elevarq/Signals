@@ -117,6 +117,27 @@ func CollectConfiguration(ctx context.Context, cfg Config) (*migrationsnapshot.C
 		area.Server.Parameters = append(area.Server.Parameters, facts...)
 	}
 
+	// B5 (increment 2) — datafile layout under the documented grant; a
+	// missing grant is a named gap while the rest stands.
+	if dfRows, err := db.QueryContext(ctx,
+		`select tablespace_name, file_name, bytes from dba_data_files order by tablespace_name, file_name`); err != nil {
+		if area.StatusDetail == "" {
+			area.StatusDetail = "datafiles unavailable: " + err.Error()
+		}
+	} else {
+		for dfRows.Next() {
+			var d migrationsnapshot.Device
+			if err := dfRows.Scan(&d.Name, &d.PhysicalName, &d.SizeBytes); err != nil {
+				_ = dfRows.Close()
+				area.Status = migrationsnapshot.StatusUnavailable
+				area.StatusDetail = fmt.Sprintf("datafiles scan: %v", err)
+				return area, nil
+			}
+			area.Devices = append(area.Devices, d)
+		}
+		_ = dfRows.Close()
+	}
+
 	// B4 — allow-listed v$parameter values (same grant family as B1).
 	for _, name := range oracleParameterAllowList {
 		var value string

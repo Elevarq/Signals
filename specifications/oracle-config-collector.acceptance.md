@@ -50,3 +50,12 @@
 - Then it carries a configuration-environment area with schema_version
   configuration-environment.v1, digest and item_count
 - test: TestLive_OracleCollectCommand (extended)
+
+
+## AC-OCC-07 — datafile layout (increment 2, B5)
+
+- Given the committed DBA_DATA_FILES grant
+- When CollectConfiguration runs
+- Then the devices list contains the USERS tablespace datafile with a
+  non-empty path and size_bytes > 0
+- test: TestLive_OracleConfiguration (extended)

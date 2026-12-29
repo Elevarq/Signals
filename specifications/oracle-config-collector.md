@@ -43,7 +43,7 @@ In scope (increment 1):
   block size also lands in the shared page_size field) (B4).
 
 Out of scope (later increments): per-PDB option enumeration,
-tablespace/datafile sizes, init-parameter full dumps, CDB$ROOT
+init-parameter full dumps, CDB$ROOT
 traversal.
 
 ## Behaviors
@@ -94,3 +94,13 @@ text value; a missing grant on v$parameter follows B1's gap handling.
 |---|---|
 | NLS set unreadable | Area `unavailable` with the error (identity-critical) |
 | v$ grant missing | Facts absent; detail names the ORA error; area stays collected (B1) |
+
+
+## Increment 2 — datafile layout (#1077/#1098 parity)
+
+### B5 — Datafiles as devices
+
+Given `DBA_DATA_FILES` under the documented grant, When collected, Then
+each datafile appears in the shared devices list (name = tablespace,
+physical_name = file path, size_bytes); a missing grant is a named gap
+in the area detail while the rest stands (same B1 semantics).

@@ -3,7 +3,9 @@ package oracle
 import (
 	"context"
 	"database/sql"
+
 	"errors"
+	go_ora "github.com/sijms/go-ora/v2"
 	"os"
 	"sort"
 	"strings"
@@ -12,8 +14,13 @@ import (
 	"github.com/elevarq/signals/internal/migrationsnapshot"
 )
 
-// AC-OWC-01 — capability state + license-free usage evidence.
+// AC-OWC-01 — capability state + license-free usage evidence. The
+// test generates its own tracked DML and flushes the monitoring info
+// (fixture work under the ceremony's ANALYZE ANY grant — stats
+// gathering clears ALL_TAB_MODIFICATIONS, proven live, so committed
+// fixture DML is volatile; the COLLECTOR never writes or flushes).
 func TestLive_OracleWorkload(t *testing.T) {
+	warmTrackedDML(t)
 	area, err := CollectWorkload(context.Background(), liveCfg(t, "ELEVARQ_MIGRATION"))
 	if err != nil {
 		t.Fatalf("collect: %v", err)
@@ -50,6 +57,7 @@ func TestLive_OracleWorkload(t *testing.T) {
 
 // AC-OWC-02 — capability gap named; license-free collection proceeds.
 func TestLive_OracleWorkloadCapabilityGap(t *testing.T) {
+	warmTrackedDML(t)
 	orig := readPackAccess
 	readPackAccess = func(ctx context.Context, db *sql.DB) (string, error) {
 		return "", errors.New("v$parameter: ORA-00942 injected")
@@ -84,5 +92,27 @@ func TestOracleWorkloadLicensingBoundary(t *testing.T) {
 		if strings.Contains(upper, banned) {
 			t.Fatalf("licensed/deferred surface %q must not appear in the collector (B3)", banned)
 		}
+	}
+}
+
+// warmTrackedDML performs fixture DML on profile_keyless and flushes
+// the monitoring info so ALL_TAB_MODIFICATIONS carries fresh rows.
+func warmTrackedDML(t *testing.T) {
+	t.Helper()
+	cfg := liveCfg(t, "ELEVARQ_MIGRATION")
+	conn := go_ora.BuildUrl(cfg.Host, cfg.Port, cfg.Service, cfg.User, cfg.Password, nil)
+	db, err := sql.Open("oracle", conn)
+	if err != nil {
+		t.Fatalf("warm connect: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.Exec(`insert into profile_keyless values (99, 'w')`); err != nil {
+		t.Fatalf("warm insert: %v", err)
+	}
+	if _, err := db.Exec(`delete from profile_keyless where a = 99`); err != nil {
+		t.Fatalf("warm delete: %v", err)
+	}
+	if _, err := db.Exec(`begin dbms_stats.flush_database_monitoring_info; end;`); err != nil {
+		t.Fatalf("warm flush (needs the ceremony ANALYZE ANY grant): %v", err)
 	}
 }

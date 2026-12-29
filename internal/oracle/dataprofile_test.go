@@ -2,6 +2,9 @@ package oracle
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/elevarq/signals/internal/migrationsnapshot"
@@ -80,5 +83,54 @@ func TestLive_OracleDataProfileScopes(t *testing.T) {
 	}
 	if fixture == nil || fixture.Status != migrationsnapshot.StatusCollected || len(fixture.Tables) == 0 {
 		t.Fatalf("fixture scope must still collect: %+v", fixture)
+	}
+}
+
+// AC-ODP-06 — cross-schema sizes: only DBA_SEGMENTS can satisfy this.
+func TestLive_OracleDataProfileCrossSchema(t *testing.T) {
+	area, err := CollectDataProfile(context.Background(), liveCfg(t, "ELEVARQ_AUX"))
+	if err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	if len(area.Databases) != 1 || area.Databases[0].Status != migrationsnapshot.StatusCollected {
+		t.Fatalf("aux scope = %+v", area.Databases)
+	}
+	var aux *migrationsnapshot.TableProfile
+	for i := range area.Databases[0].Tables {
+		if area.Databases[0].Tables[i].Name == "AUX_SIZED" {
+			aux = &area.Databases[0].Tables[i]
+		}
+	}
+	if aux == nil || aux.RowCount != 1 {
+		t.Fatalf("AUX_SIZED = %+v (apply the ceremony fixture)", aux)
+	}
+	if aux.SizeBytes <= 0 {
+		t.Fatalf("AUX_SIZED size_bytes = %d — cross-schema sizing requires DBA_SEGMENTS", aux.SizeBytes)
+	}
+	if strings.Contains(area.Databases[0].StatusDetail, "fallback") {
+		t.Fatalf("no fallback note under the grant: %q", area.Databases[0].StatusDetail)
+	}
+}
+
+// AC-ODP-07 — the sizing fallback is named, never silent.
+func TestLive_OracleDataProfileSizeFallback(t *testing.T) {
+	orig := readSegmentSizes
+	readSegmentSizes = func(ctx context.Context, db *sql.DB, schema string) (map[string]int64, error) {
+		return nil, errors.New("dba_segments: ORA-00942 injected")
+	}
+	defer func() { readSegmentSizes = orig }()
+
+	area, err := CollectDataProfile(context.Background(), liveCfg(t, "ELEVARQ_MIGRATION"))
+	if err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	d := area.Databases[0]
+	if !strings.Contains(d.StatusDetail, "USER_SEGMENTS fallback") {
+		t.Fatalf("scope detail must NAME the fallback, got %q", d.StatusDetail)
+	}
+	for _, tb := range d.Tables {
+		if tb.Name == "PATIENTS" && tb.SizeBytes <= 0 {
+			t.Fatalf("own-schema sizes must still come from USER_SEGMENTS: %+v", tb)
+		}
 	}
 }

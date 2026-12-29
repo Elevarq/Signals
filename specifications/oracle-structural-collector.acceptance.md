@@ -160,3 +160,14 @@ Live cases gate on `SIGNALS_ORACLE_DSN` (go-ora URL for the dev container's
   NO display expression (plain domains carry none — live-verified; an
   invented value would be fabrication)
 - test: TestLive_OracleTypesAndDomains
+
+## AC-OSC-17 — identity generation detail (increment 6, B13)
+
+- Given patients.patient_id (GENERATED ALWAYS) and
+  admissions.admission_id (BY DEFAULT) from the committed fixture
+- When the structural collector runs
+- Then patient_id carries identity_generation ALWAYS and an
+  identity_options string containing "START WITH: 1"; admission_id
+  carries BY DEFAULT; a non-identity column (patients.mrn) carries
+  neither field
+- test: TestLive_OracleIdentityDetail

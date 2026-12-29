@@ -22,6 +22,28 @@ import (
 // names interpolated into the count statements (B1).
 var oracleIdent = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_$#]*$`)
 
+// readSegmentSizes is the grant-gated sizing seam (#1077 parity;
+// fault-injectable in AC-ODP-07): table segment bytes for any schema
+// via DBA_SEGMENTS under the documented ceremony grant.
+var readSegmentSizes = func(ctx context.Context, db *sql.DB, schema string) (map[string]int64, error) {
+	rows, err := db.QueryContext(ctx,
+		`select segment_name, bytes from dba_segments where owner = :1 and segment_type = 'TABLE'`, schema)
+	if err != nil {
+		return nil, fmt.Errorf("dba_segments: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := map[string]int64{}
+	for rows.Next() {
+		var name string
+		var bytes int64
+		if err := rows.Scan(&name, &bytes); err != nil {
+			return nil, fmt.Errorf("dba_segments scan: %w", err)
+		}
+		out[name] = bytes
+	}
+	return out, nil
+}
+
 // CollectDataProfile collects the data-profile area.
 func CollectDataProfile(ctx context.Context, cfg Config) (*migrationsnapshot.DataProfileArea, error) {
 	if cfg.Host == "" || cfg.Service == "" || cfg.User == "" || len(cfg.Schemas) == 0 {
@@ -56,11 +78,13 @@ func CollectDataProfile(ctx context.Context, cfg Config) (*migrationsnapshot.Dat
 			scope.Status = migrationsnapshot.StatusUnavailable
 			scope.StatusDetail = "oracle-maintained schema is excluded"
 		default:
-			if tabs, err := collectOracleProfiles(ctx, db, schema, strings.EqualFold(schema, cfg.User)); err != nil {
+			tabs, sizeNote, err := collectOracleProfiles(ctx, db, schema, strings.EqualFold(schema, cfg.User))
+			if err != nil {
 				scope.Status = classifyOracleProfileErr(err)
 				scope.StatusDetail = err.Error()
 			} else {
 				scope.Tables = tabs
+				scope.StatusDetail = sizeNote
 			}
 		}
 		area.Databases = append(area.Databases, scope)
@@ -77,9 +101,10 @@ func classifyOracleProfileErr(err error) migrationsnapshot.AreaStatus {
 	return migrationsnapshot.StatusUnavailable
 }
 
-// collectOracleProfiles reads B1-B3 for one schema. ownSchema gates the
-// USER_SEGMENTS size read (B2).
-func collectOracleProfiles(ctx context.Context, db *sql.DB, schema string, ownSchema bool) ([]migrationsnapshot.TableProfile, error) {
+// collectOracleProfiles reads B1-B3 for one schema. Sizes come from
+// DBA_SEGMENTS under the ceremony grant; the own-schema USER_SEGMENTS
+// path is the NAMED fallback (#1077 parity, AC-ODP-07 — never silent).
+func collectOracleProfiles(ctx context.Context, db *sql.DB, schema string, ownSchema bool) ([]migrationsnapshot.TableProfile, string, error) {
 	// B1 statistics facts (verbatim, nullable) + B3 keyless inputs in
 	// one dictionary pass.
 	rows, err := db.QueryContext(ctx, `
@@ -91,7 +116,7 @@ select t.table_name, t.num_rows, t.blocks, t.avg_row_len,
            where i.table_owner = t.owner and i.table_name = t.table_name and i.uniqueness = 'UNIQUE')
 from all_tables t where t.owner = :1 order by t.table_name`, schema)
 	if err != nil {
-		return nil, fmt.Errorf("all_tables: %w", err)
+		return nil, "", fmt.Errorf("all_tables: %w", err)
 	}
 	var out []migrationsnapshot.TableProfile
 	for rows.Next() {
@@ -101,7 +126,7 @@ from all_tables t where t.owner = :1 order by t.table_name`, schema)
 		var keys int
 		if err := rows.Scan(&p.Name, &p.StatNumRows, &p.StatBlocks, &avgLen, &analyzed, &keys); err != nil {
 			_ = rows.Close()
-			return nil, fmt.Errorf("all_tables scan: %w", err)
+			return nil, "", fmt.Errorf("all_tables scan: %w", err)
 		}
 		if avgLen != nil {
 			p.AvgRowLength = int(*avgLen)
@@ -113,28 +138,35 @@ from all_tables t where t.owner = :1 order by t.table_name`, schema)
 		out = append(out, p)
 	}
 	if err := rows.Close(); err != nil {
-		return nil, fmt.Errorf("all_tables close: %w", err)
+		return nil, "", fmt.Errorf("all_tables close: %w", err)
 	}
 
-	// B2 — own-schema segment bytes (cross-schema needs DBA_SEGMENTS;
-	// deferred with reason in-spec).
-	sizes := map[string]int64{}
-	if ownSchema {
-		srows, err := db.QueryContext(ctx,
-			`select segment_name, bytes from user_segments where segment_type = 'TABLE'`)
-		if err != nil {
-			return nil, fmt.Errorf("user_segments: %w", err)
-		}
-		for srows.Next() {
-			var name string
-			var bytes int64
-			if err := srows.Scan(&name, &bytes); err != nil {
-				_ = srows.Close()
-				return nil, fmt.Errorf("user_segments scan: %w", err)
+	// B2 — segment bytes from DBA_SEGMENTS under the ceremony grant;
+	// own-schema USER_SEGMENTS is the NAMED fallback, never silent.
+	sizeNote := ""
+	sizes, err := readSegmentSizes(ctx, db, schema)
+	if err != nil {
+		sizes = map[string]int64{}
+		if ownSchema {
+			sizeNote = "sizes via USER_SEGMENTS fallback: " + err.Error()
+			srows, ferr := db.QueryContext(ctx,
+				`select segment_name, bytes from user_segments where segment_type = 'TABLE'`)
+			if ferr != nil {
+				return nil, "", fmt.Errorf("user_segments fallback: %w", ferr)
 			}
-			sizes[name] = bytes
+			for srows.Next() {
+				var name string
+				var bytes int64
+				if err := srows.Scan(&name, &bytes); err != nil {
+					_ = srows.Close()
+					return nil, "", fmt.Errorf("user_segments scan: %w", err)
+				}
+				sizes[name] = bytes
+			}
+			_ = srows.Close()
+		} else {
+			sizeNote = "sizes unavailable (no DBA_SEGMENTS grant, not the connected schema): " + err.Error()
 		}
-		_ = srows.Close()
 	}
 
 	// B1 — the exact count, one count(*) per table. Names come from the
@@ -143,16 +175,16 @@ from all_tables t where t.owner = :1 order by t.table_name`, schema)
 	// interpolated).
 	for i := range out {
 		if !oracleIdent.MatchString(schema) || !oracleIdent.MatchString(out[i].Name) {
-			return nil, fmt.Errorf("table %q: name not collectable (unsupported identifier)", out[i].Name)
+			return nil, "", fmt.Errorf("table %q: name not collectable (unsupported identifier)", out[i].Name)
 		}
 		var n int64
 		// nosemgrep: go.lang.security.audit.database.string-formatted-query.string-formatted-query -- identifiers are dictionary-sourced AND gated by oracleIdent immediately above; bind variables cannot name objects
 		q := fmt.Sprintf(`select count(*) from %s."%s"`, schema, out[i].Name)
 		if err := db.QueryRowContext(ctx, q).Scan(&n); err != nil {
-			return nil, fmt.Errorf("count %s: %w", out[i].Name, err)
+			return nil, "", fmt.Errorf("count %s: %w", out[i].Name, err)
 		}
 		out[i].RowCount = n
 		out[i].SizeBytes = sizes[out[i].Name]
 	}
-	return out, nil
+	return out, sizeNote, nil
 }

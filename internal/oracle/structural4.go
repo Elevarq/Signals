@@ -12,8 +12,43 @@ import (
 )
 
 // enrichSchemaTypes collects the user-defined type and domain facts for
-// one collected schema scope.
+// one collected schema scope, plus the identity generation detail
+// (increment 6, B13).
 func enrichSchemaTypes(db *sql.DB, schema string, scope *migrationsnapshot.Database) error {
+	// B13 — identity generation detail, verbatim (the backend's
+	// sequence-rebuild read).
+	idRows, err := db.Query(`select table_name, column_name, generation_type, identity_options
+from all_tab_identity_cols where owner = :1`, schema)
+	if err != nil {
+		return err
+	}
+	type identKey struct{ table, column string }
+	idents := map[identKey][2]string{}
+	for idRows.Next() {
+		var table, column, gen string
+		var opts *string
+		if err := idRows.Scan(&table, &column, &gen, &opts); err != nil {
+			_ = idRows.Close()
+			return err
+		}
+		o := ""
+		if opts != nil {
+			o = *opts
+		}
+		idents[identKey{table, column}] = [2]string{gen, o}
+	}
+	if err := idRows.Close(); err != nil {
+		return err
+	}
+	for ti := range scope.Tables {
+		for ci := range scope.Tables[ti].Columns {
+			if v, ok := idents[identKey{scope.Tables[ti].Name, scope.Tables[ti].Columns[ci].Name}]; ok {
+				scope.Tables[ti].Columns[ci].IdentityGeneration = v[0]
+				scope.Tables[ti].Columns[ci].IdentityOptions = v[1]
+			}
+		}
+	}
+
 	// B11 — object types with ordered attributes.
 	rows, err := db.Query(`select type_name, typecode from all_types where owner = :1 order by type_name`, schema)
 	if err != nil {

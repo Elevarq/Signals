@@ -73,6 +73,17 @@ func TestLive_OracleConfiguration(t *testing.T) {
 	if byName["db_block_size"].TextValue == "" || area.Server.PageSize <= 0 {
 		t.Fatalf("db_block_size/page_size = %+v / %d", byName["db_block_size"], area.Server.PageSize)
 	}
+
+	// AC-OCC-07 — datafile layout under the committed grant.
+	users := false
+	for _, dev := range area.Devices {
+		if dev.Name == "USERS" && dev.PhysicalName != "" && dev.SizeBytes > 0 {
+			users = true
+		}
+	}
+	if !users {
+		t.Fatalf("USERS tablespace datafile missing from devices: %+v", area.Devices)
+	}
 }
 
 // AC-OCC-04 — a missing v$ grant is a named gap; the NLS core stands.

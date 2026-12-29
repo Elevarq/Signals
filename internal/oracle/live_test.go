@@ -594,3 +594,40 @@ func TestLive_OracleTypeDDL(t *testing.T) {
 		t.Fatal("MEASURED_T type body missing as object_type \"type body\"")
 	}
 }
+
+// AC-OSC-17 — increment 6 (#1077/#1098): identity generation detail.
+func TestLive_OracleIdentityDetail(t *testing.T) {
+	area, _, err := Collect(liveCfg(t, "ELEVARQ_MIGRATION"))
+	if err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	byTable := map[string]*migrationsnapshot.Table{}
+	for i := range area.Databases[0].Tables {
+		byTable[area.Databases[0].Tables[i].Name] = &area.Databases[0].Tables[i]
+	}
+	col := func(table, name string) *migrationsnapshot.Column {
+		tb := byTable[table]
+		if tb == nil {
+			t.Fatalf("table %s missing", table)
+		}
+		for i := range tb.Columns {
+			if tb.Columns[i].Name == name {
+				return &tb.Columns[i]
+			}
+		}
+		t.Fatalf("column %s.%s missing", table, name)
+		return nil
+	}
+	pid := col("PATIENTS", "PATIENT_ID")
+	if pid.IdentityGeneration != "ALWAYS" || !strings.Contains(pid.IdentityOptions, "START WITH: 1") {
+		t.Fatalf("patient_id identity = %q / %q", pid.IdentityGeneration, pid.IdentityOptions)
+	}
+	aid := col("ADMISSIONS", "ADMISSION_ID")
+	if aid.IdentityGeneration != "BY DEFAULT" {
+		t.Fatalf("admission_id identity_generation = %q", aid.IdentityGeneration)
+	}
+	mrn := col("PATIENTS", "MRN")
+	if mrn.IdentityGeneration != "" || mrn.IdentityOptions != "" {
+		t.Fatalf("non-identity column must carry neither field: %+v", mrn)
+	}
+}
