@@ -234,6 +234,15 @@ exact counts + VERBATIM nullable optimizer statistics as distinct facts
 — stat_num_rows/stat_blocks/last_analyzed additive on TableProfile with
 size_bytes from own-schema segments; never conflated with exact counts).
 
+### New area: replication-posture.v1 (2026-12-29, #1133)
+
+The last #1128 child: wal_level + the replication GUC family verbatim,
+slots, publications/subscriptions (a publication under
+wal_level=replica is recorded, not judged — the mismatch IS the
+evidence), the point-in-time standby count, and the method-choice size
+inputs (database size + top relations, names and bytes only). Facts
+only; pg_upgrade-vs-dump-vs-logical is the downstream decision.
+
 ### New area: upgrade-blockers.v1 (2026-12-29, #1132)
 
 The catalog facts pg_upgrade --check and per-major release-note breaks
