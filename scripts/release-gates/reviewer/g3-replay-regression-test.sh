@@ -17,7 +17,12 @@ root="$(cd "${here}/../../.." && pwd)"
 TD="${here}/testdata/g3-replay"
 VERIFY="${here}/g3-verify.py"
 MATRIX="${root}/scripts/release-gates/g3-matrix.sh"
-EXP="${here}/g3-expected.json"
+# GER-R001 (#1165): preserved evidence verifies against its CONTEMPORANEOUS
+# pinned expectations snapshot, never the live contract — evidence frozen in
+# the past can never contain collectors registered afterwards, so the live
+# file would flip historical verdicts on every registry addition. The live
+# g3-expected.json governs fresh qualification only.
+EXP="${TD}/g3-expected.pinned.json"
 QC="${root}/.github/workflows/qualify-candidate.yml"
 
 # shellcheck disable=SC1091
