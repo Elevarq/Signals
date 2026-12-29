@@ -1,7 +1,9 @@
 package oracle
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -365,5 +367,80 @@ func TestLive_OracleSecurityMembershipLimitation(t *testing.T) {
 	}
 	if !strings.Contains(scope.StatusDetail, "memberships") {
 		t.Fatalf("omitted memberships must be named in status detail: %+v", scope)
+	}
+}
+
+// AC-OSC-09 — increment 3 (#1096): the Oracle identity block.
+func TestLive_OracleSourceIdentity(t *testing.T) {
+	cfg := liveCfg(t, "ELEVARQ_MIGRATION")
+	a1, _, err := Collect(cfg)
+	if err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	d1 := a1.Databases[0]
+	if d1.Identity == nil {
+		t.Fatal("identity block missing")
+	}
+	if d1.Identity.EngineDBID <= 0 || d1.Identity.Created == "" || d1.Identity.ServerName != "FREE" {
+		t.Fatalf("identity = %+v", d1.Identity)
+	}
+	if len(d1.Identity.PDBGuid) != 32 {
+		t.Fatalf("pdb_guid = %q, want 32 hex chars", d1.Identity.PDBGuid)
+	}
+	a2, _, err := Collect(cfg)
+	if err != nil {
+		t.Fatalf("collect 2: %v", err)
+	}
+	if a2.Databases[0].Identity == nil || *a1.Databases[0].Identity != *a2.Databases[0].Identity {
+		t.Fatalf("identity not stable: %+v vs %+v", a1.Databases[0].Identity, a2.Databases[0].Identity)
+	}
+}
+
+// AC-OSC-10 — a failed identity read is a named gap; the scope stands.
+func TestLive_OracleSourceIdentityGap(t *testing.T) {
+	orig := readOracleIdentity
+	readOracleIdentity = func(db *sql.DB) (*migrationsnapshot.SourceIdentity, string, error) {
+		return nil, "", errors.New("injected identity failure")
+	}
+	defer func() { readOracleIdentity = orig }()
+
+	area, _, err := Collect(liveCfg(t, "ELEVARQ_MIGRATION"))
+	if err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	d := area.Databases[0]
+	if d.Identity != nil {
+		t.Fatalf("identity must be absent on failure: %+v", d.Identity)
+	}
+	if d.Status != migrationsnapshot.StatusCollected || len(d.Tables) == 0 {
+		t.Fatalf("scope must stay collected with tables: %s / %d", d.Status, len(d.Tables))
+	}
+	if !strings.Contains(d.StatusDetail, "identity") {
+		t.Fatalf("status_detail must name the identity gap, got %q", d.StatusDetail)
+	}
+}
+
+// AC-OSC-11 — partial identity (dbid readable, v$pdbs not) is explicit.
+func TestLive_OracleSourceIdentityPartial(t *testing.T) {
+	orig := readOracleIdentity
+	readOracleIdentity = func(db *sql.DB) (*migrationsnapshot.SourceIdentity, string, error) {
+		return &migrationsnapshot.SourceIdentity{EngineDBID: 42, Created: "2026-01-01T00:00:00", ServerName: "FREE"},
+			"pdb_guid unavailable: ORA-00942 on v$pdbs", nil
+	}
+	defer func() { readOracleIdentity = orig }()
+
+	area, _, err := Collect(liveCfg(t, "ELEVARQ_MIGRATION"))
+	if err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	d := area.Databases[0]
+	if d.Identity == nil || d.Identity.EngineDBID != 42 || d.Identity.PDBGuid != "" {
+		t.Fatalf("partial identity block = %+v", d.Identity)
+	}
+	if d.Status != migrationsnapshot.StatusCollected {
+		t.Fatalf("scope = %s, want collected", d.Status)
+	}
+	if !strings.Contains(d.StatusDetail, "pdb_guid") {
+		t.Fatalf("status_detail must name the pdb_guid gap, got %q", d.StatusDetail)
 	}
 }

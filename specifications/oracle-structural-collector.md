@@ -126,3 +126,22 @@ Read-only dictionary queries only (`ALL_*`/`NLS_DATABASE_PARAMETERS`); no
 customer rows are read. Identifier filters are bind-parameterized, never
 interpolated. Deterministic ordering: schemas, tables, columns sorted by
 name/position before serialization.
+
+## Increment 3 — stable per-database source identity (#1096)
+
+The Oracle half of the #1096 identity block (contract field shared with
+ASE): schema scopes carry `identity` with `engine_db_id`
+(`V$DATABASE.DBID`), `created` (`v$database.created`, engine-local wall
+clock, no timezone invented), `server_name` (the database name) and the
+additive `pdb_guid` (`V$PDBS.GUID` — the multitenant-stable identity).
+Reads are grant-gated (ceremony: scripts/dev/oracle-fixture-config.sql,
+AS SYSDBA; live-verified: v$pdbs needs its own grant).
+
+### B7 — Identity block with named gaps
+
+Given the grants, When collected, Then every collected schema scope
+carries the identity block. Given v$database unreadable, Then the block
+is ABSENT and the scope's status_detail names the gap while the scope
+stays collected. Given dbid readable but v$pdbs unreadable, Then the
+block is PRESENT without pdb_guid and the gap is named — partial
+identity is explicit, never silent.

@@ -87,3 +87,31 @@ Live cases gate on `SIGNALS_ORACLE_DSN` (go-ora URL for the dev container's
 - Then the scope's sequences carry `VISIT_SEQ` with increment 10, cache
   20 and a last_number; no `ISEQ$$` identity-backing sequences appear
 - test: TestLive_OracleSequences
+
+## AC-OSC-09 — identity block (increment 3, B7, #1096)
+
+- Given FREEPDB1 with the committed grants
+- When the structural collector runs for ELEVARQ_MIGRATION
+- Then the scope carries identity with engine_db_id > 0, a non-empty
+  created timestamp, server_name FREE, and a 32-hex pdb_guid; two
+  collections yield identical identity blocks
+- test: TestLive_OracleSourceIdentity
+
+## AC-OSC-10 — identity gaps are named (increment 3, B7, failure)
+
+- Given a fault-injected v$database failure (identity seam; the rest
+  of the collection is live)
+- When the structural collector runs
+- Then the scope has no identity block, stays collected with tables,
+  and status_detail names the identity gap
+- test: TestLive_OracleSourceIdentityGap
+
+## AC-OSC-11 — partial identity is explicit (increment 3, B7, failure)
+
+- Given a readable v$database but an unreadable v$pdbs (seam-injected
+  partial result: identity without guid + a gap detail)
+- When the structural collector runs
+- Then the scope's identity block is PRESENT with engine_db_id and no
+  pdb_guid, the scope stays collected, and status_detail names the
+  pdb_guid gap
+- test: TestLive_OracleSourceIdentityPartial
