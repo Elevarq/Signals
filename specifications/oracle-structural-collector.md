@@ -145,3 +145,25 @@ is ABSENT and the scope's status_detail names the gap while the scope
 stays collected. Given dbid readable but v$pdbs unreadable, Then the
 block is PRESENT without pdb_guid and the gap is named — partial
 identity is explicit, never silent.
+
+## Increment 4 — materialized views, synonyms, comments (#1077, #1098 parity)
+
+Backend reads per the Oracle parity matrix, closing three MISSING rows.
+All sources verified live (probe evidence on issue #1077, 2026-12-28).
+
+### B8 — Materialized views verbatim
+
+Given `ALL_MVIEWS` rows, When collected, Then each appears with its
+verbatim query (LONG column, read whole like ALL_VIEWS.TEXT), digest,
+and the refresh facts (refresh_mode, refresh_method, build_mode).
+
+### B9 — Synonyms
+
+Given `ALL_SYNONYMS` rows, When collected, Then each appears as name ->
+target (owner, table, optional db_link), deterministically ordered.
+
+### B10 — Comments verbatim
+
+Given `ALL_TAB_COMMENTS`/`ALL_COL_COMMENTS` rows with non-null text,
+When collected, Then the table and its columns carry the verbatim
+comments; objects without comments carry none (omitempty).
