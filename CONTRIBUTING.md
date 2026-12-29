@@ -105,3 +105,11 @@ New contributors are added there as their first pull request is merged.
 
 By contributing to Elevarq Signals, you agree that your contributions will be
 licensed under the BSD-3-Clause license.
+
+## Development environment
+
+The clean development-environment policy — verified authoritative main,
+temporary per-issue branches via the canonical worktree root, no
+long-lived divergent lines, no stranded unmerged commits, releases only
+from an authorized main SHA — is versioned at
+[docs/development.md](docs/development.md). New sessions start there.
