@@ -232,3 +232,35 @@ provider and requests no password file.
 
 test: TestCustomerFacadeRejectsAmbiguity, TestCustomerFacadeRawRefs,
 TestCustomerFacadeAdvancedAuthOverridesExplicitRef
+
+---
+
+### TC-CCF-14 — label is the preferred identity spelling (alias of name)
+
+**Rules** CCF-R011, CCF-R003, CCF-R004.
+
+Load a config using `label:` for an entry (no `name:`): the target's
+`Name`, default credential reference (`password_file` path), and plan are
+BYTE-IDENTICAL to the same config spelled with `name:` — changing only the
+key preserves the same target, saved default credential reference, explicit
+`credential:` override, and install plan. Two entries on different hosts
+with the SAME `database` but distinct labels both load; duplicate effective
+identities are rejected regardless of spelling mix (one `label`, one `name`,
+same value → duplicate error).
+
+test: TestCustomerFacadeLabelAliasesName, TestCustomerFacadeLabelDistinctSameDatabase
+
+---
+
+### TC-CCF-15 — both keys together rejected; neither still missing-identity (failure)
+
+**Rules** CCF-R011, CCF-R006.
+
+An entry with BOTH `label:` and `name:` is a hard load error whose message
+names both keys and the correction (set `label`, drop `name`), identifying
+the label as the Workbench identity distinct from `database`. An entry with
+neither key still fails with the existing missing-identity error. Unknown
+keys stay rejected (strict decoding unchanged); `label` values are validated
+with the same token rules as `name`.
+
+test: TestCustomerFacadeLabelAndNameConflict, TestCustomerFacadeLabelValidation
