@@ -39,4 +39,25 @@
   when: the G4 install and G5 storage gates run
   then: each exits non-zero (fail closed, never a pass)
   test: TestReleaseGate_InstallStorageFailClosed
+
+- id: AC-RAG-06            # normal — canonical inventory anchored in the spec
+  ref: [RAG-R007]
+  given: the gate-inventory block in release-acceptance-gates.md and the real workflows
+  when: the enforcement audit derives both canonical sets from the spec block
+  then: spec == MANDATORY_GATES and every merge acceptance is a ci.yml job + ci-gate dependency
+  test: TestGateInventoryDeclaredInSpec, TestReleaseEnforcementContract
+
+- id: AC-RAG-07            # failure — missing/malformed/empty inventory fails closed
+  ref: [RAG-R007, RAG-R003]
+  given: a spec with no gate-inventory block, an unterminated block, a missing or empty key, an unknown key, or a duplicate key
+  when: the inventory is parsed
+  then: parsing errors (never a silently-empty canonical set) and the enforcement audit fails loudly
+  test: TestGateInventoryParserFailsClosed
+
+- id: AC-RAG-08            # invalid — one-sided drift in either direction reds the audit
+  ref: [RAG-R007, RAG-R005]
+  given: a gate removed from the spec block but not MANDATORY_GATES, or vice versa
+  when: the enforcement audit runs
+  then: the audit fails (unexpected gate / missing required gate); a two-sided deletion requires a visible spec edit
+  test: TestReleaseEnforcementContract (mutation-verified both directions, #982)
 ```

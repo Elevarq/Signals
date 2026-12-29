@@ -29,19 +29,19 @@ import (
 // Updating the contract WITHOUT wiring the enforcement (or vice versa) turns
 // this test red.
 func TestReleaseEnforcementContract(t *testing.T) {
-	// --- Canonical mandatory RELEASE gates (release authorization) ------------
-	// Every entry MUST be in qualify-candidate.yml's MANDATORY_GATES, be emitted
-	// by a gate job, and have that job fanned into the fail-closed aggregator.
-	// G6_PVC (#961), G_HELM_HET (#976/#978) and G_CLEANROOM (#947/#980) are the
-	// recovery additions beyond the base G1–G6.
-	requiredReleaseGates := []string{"G1", "G2", "G3", "G4", "G5", "G6", "G6_PVC", "G_HELM_HET", "G_CLEANROOM"}
-
-	// --- Canonical mandatory PRE-MERGE acceptance jobs ------------------------
-	// Heavy behavioural installs/runtime proofs that MUST block a merge: the
-	// three standalone clean-room installation methods (#947) and the
-	// heterogeneous Helm runtime (#976). Each MUST be a ci.yml job AND a ci-gate
-	// dependency (TestCIGateHasNoHollowDependencies then proves it is aggregated).
-	requiredMergeAcceptance := []string{"docker-cleanroom", "helm-cleanroom", "native-cleanroom", "helm-heterogeneous-runtime"}
+	// --- Canonical sets, derived from the STDD spec (RAG-R007, #982) ----------
+	// The single authoritative declaration is the machine-readable
+	// `gate-inventory` block in specifications/release-acceptance-gates.md.
+	// Deriving both sets from the spec (instead of a hardcoded slice) closes the
+	// two-sided-deletion hole: removing a gate from the workflow AND from a test
+	// slice could pass silently, but removing it from the spec block is a
+	// reviewable, auditable spec change — and any one-sided edit reds this test.
+	//
+	// Every release gate MUST be in qualify-candidate.yml's MANDATORY_GATES, be
+	// emitted by a gate job, and have that job fanned into the fail-closed
+	// aggregator. Every merge acceptance MUST be a ci.yml job AND a ci-gate
+	// dependency (TestCIGateHasNoHollowDependencies then proves aggregation).
+	requiredReleaseGates, requiredMergeAcceptance := loadCanonicalGateInventory(t)
 
 	// ---- Release side: qualify-candidate.yml ---------------------------------
 	qcRaw, err := os.ReadFile("../.github/workflows/qualify-candidate.yml")
@@ -77,7 +77,7 @@ func TestReleaseEnforcementContract(t *testing.T) {
 	}
 	for g := range gotGates {
 		if !wantGates[g] {
-			t.Errorf("qualify-candidate.yml MANDATORY_GATES has unexpected gate %q not in the canonical contract — update requiredReleaseGates or the workflow", g)
+			t.Errorf("qualify-candidate.yml MANDATORY_GATES has unexpected gate %q not in the canonical contract — update the spec gate-inventory block or the workflow (RAG-R007)", g)
 		}
 	}
 
