@@ -79,6 +79,16 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		_, _ = fmt.Fprintf(stderr, "pg-collect: %v\n", err)
 		return 1
 	}
+	ext, err := postgres.CollectExtensions(context.Background(), cfg)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "pg-collect: %v\n", err)
+		return 1
+	}
+	extPayload, extDigest, err := ext.MarshalDeterministic()
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "pg-collect: %v\n", err)
+		return 1
+	}
 	ev := *engineVersion
 	if ev == "" {
 		ev = meta.ServerVersion
@@ -90,10 +100,11 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		ConsistencyPoint: migrationsnapshot.ConsistencyPoint{Mechanism: "none", Reference: "operator-declared", RecordedAt: now},
 		Target:           migrationsnapshot.TargetRef{Name: *dbname, Host: *host, Port: *port, DBName: *dbname},
 	}, map[string]migrationsnapshot.AreaDoc{
-		"structural-catalog": {Status: string(st.Status), SchemaVersion: st.SchemaVersion, Digest: stDigest, ItemCount: st.ItemCount(), Payload: stPayload},
-		"procedural-source":  {Status: string(pr.Status), SchemaVersion: pr.SchemaVersion, Digest: prDigest, ItemCount: pr.ItemCount(), Payload: prPayload},
-		"security-ownership": {Status: string(sec.Status), SchemaVersion: sec.SchemaVersion, Digest: secDigest, ItemCount: sec.ItemCount(), Payload: secPayload},
-		"collation-locale":   {Status: string(coll.Status), SchemaVersion: coll.SchemaVersion, Digest: collDigest, ItemCount: coll.ItemCount(), Payload: collPayload},
+		"structural-catalog":  {Status: string(st.Status), SchemaVersion: st.SchemaVersion, Digest: stDigest, ItemCount: st.ItemCount(), Payload: stPayload},
+		"procedural-source":   {Status: string(pr.Status), SchemaVersion: pr.SchemaVersion, Digest: prDigest, ItemCount: pr.ItemCount(), Payload: prPayload},
+		"security-ownership":  {Status: string(sec.Status), SchemaVersion: sec.SchemaVersion, Digest: secDigest, ItemCount: sec.ItemCount(), Payload: secPayload},
+		"collation-locale":    {Status: string(coll.Status), SchemaVersion: coll.SchemaVersion, Digest: collDigest, ItemCount: coll.ItemCount(), Payload: collPayload},
+		"extension-inventory": {Status: string(ext.Status), SchemaVersion: ext.SchemaVersion, Digest: extDigest, ItemCount: ext.ItemCount(), Payload: extPayload},
 	})
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "pg-collect: %v\n", err)
