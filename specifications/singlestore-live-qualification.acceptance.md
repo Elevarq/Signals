@@ -187,3 +187,53 @@ PostgreSQL-free green path). The job runs the harness in EXTERNAL mode
 (`SINGLESTORE_QUAL_EXTERNAL=1`) against the pinned Dev Image service container.
 
 **Expected Result:** Pass when `integration-singlestore` is wired into the gate.
+
+---
+
+### TC-SLQ-12: cold fixture recovers via the bounded readiness probe (normal)
+
+**Rule:** SLQ-R011
+
+**Given:** a SingleStore whose authenticated handshake succeeds but whose
+`information_schema` `MV_*` system views error for the first N probe attempts
+(a cold Dev Image), with N below the retry bound.
+
+**When:** `wait_singlestore_mv_ready` runs before the first collection cycle.
+
+**Then:** the probe retries, succeeds once the views warm (both `MV_NODES` and
+`MV_SYSINFO_DISK` answer as `signals_ro`), returns 0, and the qualification
+proceeds; no collector ever ran against the cold views.
+
+**Expected Result:** Pass — recovery within the bound, exactly N+1 attempts.
+
+---
+
+### TC-SLQ-13: immediately-warm fixture probes exactly once (boundary)
+
+**Rule:** SLQ-R011
+
+**Given:** a SingleStore whose `MV_*` views are queryable on the first attempt.
+
+**When:** `wait_singlestore_mv_ready` runs.
+
+**Then:** it returns 0 after a single probe attempt — no spurious retries or
+sleeps on the happy path.
+
+**Expected Result:** Pass with exactly one attempt.
+
+---
+
+### TC-SLQ-14: persistently cold fixture reds the gate loudly (failure)
+
+**Rule:** SLQ-R011
+
+**Given:** a SingleStore whose `MV_*` system views never become queryable.
+
+**When:** `wait_singlestore_mv_ready` exhausts its bounded attempt count.
+
+**Then:** it returns non-zero, surfaces the final probe attempt's diagnostics
+on stderr, and the harness dies before any daemon run — the failure reads as a
+readiness error, never as per-collector `execution_error`s.
+
+**Expected Result:** Fail-loud — non-zero exit, bounded attempts, diagnostics
+present.

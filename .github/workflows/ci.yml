@@ -536,9 +536,19 @@ jobs:
           docker exec -i ${{ job.services.singlestore.id }}
           singlestore -u root -pdev-root-pw < examples/singlestore-init.sql
 
+      - name: Readiness-probe selftest (SLQ-R011)
+        # Stub-driven, millisecond-fast; pins the bounded MV_* readiness gate
+        # and its wiring into the harness (#981).
+        run: bash scripts/singlestore-ready-probe-test.sh
+
       - name: Run the SingleStore live qualification (normal daemon -> exporter)
         # EXTERNAL mode: the service container is already up + seeded, so the
         # harness only builds, drives the real daemon, and verifies.
+        env:
+          # SLQ-R011 (#981): the harness probes the MV_* system views via
+          # docker exec in the service container (the `singlestore` client
+          # ships only inside the Dev Image) before the first collection cycle.
+          SINGLESTORE_CONTAINER: ${{ job.services.singlestore.id }}
         run: SINGLESTORE_QUAL_EXTERNAL=1 bash scripts/singlestore-live-qual.sh all
 
   # Post-build smoke against the BUILT container image (Release Protocol

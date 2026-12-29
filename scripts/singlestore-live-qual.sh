@@ -59,6 +59,27 @@ trap cleanup EXIT
 
 # shellcheck source=scripts/live-qual-cadence.sh
 source "${REPO_ROOT}/scripts/live-qual-cadence.sh"
+# shellcheck source=scripts/singlestore-ready-probe.sh
+source "${REPO_ROOT}/scripts/singlestore-ready-probe.sh"
+
+# SLQ-R011 (#981): the container holding the `singlestore` client for the
+# readiness probe. EXTERNAL (CI) = the service container id, passed by the
+# workflow as SINGLESTORE_CONTAINER; LOCAL = the dev fixture's container.
+probe_container() {
+  if [ -n "${EXTERNAL}" ]; then
+    [ -n "${SINGLESTORE_CONTAINER:-}" ] \
+      || die "EXTERNAL mode requires SINGLESTORE_CONTAINER (the service container id) for the readiness probe (SLQ-R011)"
+    echo "${SINGLESTORE_CONTAINER}"
+  else
+    echo "${SS_FIXTURE_CONTAINER:-ss-dev-fixture}"
+  fi
+}
+# Probe as the monitoring user the collectors use; MYSQL_PWD, never -p on the
+# argv (#970/#942). The singlestore client ships only inside the image.
+probe_sql() {
+  docker exec -e MYSQL_PWD='signals_ro_pw' "$(probe_container)" \
+    singlestore -u signals_ro -N -e "$1"
+}
 
 wait_health() {
   local waited=0
@@ -75,6 +96,16 @@ say "workdir=${WORK}; external=${EXTERNAL:-no}"
 ( cd "${REPO_ROOT}" && go build -o "${BIN}" ./cmd/signals ) || die "build cmd/signals failed"
 ( cd "${REPO_ROOT}" && go build -o "${CTL}" ./cmd/signalsctl ) || die "build cmd/signalsctl failed"
 say "built the real daemon + signalsctl"
+
+# SLQ-R011 (#981): a cold Dev Image answers SELECT 1 (the health check) while
+# the MV_* cluster-metadata views are still unqueryable — the first collection
+# cycle then fails EVERY collector with execution_error. Gate on the real
+# collector surfaces as signals_ro before any daemon run; a persistently cold
+# fixture reds the gate HERE, loudly, not as a wall of collector errors.
+say "readiness: probing information_schema MV_* views as signals_ro (SLQ-R011)"
+wait_singlestore_mv_ready probe_sql 45 2 \
+  || die "SingleStore system views never became queryable — cold fixture (#981)"
+say "readiness: MV_NODES + MV_SYSINFO_DISK answer as signals_ro"
 
 # --- #583 cadence: multiple short-poll cycles, then a restart (append) --------
 sqlite_count() { sqlite3 "$1" "SELECT COUNT(*) FROM snapshots;" 2>/dev/null || echo 0; }
