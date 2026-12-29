@@ -237,3 +237,53 @@ readiness error, never as per-collector `execution_error`s.
 
 **Expected Result:** Fail-loud — non-zero exit, bounded attempts, diagnostics
 present.
+
+---
+
+### TC-SLQ-15: root password reaches clients via environment only (normal)
+
+**Rule:** SLQ-R012
+
+**Given:** the `integration-singlestore` job in `.github/workflows/ci.yml`,
+with `MYSQL_PWD` set in the service container's `env` map.
+
+**When:** the static guard `TestCISingleStoreNoArgvPassword` parses the job.
+
+**Then:** the service `env` contains `MYSQL_PWD`; the health-cmd and every
+step `run` authenticate as bare `singlestore -u root ...` with no password
+material on any argv.
+
+**Expected Result:** Pass — guard green against the committed workflow.
+
+---
+
+### TC-SLQ-16: client argv password is rejected (invalid)
+
+**Rule:** SLQ-R012
+
+**Given:** a workflow where any `integration-singlestore` command carries
+`-p<password>` on the client argv (the pre-#1162 form).
+
+**When:** the static guard evaluates that content.
+
+**Then:** the guard fails, naming the offending location.
+
+**Expected Result:** Fail — guard red against the historical argv form.
+
+---
+
+### TC-SLQ-17: inline MYSQL_PWD literal in a command string is rejected (failure)
+
+**Rule:** SLQ-R012
+
+**Given:** a workflow where the health-cmd wraps the probe as
+`sh -c 'MYSQL_PWD=<literal> singlestore ...'` or a step injects
+`docker exec -e MYSQL_PWD=<literal>` — the password moved off the client argv
+onto a wrapper argv.
+
+**When:** the static guard evaluates that content.
+
+**Then:** the guard fails: an inline `MYSQL_PWD=` assignment inside a command
+string is argv-visible and is not the environment mechanism SLQ-R012 requires.
+
+**Expected Result:** Fail — guard red against the wrapper-argv form.
