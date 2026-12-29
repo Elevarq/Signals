@@ -43,6 +43,15 @@ type TableProfile struct {
 	// NextIdentity is the engine's reported next identity value for
 	// identity tables (#1098 parity); absent otherwise.
 	NextIdentity int64 `json:"next_identity,omitempty"`
+	// SizeBytes is the segment size where the engine reports one
+	// (Oracle #1082: USER_SEGMENTS, own schema this increment).
+	SizeBytes int64 `json:"size_bytes,omitempty"`
+	// StatNumRows/StatBlocks/LastAnalyzed are optimizer-statistics
+	// facts (Oracle #1082): nullable, statistics-based, never
+	// presented as exact counts (INV-ODP-02).
+	StatNumRows  *int64 `json:"stat_num_rows,omitempty"`
+	StatBlocks   *int64 `json:"stat_blocks,omitempty"`
+	LastAnalyzed string `json:"last_analyzed,omitempty"`
 }
 
 // ItemCount returns the number of table entries across scopes.
