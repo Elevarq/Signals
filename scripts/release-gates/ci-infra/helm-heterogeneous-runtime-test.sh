@@ -145,15 +145,23 @@ spec:
     metadata: { labels: { app: mysql } }
     spec:
       automountServiceAccountToken: false
-      securityContext: { fsGroup: 999 }
+      # The pinned fixture runs as mysql throughout. The Secret is mounted
+      # as individual files, with no certificate symlinks or mode changes.
+      securityContext: { runAsNonRoot: true, runAsUser: 999, runAsGroup: 999, fsGroup: 999 }
       volumes:
         - name: tls
           secret: { secretName: fixture-tls, defaultMode: 0440 }
+        - name: mysql-data
+          emptyDir: {}
       containers:
         - name: mysql
-          image: mysql:8
-          args: ["--ssl-ca=/tls/ca.crt", "--ssl-cert=/tls/server.crt", "--ssl-key=/tls/server.key"]
-          volumeMounts: [{ name: tls, mountPath: /tls, readOnly: true }]
+          image: mysql@sha256:76f0358884cb92d9a086d24e5671c38048d3fef40f2588703d73eb55392d6b69
+          args: ["--ssl-ca=/tls/ca.crt", "--ssl-cert=/tls/server.crt", "--ssl-key=/tls/server.key", "--require-secure-transport=ON"]
+          volumeMounts:
+            - { name: tls, subPath: ca.crt, mountPath: /tls/ca.crt, readOnly: true }
+            - { name: tls, subPath: server.crt, mountPath: /tls/server.crt, readOnly: true }
+            - { name: tls, subPath: server.key, mountPath: /tls/server.key, readOnly: true }
+            - { name: mysql-data, mountPath: /var/lib/mysql }
           env:
             - { name: MYSQL_ROOT_PASSWORD, valueFrom: { secretKeyRef: { name: fixture-admin, key: my } } }
           ports: [ { containerPort: 3306 } ]
@@ -195,29 +203,35 @@ GRANT pg_monitor TO signals;
 CREATE DATABASE analytics;
 SQL
 mypod="$(kubectl -n "$ns" get pod -l app=mysql -o jsonpath='{.items[0].metadata.name}')"
-# The bare mysql Deployment has NO readiness probe, so `rollout status` returns
-# as soon as the container STARTS — but the mysql:8 entrypoint then runs a
-# first-boot init (temporary server, create db/user) during which mysqld is NOT
-# yet accepting connections on 3306. Wait for a real `SELECT 1` to succeed
-# before granting, with a window that covers the full init (observed ~60-90s on
-# a cold node), not a fixed short sleep.
-echo "waiting for mysqld to accept connections, then granting monitoring privileges (SELECT, PROCESS ON *.*) to 'signals'..."
-granted=0
-grant_sql="CREATE USER IF NOT EXISTS 'signals'@'%' IDENTIFIED BY '$mypw' REQUIRE SSL;
-GRANT SELECT, PROCESS ON *.* TO 'signals'@'%';"
-for _ in $(seq 1 40); do
-  # The root password lives in the pod env; the client reads it via MYSQL_PWD so
-  # it never appears on the command line. SQL is piped on stdin (no nested quoting).
-  # SC2016: $MYSQL_ROOT_PASSWORD must expand in the POD's shell, not locally.
+# Rollout alone includes MySQL's temporary bootstrap server. Require an
+# authenticated TCP query over verified TLS before sending any grants.
+mysql_admin() {
   # shellcheck disable=SC2016
-  if printf '%s\n' "$grant_sql" | kubectl -n "$ns" exec -i "$mypod" -c mysql -- \
-      sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot --protocol=TCP -h127.0.0.1' >/dev/null 2>&1; then
-    granted=1; break
+  kubectl -n "$ns" exec -i "$mypod" -c mysql -- sh -ec '
+    for file in /tls/server.crt /tls/ca.crt /tls/server.key; do
+      test -r "$file" || { echo "Unreadable fixture file $file" >&2; exit 1; }
+    done
+    MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot --protocol=TCP -h127.0.0.1 -P3306 \
+      --connect-timeout=3 --ssl-mode=VERIFY_CA --ssl-ca=/tls/ca.crt --batch --skip-column-names'
+}
+ready=0
+for _ in $(seq 1 40); do
+  if [[ $(mysql_admin <<<"SELECT 1" 2>"$work/mysql-readiness") == 1 ]]; then
+    ready=1; break
   fi
   sleep 5
 done
-[ "$granted" -eq 1 ] || { echo "FAIL: could not grant MySQL monitoring privileges (mysqld never accepted a connection)"; kubectl -n "$ns" logs "$mypod" -c mysql --tail=60 || true; exit 1; }
-echo "MySQL monitoring grants applied"
+if [[ $ready != 1 ]]; then
+  echo "FAIL: authenticated MySQL TLS query did not succeed"
+  tail -5 "$work/mysql-readiness"
+  kubectl -n "$ns" logs "$mypod" -c mysql --tail=40 || true
+  exit 1
+fi
+mysql_admin <<SQL
+CREATE USER 'signals'@'%' IDENTIFIED BY '$mypw' REQUIRE SSL;
+GRANT SELECT, PROCESS ON *.* TO 'signals'@'%';
+SQL
+echo "MySQL verified TLS query and monitoring grants succeeded"
 
 # Exercise the documented profile on both paths. An OCI digest pull does
 # not guarantee the filename contains the chart version. Check its metadata.
