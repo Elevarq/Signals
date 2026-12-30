@@ -336,7 +336,7 @@ interrupt() {
   received=$(logs | consume /usr/bin/python3 -c "$checker" --recovery "$read_dir" "$pub" "$baseline" "$active" "$fault_snapshot" "$offline_snapshot")
   actual=$(inventory | awk '{print $1, $2}' | sed "s|$root/||")
   [[ $actual == "$received" ]]
-  actual=$(sudo timeout 20 find "$root" -maxdepth 1 -name '*.tmp' -print)
+  actual=$(sudo timeout 20 find "$root" -mindepth 1 -maxdepth 1 ! \( -type f -name '*.zip' \) -print)
   if [[ -n $actual ]]; then echo "Incomplete transfer remains: $actual" >&2; exit 1; fi
   rm -f "$work/watch" "$work/temp"
   extra="transfer offline alive reconnected clean"

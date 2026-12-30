@@ -122,6 +122,11 @@ class G5(unittest.TestCase):
         self.assertEqual(tally(events(merged, ok)), [(0,1)])
         self.assertEqual(tally(events(fail, ok)), [(1,)])
         self.assertEqual(tally(events(merged, fail)), [])
+        with tempfile.TemporaryDirectory() as folder:
+            partial = Path(folder) / ".unexpected.partial"
+            partial.touch()
+            with self.assertRaisesRegex(ValueError, "unexpected publication"):
+                check["recovery"](events(merged, fail), folder, "key", "", ".export.zip-1.tmp", "a", "b")
         self.assertEqual(tally(events(ok, ok)), [(0,), (1,)])
         self.assertEqual(tally(events(ok, fail)), [(0,)])
         for invalid in (events(), events(merged), events(ok), events(merged, ok, ok),

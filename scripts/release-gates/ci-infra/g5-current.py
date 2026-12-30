@@ -141,7 +141,7 @@ def recovery(log, folder, key, baseline, temp, *snapshots):
             raise ValueError("reported delivery missing after reconnect")
         signed(path, key)
         expected[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
-    if set(expected) != {p.name for p in directory.iterdir() if p.name.endswith(".zip")}:
+    if set(expected) != {p.name for p in directory.iterdir()}:
         raise ValueError("unexpected publication during recovery")
     for name, digest in sorted(expected.items(), key=lambda item: item[1]):
         print(digest, name)
