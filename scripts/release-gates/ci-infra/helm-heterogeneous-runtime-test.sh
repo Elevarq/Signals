@@ -109,6 +109,7 @@ spec:
   template:
     metadata: { labels: { app: pg } }
     spec:
+      automountServiceAccountToken: false
       securityContext: { fsGroup: 999 }
       volumes:
         - name: tls
@@ -143,6 +144,7 @@ spec:
   template:
     metadata: { labels: { app: mysql } }
     spec:
+      automountServiceAccountToken: false
       securityContext: { fsGroup: 999 }
       volumes:
         - name: tls
@@ -163,6 +165,24 @@ apiVersion: v1
 kind: Service
 metadata: { name: mysql }
 spec: { selector: { app: mysql }, ports: [ { port: 3306, targetPort: 3306 } ] }
+---
+# A live database port on an address outside both sets of approved CIDRs.
+apiVersion: v1
+kind: Pod
+metadata: { name: unlisted }
+spec:
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    seccompProfile: { type: RuntimeDefault }
+  containers:
+    - name: control
+      image: busybox:1.37
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities: { drop: ["ALL"] }
+      command: ["sh", "-ec", "echo reachable >/tmp/index.html; exec httpd -f -p 5432 -h /tmp"]
 YAML
 
 echo "waiting for databases to become ready..."
@@ -307,7 +327,11 @@ diag_poll() {
 
 verify_running_image "$ns" "$pod" "$runtime_image" "$SIGNALS_IMAGE"
 verify_policy "$ns" "$rel" "$db_cidrs" "$dns_cidrs"
-verify_denial "$ns" "$pod" "$mypod" "$pg_ip"
+verify_denial "$ns" "$pod" "$mypod" "$pg_ip" 15432
+kubectl -n "$ns" wait --for=condition=Ready pod/unlisted --timeout=60s
+unlisted_ip=$(kubectl -n "$ns" get pod unlisted -o jsonpath='{.status.podIP}')
+[[ -n "$unlisted_ip" && ",$db_cidrs,$dns_cidrs," != *",$unlisted_ip/32,"* ]]
+verify_denial "$ns" "$pod" "$mypod" "$unlisted_ip" 5432
 
 # A startup cycle can race CNI convergence. Require a new successful cycle
 # for every named target after proving actual isolation. Induce no config change.
@@ -354,79 +378,39 @@ fi
 # must FAIL CLOSED (render-fail or a clear runtime rejection), never default. We
 # run each against the SAME chart and require a non-zero result.
 echo "== negative cases (must fail explicitly) =="
-neg_fail=0
+verify_engine_rejection "$chart"
 
-# (n1) invalid engine -> fails `helm template` (schema enum + template fail).
-if helm template neg "$chart" --set target.host=x --set target.engine=cockroach >/dev/null 2>/dev/null; then
-  echo "NEG-FAIL: an unsupported engine (cockroach) rendered successfully — must fail closed"
-  neg_fail=1
-else
-  echo "  OK  invalid engine fails rendering"
-fi
-
-# (n2) unsupported/denylisted target field -> the daemon loader rejects it
-# (CFG-R001 KnownFields). The chart's schema top level is open, so inject the
-# bad key directly into a signals.yaml and load it with the installed binary.
-badcfg="$(mktemp)"
-cat >"$badcfg" <<'YAML'
-env: dev
-targets:
-  - name: t1
-    host: pg
-    bogus_field: nope
+# Keep the negative fixtures isolated even if validation regresses.
+kubectl -n "$ns" create -f - <<'YAML'
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: signals-negative }
+spec:
+  podSelector:
+    matchLabels: { app: signals-negative }
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: neg-badcfg }
+data:
+  signals.yaml: |
+    env: dev
+    targets:
+      - name: t1
+        host: pg
+        bogus_field: nope
 YAML
-kubectl -n "$ns" create configmap neg-badcfg --from-file=signals.yaml="$badcfg" >/dev/null 2>&1 || true
-rm -f "$badcfg"
-# SIGNALS_IMAGE is REQUIRED above (:?), so no staging-tag default here (#991).
+
+# The unsupported key must reach the strict loader. For FC006 use exactly
+# the chart-rendered target, without waiting for an unrelated rollout timeout.
 img="${runtime_image}"
-# Run the installed signals binary against the bad config inside a throwaway pod
-# built from the same image. The daemon validates the config at startup and
-# aborts on a hard error (CFG-R001 KnownFields), so a non-zero exit is the
-# fail-closed behaviour; a zero exit (accepted) is a violation. activeDeadline
-# bounds the pod so a hypothetical accept-and-run cannot hang the test.
-kubectl -n "$ns" run neg-loader --image="$img" --restart=Never \
-  --overrides='{"spec":{"activeDeadlineSeconds":60,"volumes":[{"name":"c","configMap":{"name":"neg-badcfg"}}],"containers":[{"name":"neg-loader","image":"'"$img"'","command":["/usr/local/bin/signals","--config","/etc/signals/signals.yaml"],"volumeMounts":[{"name":"c","mountPath":"/etc/signals"}]}]}}' \
-  >/dev/null 2>&1 || true
-# Wait for the pod to terminate, then inspect its exit code + logs.
-kubectl -n "$ns" wait --for=jsonpath='{.status.phase}'=Failed pod/neg-loader --timeout=70s >/dev/null 2>&1 || \
-  kubectl -n "$ns" wait --for=jsonpath='{.status.phase}'=Succeeded pod/neg-loader --timeout=70s >/dev/null 2>&1 || true
-neg2_phase="$(kubectl -n "$ns" get pod neg-loader -o jsonpath='{.status.phase}' 2>/dev/null || echo Unknown)"
-neg2_logs="$(kubectl -n "$ns" logs neg-loader 2>/dev/null || true)"
-if [ "$neg2_phase" = "Succeeded" ]; then
-  echo "NEG-FAIL: the daemon accepted an unsupported target field (bogus_field) — must reject (CFG-R001)"
-  printf '%s\n' "$neg2_logs"
-  neg_fail=1
-else
-  if printf '%s' "$neg2_logs" | grep -qi 'bogus_field'; then
-    echo "  OK  unsupported target field rejected by the loader, naming the key"
-  else
-    echo "  OK  unsupported target field rejected by the loader (phase=${neg2_phase})"
-  fi
-fi
-kubectl -n "$ns" delete pod neg-loader --ignore-not-found >/dev/null 2>&1 || true
-kubectl -n "$ns" delete configmap neg-badcfg --ignore-not-found >/dev/null 2>&1 || true
-
-# (n3) incompatible auth/TLS: a secret_store target with sslmode weaker than
-# verify-full (FC006) MUST be a hard runtime validation error. `helm install`
-# with --wait fails because the pod's config validation rejects it.
-if helm install neg3 "$chart" -n "$ns" --wait --timeout 90s "${image_args[@]}" \
-     --set env=dev --set persistence.enabled=false \
-     --set target.host=db \
-     --set target.sslmode=require \
-     --set target.authMethod=secret_store \
-     --set target.secretRef=arn:aws:secretsmanager:us-east-1:1:secret:x \
-     >/tmp/neg3.out 2>&1; then
-  echo "NEG-FAIL: secret_store + sslmode require installed cleanly — FC006 requires verify-full"
-  neg_fail=1
-  helm uninstall neg3 -n "$ns" >/dev/null 2>&1 || true
-else
-  echo "  OK  secret_store + sslmode require is rejected (FC006 verify-full)"
-  helm uninstall neg3 -n "$ns" >/dev/null 2>&1 || true
-fi
-
-if [ "$neg_fail" -ne 0 ]; then
-  echo "FAIL: one or more negative cases did not fail closed"
-  exit 1
-fi
+verify_loader_rejection "$ns" neg-loader "$img" neg-badcfg
+helm template neg3 "$chart" -n "$ns" --show-only templates/configmap.yaml \
+  --set env=dev --set target.host=db --set target.sslmode=require \
+  --set target.authMethod=secret_store \
+  --set target.secretRef=arn:aws:secretsmanager:us-east-1:123456789012:secret:synthetic |
+  kubectl -n "$ns" create -f -
+verify_loader_rejection "$ns" neg-auth "$img" neg3-signals-config
 
 echo "PASS: all 3 heterogeneous targets (2 PostgreSQL + 1 MySQL) collected with their configured engines (#976); all negative cases failed closed."

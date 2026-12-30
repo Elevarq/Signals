@@ -315,7 +315,7 @@ targets:
     bogus_field: nope
 `
 	cfg := loadRenderedConfigExpectError(t, bad)
-	if !strings.Contains(strings.ToLower(cfg), "bogus_field") {
+	if !strings.Contains(cfg, `unknown target field "bogus_field"`) {
 		t.Errorf("loader rejection did not name the unsupported field:\n%s", cfg)
 	}
 }
@@ -332,7 +332,7 @@ targets:
     engine: postgresql
     sslmode: require
     authMethod: secret_store
-    secretRef: arn:aws:secretsmanager:us-east-1:1:secret:x
+    secretRef: arn:aws:secretsmanager:us-east-1:123456789012:secret:synthetic
 `)
 	body := configSignalsYAML(renderHelmValues(t, f))
 	cfg := loadRenderedConfig(t, body)
@@ -340,7 +340,7 @@ targets:
 	if err == nil {
 		t.Fatalf("secret_store + sslmode require passed ValidateStrict; FC006 requires verify-full")
 	}
-	if !strings.Contains(strings.ToLower(err.Error()), "verify-full") {
+	if !strings.Contains(err.Error(), `auth_method "secret_store" requires sslmode=verify-full (got "require")`) {
 		t.Errorf("auth/TLS rejection did not require verify-full:\n%v", err)
 	}
 }

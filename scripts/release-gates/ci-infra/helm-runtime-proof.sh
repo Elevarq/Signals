@@ -42,7 +42,7 @@ verify_policy() {
 }
 
 verify_denial() {
-  local ns=$1 pod=$2 observer=$3 url="http://$4:15432/"
+  local ns=$1 pod=$2 observer=$3 url="http://$4:$5/"
   # Bracket the denial with successful fetches of the same endpoint from
   # a different pod. Check for a TCP timeout *inside* the Signals container.
   # An exec failure, invalid image, HTTP error, or absent server cannot pass.
@@ -52,7 +52,70 @@ verify_denial() {
     if result=$(wget -T 4 -O- "$1" 2>&1); then echo "unexpected egress to $1"; exit 1; fi
     echo "$result"
     echo "$result" | grep -Eiq "timed out|timeout"
-  ' _ "$url"
+  ' _ "$url" || return 1
   [[ $(kubectl -n "$ns" exec "$observer" -c observer -- wget -T 5 -qO- "$url") == reachable ]] || return 1
   echo "NetworkPolicy blocked the live control endpoint $url from $pod"
+}
+
+verify_engine_rejection() {
+  local error
+  if error=$(helm template neg "$1" --set target.host=x --set target.engine=cockroach 2>&1); then
+    echo "unsupported engine rendered successfully" >&2
+    return 1
+  fi
+  # Helm 3 and Helm 4 spell the schema field differently.
+  grep -Eq 'target[./]engine|engine "cockroach" is not supported' <<<"$error" ||
+    { echo "unexpected render failure: $error" >&2; return 1; }
+  echo "Unsupported engine rejected at render time"
+}
+
+# A short-lived pod avoids ambiguity about which restart produced the logs.
+# No data volume, API token, database credentials or service account token.
+verify_loader_rejection() {
+  local ns=$1 name=$2 image_ref=$3 configmap=$4 expected logs
+  case "$name" in
+    neg-loader) expected='unknown target field "bogus_field"' ;;
+    neg-auth) expected='auth_method "secret_store" requires sslmode=verify-full (got "require")' ;;
+    *) return 1 ;;
+  esac
+  kubectl -n "$ns" create -f - <<YAML || return 1
+apiVersion: v1
+kind: Pod
+metadata:
+  name: $name
+  labels: { app: signals-negative }
+spec:
+  restartPolicy: Never
+  activeDeadlineSeconds: 60
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    seccompProfile: { type: RuntimeDefault }
+  volumes:
+    - name: config
+      configMap: { name: $configmap }
+  containers:
+    - name: signals
+      image: "$image_ref"
+      imagePullPolicy: IfNotPresent
+      command: ["/usr/local/bin/signals", "--config", "/etc/signals/signals.yaml"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: { drop: ["ALL"] }
+      volumeMounts:
+        - { name: config, mountPath: /etc/signals, readOnly: true }
+YAML
+  kubectl -n "$ns" wait --for=jsonpath='{.status.phase}'=Failed "pod/$name" --timeout=75s || return 1
+  kubectl -n "$ns" get pod "$name" -o json |
+    jq -e --arg image "$image_ref" '
+      .status.phase=="Failed" and .status.reason!="DeadlineExceeded"
+      and [.spec.containers[] | select(.name=="signals") | .image]==[$image]
+      and [.status.containerStatuses[] | select(.name=="signals" and .restartCount==0)
+           | .state.terminated | select(.reason=="Error") | .exitCode]==[1]' >/dev/null || return 1
+  logs=$(kubectl -n "$ns" logs "$name" -c signals) || return 1
+  grep -Fq "$expected" <<<"$logs" ||
+    { echo "$name failed without expected diagnostic: $expected" >&2; return 1; }
+  echo "Verified rejection of $name: $expected"
 }

@@ -50,7 +50,65 @@ policy='{"spec":{"policyTypes":["Ingress","Egress"],"podSelector":{"matchLabels"
            {"to":[{"ipBlock":{"cidr":"dns"}}],"ports":[{"protocol":"UDP","port":53},{"protocol":"TCP","port":53}]}]}}'
 verify_policy ns test db dns
 policy=${policy/3306/null} reject verify_policy ns test db dns
-verify_denial ns s other 10.1.2.3
-control=absent reject verify_denial ns s other 10.1.2.3
-denied_rc=1 reject verify_denial ns s other 10.1.2.3
+verify_denial ns s other 10.1.2.3 15432
+control=absent reject verify_denial ns s other 10.1.2.3 15432
+denied_rc=1 reject verify_denial ns s other 10.1.2.3 15432
 echo 'PASS running identity, live policy and paired control fixtures'
+
+# Both checks must contact the intended URL. A second check of the first
+# endpoint would leave destination restrictions untested.
+kubectl() {
+  [[ "${!#}" == "${expected_url:?}" ]] || return 1
+  case "$*" in
+    *' -c observer -- wget '*) echo reachable ;;
+    *' -c signals -- sh '*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+expected_url=http://10.1.2.3:15432/ verify_denial ns s other 10.1.2.3 15432
+expected_url=http://10.1.2.4:5432/ verify_denial ns s other 10.1.2.4 5432
+
+helm() { echo "${helm_error:?}" >&2; return "${helm_rc:-1}"; }
+helm_error='- target.engine: must be one of postgresql, mysql' verify_engine_rejection chart
+helm_error="at '/target/engine': value must be one of" verify_engine_rejection chart
+helm_error='chart not found' reject verify_engine_rejection chart
+helm_rc=0 helm_error='target.engine' reject verify_engine_rejection chart
+
+kubectl() {
+  case "$*" in
+    '-n ns create -f -')
+      manifest=$(cat)
+      for required in 'automountServiceAccountToken: false' 'restartPolicy: Never' 'runAsNonRoot: true'           'readOnlyRootFilesystem: true' 'allowPrivilegeEscalation: false' 'configMap: { name: fixture }'; do
+        [[ "$manifest" == *"$required"* ]] || return 1
+      done
+      [[ "$manifest" != *persistentVolumeClaim* && "$manifest" != *secretKeyRef* ]] || return 1
+      return "${create_rc:-0}" ;;
+    '-n ns wait '*) return "${wait_rc:-0}" ;;
+    '-n ns get pod '*)
+      jq -n --arg ref "${image:-$ref}" --arg reason "${reason:-}" --arg phase "${phase:-Failed}" --argjson code "${code:-1}" '
+        {spec:{containers:[{name:"signals",image:$ref}]},
+         status:{phase:$phase,reason:$reason,containerStatuses:[{name:"signals",restartCount:0,
+           state:{terminated:{exitCode:$code,reason:"Error"}}}]}}' ;;
+    '-n ns logs '*) echo "$diagnostic"; return "${log_rc:-0}" ;;
+    *) return 1 ;;
+  esac
+}
+unknown='signals: load config: unknown target field "bogus_field"'
+tls='target[0] (default): auth_method "secret_store" requires sslmode=verify-full (got "require")'
+for case_name in neg-loader neg-auth; do
+  diagnostic=$unknown
+  if [[ $case_name == neg-auth ]]; then diagnostic=$tls; fi
+  verify_loader_rejection ns "$case_name" "$ref" fixture
+  create_rc=1 reject verify_loader_rejection ns "$case_name" "$ref" fixture
+  wait_rc=1 reject verify_loader_rejection ns "$case_name" "$ref" fixture
+  reason=DeadlineExceeded reject verify_loader_rejection ns "$case_name" "$ref" fixture
+  phase=Unknown reject verify_loader_rejection ns "$case_name" "$ref" fixture
+  phase=Succeeded reject verify_loader_rejection ns "$case_name" "$ref" fixture
+  code=137 reject verify_loader_rejection ns "$case_name" "$ref" fixture
+  image=wrong reject verify_loader_rejection ns "$case_name" "$ref" fixture
+  log_rc=1 reject verify_loader_rejection ns "$case_name" "$ref" fixture
+  diagnostic='unexpected API timeout' reject verify_loader_rejection ns "$case_name" "$ref" fixture
+done
+diagnostic=$unknown reject verify_loader_rejection ns neg-auth "$ref" fixture
+diagnostic=$tls reject verify_loader_rejection ns neg-loader "$ref" fixture
+echo 'PASS specific engine, strict loader and TLS rejection proofs'

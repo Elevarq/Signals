@@ -37,6 +37,6 @@ CLI is absent).
   ref: [NPE-R001, NPE-R003, HMT-R011]
   given: the documented restricted install with an enforcing CNI
   when: default ports are used for two PostgreSQL targets and MySQL
-  then: all collect, an independently reachable unlisted port is blocked and the running image matches the approved digest
+  then: all collect and the image matches the approved digest. Block a live unlisted port at an allowed address and a live database port at an unlisted address. Confirm both controls from another pod before and after each denial.
   test: helm-heterogeneous-runtime-test.sh
 ```
