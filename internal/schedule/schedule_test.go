@@ -122,3 +122,14 @@ func TestSchedule_NewRejectsInvalid(t *testing.T) {
 		}
 	}
 }
+
+func TestSchedule_LeapDayAcrossCentury(t *testing.T) {
+	s := mustNew(t, Options{Expr: "0 0 29 2 *"})
+	after := time.Date(2096, 2, 29, 0, 0, 0, 0, time.UTC)
+	want := time.Date(2104, 2, 29, 0, 0, 0, 0, time.UTC)
+	if got := s.Next(after); !got.Equal(want) {
+		t.Errorf("next leap day = %v, want %v", got, want)
+	}
+	// With both day fields restricted, cron matches either one.
+	mustNew(t, Options{Expr: "0 0 31 2 1"})
+}

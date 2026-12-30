@@ -62,7 +62,7 @@ traceability note. Covers the POC slice of Elevarq/Signals #548 (identity),
 - **Given** high-sensitivity collection is disabled, **when** the plancache
   collector runs, **then** `QUERY_TEXT` is NULLed in every persisted row while
   other columns survive (redact path).
-- **Given** high-sensitivity collection is disabled, **when** the pipelines
+- **Given** either sensitivity setting, **when** the pipelines
   collector runs, **then** `CONFIG_JSON` is NULLed in every persisted row while
   pipeline name/state/user/time survive (#618 — no connection credentials leave
   the instance).
@@ -81,7 +81,7 @@ traceability note. Covers the POC slice of Elevarq/Signals #548 (identity),
 | **SSC-R002** | A collector whose statement errors records `Err` and does not abort the others (partial collection is captured, not fatal). |
 | **SSC-R003** | With `redactSensitive=true`, each `SensitiveColumns` value is set to nil in every row of that collector's result. |
 | **SSC-R004** | Any collector that selects a query-text column (`QUERY_TEXT`, `INFO`) MUST be `HighSensitivity` with that column in `SensitiveColumns` (query-text handling, #554). |
-| **SSC-R005** | Any collector that selects a secret-bearing config column — currently `CONFIG_JSON` (`PIPELINES`), which can embed connection strings / credentials — MUST be `HighSensitivity` with that column in `SensitiveColumns`. Operational fields (pipeline name/state/user/time) are preserved; only the secret payload is nilled under default collection (#618). |
+| **SSC-R005** | Any collector that selects a secret-bearing config column — currently `CONFIG_JSON` (`PIPELINES`), which can embed connection strings / credentials — MUST be `HighSensitivity` with that column in `SensitiveColumns`. Operational fields (pipeline name/state/user/time) are preserved; only the secret payload is nilled under both sensitivity settings (#618). |
 | **SSC-R006** | A collector needing a privilege beyond the baseline `SELECT, PROCESS` declares it in `ElevatedPrivilege`; `singlestore_mv_events_v1` needs `CLUSTER` (confirmed live) and so degrades to a per-collector skip, not a fault, under the baseline role (see `singlestore-grants.md` SSG-R002/R003). |
 
 ## Invariants

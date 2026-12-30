@@ -2,7 +2,8 @@
 
 image:
   repository: ghcr.io/elevarq/signals
-  tag: "2.0.0-beta.7"
+  # Empty inherits the packaged chart appVersion. Explicit overrides take precedence.
+  tag: ""
   pullPolicy: IfNotPresent
 
 # Database target configuration. Rendered into the mounted signals.yaml
@@ -278,7 +279,7 @@ networkPolicy:
   #   - app.kubernetes.io/name: prometheus
   #   - app.kubernetes.io/name: grafana
   ingressPodSelectors: []
-  # Postgres target CIDRs the daemon is permitted to reach. Use
+  # Database target CIDRs the daemon is permitted to reach. Use
   # /32 for a single host or your cluster's pod-network CIDR for
   # an in-cluster Postgres.
   targetCIDRs:

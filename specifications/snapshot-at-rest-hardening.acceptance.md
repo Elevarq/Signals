@@ -7,6 +7,13 @@ Spec: `snapshot-at-rest-hardening.md`. Tests:
 `internal/export/signkey_test.go` (key resolution + persistence).
 
 ```yaml
+- id: AC-SAR-11
+  ref: [SAR-R002, B2]
+  given: a CLI export to a new, existing, linked or unsafe path
+  when: the server delivers a complete or interrupted response
+  then: publish only complete private files, preserve previous data on failure and refuse symlinks
+  test: TestPrivateCLIExport
+
 - id: AC-SAR-01            # normal — db + sidecars are 0600 after Open
   ref: [SAR-R001, B1]
   given: a fresh Signals store opened with WAL on

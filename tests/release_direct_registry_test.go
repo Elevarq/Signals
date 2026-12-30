@@ -33,6 +33,16 @@ func TestPromoteDirectRegistry(t *testing.T) {
 	if job.Environment != "production" {
 		t.Fatal("direct download requires production approval")
 	}
+	// Until offline release signing is independently qualified, even an
+	// approved production job must stop before credentials or publication.
+	if len(job.Steps) < 2 || !strings.HasPrefix(job.Steps[0].Uses, "actions/checkout@") {
+		t.Fatal("unexpected production entry point")
+	}
+	block := job.Steps[1]
+	if block.If != "" || !strings.Contains(block.Run, "offline release-signing") ||
+		exec.Command("bash", "-e", "-c", block.Run).Run() == nil {
+		t.Fatal("production is open without qualified offline release signing")
+	}
 	var binding, dispatch, verify string
 	var approved, source, role bool
 	for _, step := range job.Steps {
@@ -181,7 +191,7 @@ crane() {
 	const dst = "localhost:5000/elevarq/signals"
 	const customer = "registry.elevarq.com/elevarq/signals"
 	const rel = "2.3.4-beta.1"
-	for _, scenario := range []string{"success", "rejected", "mismatch", "unsafe", "version", "build", "occupied", "sigcopy", "index", "platform", "download", "signature"} {
+	for _, scenario := range []string{"success", "rejected", "mismatch", "unsafe", "version", "build", "occupied", "sigcopy", "index", "platform", "download", "signature", "structure"} {
 		t.Run(scenario, func(t *testing.T) {
 			dir := t.TempDir()
 			input, resolved, version, status, verdict := digest, digest, rel, "SUCCEEDED", "qualified"
@@ -214,9 +224,19 @@ crane() {
 					t.Fatal(err)
 				}
 			}
+			verifier := `#!/bin/bash
+set -eu
+test "$DOCKER_CONFIG" = "$HOME/.docker"
+test "$*" = "registry.elevarq.com/elevarq/signals@$SIGNALS_DIGEST $REL $SRC_SHA $REL"
+echo "structure $*" >> calls
+test "$CASE" != structure
+`
+			if err := os.WriteFile(filepath.Join(dir, "oci-guard"), []byte(verifier), 0700); err != nil {
+				t.Fatal(err)
+			}
 			cmd := exec.Command("bash", "-ec", commands+"\n"+binding+"\n"+dispatch+"\n"+copyScript+"\n"+verify)
 			cmd.Dir = dir
-			cmd.Env = []string{"HOME=" + dir + "/publisher", "DOCKER_CONFIG=" + dir + "/publisher/.docker",
+			cmd.Env = []string{"RUNNER_TEMP=" + dir, "SRC_SHA=" + strings.Repeat("c", 40), "HOME=" + dir + "/publisher", "DOCKER_CONFIG=" + dir + "/publisher/.docker",
 				"REGISTRY_AUTH_FILE=publisher", "DOCKER_AUTH_CONFIG=publisher", "XDG_RUNTIME_DIR=publisher", "XDG_CONFIG_HOME=publisher",
 				"PATH=/usr/bin:/bin", "CASE=" + scenario, "GITHUB_REPOSITORY=Elevarq/Signals", "GITHUB_REF=refs/heads/main", "COPY_ROLE=arn:aws:iam::123456789012:role/fixture",
 				"COPY_PROJECT=fixture-copy", "COPY_REGION=xx-test-1", "AWS_REGION=xx-test-1", "AWS_ACCESS_KEY_ID=fixture", "AWS_SECRET_ACCESS_KEY=fixture", "AWS_SESSION_TOKEN=fixture",
@@ -242,7 +262,7 @@ crane() {
 				}
 			case "success":
 				for _, want := range []string{
-					"codebuild start-build --project-name fixture-copy", "name=SIGNALS_DIGEST,value=" + digest, "name=SIGNALS_VERSION,value=" + rel,
+					"structure " + customer + "@" + digest, "codebuild start-build --project-name fixture-copy", "name=SIGNALS_DIGEST,value=" + digest, "name=SIGNALS_VERSION,value=" + rel,
 					"oras cp --recursive --to-plain-http " + src + "@" + digest + " " + dst,
 					"crane copy --no-clobber " + src + "@" + other + " " + dst + ":sha256-" + strings.Repeat("a", 64) + ".sig",
 					"crane copy --no-clobber " + src + "@" + digest + " " + dst + ":" + rel,

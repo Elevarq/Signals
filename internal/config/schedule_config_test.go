@@ -90,3 +90,17 @@ func TestScheduleConfig_JitterStringParsed(t *testing.T) {
 		t.Errorf("ScheduleJitter = %s, want 90s", cfg.Signals.ScheduleJitter)
 	}
 }
+
+func TestScheduleConfig_RejectsImpossibleDates(t *testing.T) {
+	for _, expr := range []string{"0 0 31 2 *", "30 1 31 4 *"} {
+		for _, jitter := range []time.Duration{0, time.Minute} {
+			cfg := scheduleConfig(func(c *Config) {
+				c.Signals.Schedule = expr
+				c.Signals.ScheduleJitter = jitter
+			})
+			if _, err := ValidateStrict(cfg); err == nil || !strings.Contains(err.Error(), expr) || !strings.Contains(err.Error(), "schedule") {
+				t.Errorf("expected schedule error for %q with jitter %s, got %v", expr, jitter, err)
+			}
+		}
+	}
+}

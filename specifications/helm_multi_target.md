@@ -112,6 +112,22 @@ Output: the `signals.yaml` ConfigMap `targets:` list.
   missing or failed, which the promotion consumer refuses. The release gate MUST
   reuse the same runtime harness as the pre-merge gate (no divergent
   implementation).
+  For FC-HMT-ENGINE require a render error naming the engine field.
+  For FC-HMT-UNKNOWN-FIELD and FC-HMT-AUTH-TLS, run the approved daemon
+  in isolated one-shot pods. Require exit code 1 and the specific loader
+  or TLS error from the terminated container. Infrastructure failure,
+  an elapsed deadline or unrelated validation must fail the gate.
+  `helm-runtime-proof-test.sh` exercises these checks offline.
+
+- HMT-R012 (#477, Ops #94): The packaged chart version and appVersion
+  must match the complete release version, including any prerelease suffix.
+  An empty image.tag selects appVersion. Explicit image references remain
+  supported. TestChartVersionLockstep and TestPackagedImage exercise source
+  values and a newly versioned archive. The HMT-R011 release run must use
+  the digest-pulled archive without a tag override. Verify the public default
+  render and the running container identity against the approved image.
+  Only private registry access may be supplied separately. Exercise the
+  chart's documented restricted install under AC-NPE-05.
 
 ## Invariants
 

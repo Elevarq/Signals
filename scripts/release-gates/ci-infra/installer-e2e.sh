@@ -425,33 +425,25 @@ start_databases() {
 
   # #1040. Only database infrastructure exists at this point. The test
   # extracts the actual grant and Compose commands from the customer guide.
-  # Freeze one internal kit independently of the guide test. The local image
-  # is checked by image ID and is never pushed or presented as a release.
   export SIGNALS_TEST_KIT="${WORK}/standalone"
-  mkdir "${SIGNALS_TEST_KIT}"
-  (
-    cd "${SIGNALS_TEST_KIT}"
-    # CIM-R010 (#1182): the bundle is built from the canonical kit MANIFEST,
-    # never an ad-hoc list — beta.7 shipped without DATABASES.md and
-    # CONFIGURATION.md because assemblers restated the inventory by hand.
-    # CHECKSUMS.txt coverage comes from the same read, so every member is
-    # integrity-covered.
-    # `|| [ -n ... ]` keeps a final unterminated MANIFEST line from being
-    # silently dropped (read -r returns non-zero on it, so the last member
-    # would vanish from both the bundle and its checksum).
-    while IFS= read -r kit_file || [ -n "${kit_file}" ]; do
-      case "${kit_file}" in ''|'#'*) continue ;; esac
-      if [ "${kit_file}" = ".env.example" ]; then
-        sed "s|^SIGNALS_IMAGE=.*|SIGNALS_IMAGE=${IMAGE}|" "${REPO_ROOT}/deploy/standalone/.env.example" > .env.example
-      else
-        cp "${REPO_ROOT}/deploy/standalone/${kit_file}" .
-      fi
-      sha256sum "${kit_file}" >> CHECKSUMS.txt
-    done < "${REPO_ROOT}/deploy/standalone/MANIFEST"
-  )
+  local assets="${REPO_ROOT}/scripts/release-gates/private-assets.sh"
+  local archive="${SIGNALS_TEST_ARCHIVE:-${WORK}/signals-ci.tar.gz}"
+  if [[ -z "${SIGNALS_TEST_ARCHIVE:-}" ]]; then
+    [[ -z "${CANDIDATE_IMAGE_DIGEST:-}" ]] || die "missing signed candidate kit"
+    bash "$assets" kit "$archive" "$IMAGE"
+  fi
+  local guide_image=$IMAGE
+  if [[ -n "${SIGNALS_TEST_ARCHIVE:-}" && "${REL:?}" != *-* ]]; then
+    # A stable kit requires the approved public repository (or a
+    # separately configured registry mirror). Never rewrite its pin.
+    guide_image="ghcr.io/elevarq/signals@${IMAGE##*@}"
+  fi
+  bash "$assets" unpack "$archive" "$guide_image" "$SIGNALS_TEST_KIT"
   python3 "${REPO_ROOT}/scripts/release-gates/ci-infra/customer-guide-test.py" \
     "${WORK}" "${IMAGE}" "${HOST_IP}" "${PG1_C}" "${PG2_C}" "${MYSQL_C}" \
     "${PG1_PORT}" "${PG2_PORT}" "${MYSQL_PORT}" "${TLS_DIR}/ca.crt"
+
+  if [[ -n "${SIGNALS_TEST_ARCHIVE:-}" ]]; then return 0; fi
 
   log "Provision least-privilege monitoring roles (#934 fail-loud helpers)"
   pg_provision_ro "${PG1_C}" postgres "${PG_SUPER_PW}" signals "${PW_PG1}" \
@@ -1699,6 +1691,11 @@ main() {
   assert_pristine
   trap cleanup EXIT
   make_tls_fixtures
+  if [[ -n "${SIGNALS_TEST_ARCHIVE:-}" ]]; then
+    # Run exactly the packaged guide before preparing any customer storage.
+    start_databases
+    return 0
+  fi
   setup_install_dir
   # The TC-CIM-01 Given: an admin-prepared shared EXCHANGE directory per the
   # share-group contract (RID-R003, #1036) — setgid group-writable 2770, group

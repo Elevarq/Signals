@@ -1078,6 +1078,13 @@ run_native() {
   IMAGE_REF=""  # native path has no image; (g) uses the native assertion.
 
   download_and_verify_binaries "$run_id" "$version" "$dist"
+  if [[ -n ${PRIVATE_RECEIPT:-} ]]; then
+    local kit="signals-${version}.tar.gz"
+    local digest
+    digest=$(jq -er --arg key "binary:$kit" '.artifacts[] | select(.name == $key) | .sha256' "$dist/inventory.json")
+    echo "$digest  $dist/$kit" | sha256sum --strict -c -
+    cp "$dist/$kit" "${RUNNER_TEMP:?}/$kit"
+  fi
   chmod +x "${dist}/signals-$(native_platform)" "${dist}/signalsctl-$(native_platform)"
 
   start_databases

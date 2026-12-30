@@ -1422,3 +1422,13 @@ its complete payload. The second must be skipped with reason
 `result_too_large` and have no stored or exported payload. Verify that
 every success has a joinable result and that setting the limit to zero
 allows both runs. Omitted configuration retains the 32 MiB default.
+
+### TC-SIG-075-C — Credential protection (SIGNALS-R075, INV-SIGNALS-07)
+
+Return synthetic credential markers and ordinary SQL through every covered
+statement column and pipeline configuration. Exercise shipped defaults and
+high-sensitivity opt-out, each with normalized query text off and on.
+Inspect decoded SQLite rows, logs and the authenticated ZIP export. No
+marker may survive. Verify retained ordinary SQL and lock data follow the
+corresponding control, pipeline configuration is always null and operational
+metadata survives. Qualify server masking and reader access separately.

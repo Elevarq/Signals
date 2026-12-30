@@ -3,8 +3,8 @@ package collector
 import "testing"
 
 // REDACT-R001 wiring (#188): redactStatementSecretsIfNeeded masks the
-// statement-text column for pg_stat_statements_v1 in place, and is a no-op
-// for every other collector.
+// statement-text column for pg_stat_statements_v1 in place, and leaves
+// unregistered columns alone.
 func TestRedactStatementSecretsIfNeeded(t *testing.T) {
 	t.Run("redacts pg_stat_statements query column", func(t *testing.T) {
 		rows := []map[string]any{

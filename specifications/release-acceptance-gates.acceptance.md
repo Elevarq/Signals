@@ -61,3 +61,16 @@
   then: the audit fails (unexpected gate / missing required gate); a two-sided deletion requires a visible spec edit
   test: TestReleaseEnforcementContract (mutation-verified both directions, #982)
 ```
+
+### Release inputs and shipped assets
+
+- AC-RAG-09. Exercise the owner check with a disposable fixture key. Require
+  rejection on wrong branch, unexpected descendant, mismatch with checkout
+  or main, missing/expired signature, wrong key, operation, run, attempt,
+  version or build, and absent or unsuccessful CI. Reject private approval
+  for promotion. Verify the original signed staging run independently.
+- AC-RAG-10. Run the packaged guide against the pulled image. Reject a
+  replaced kit member, wrong running image, absent archive or unrecognized
+  historical failure. Reuse the two-identity guide and storage assertions.
+- AC-RAG-11. Compare the shipped module names and versions, licenses and
+  attribution texts. Reject missing notices and upstream version drift.

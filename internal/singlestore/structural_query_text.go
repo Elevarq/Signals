@@ -1,6 +1,12 @@
 package singlestore
 
-import "unicode/utf8"
+import (
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/elevarq/signals/internal/safety"
+)
 
 // Structural query text (#647, specifications/structural-query-text.md).
 //
@@ -55,21 +61,23 @@ func truncateStructural(s string) (string, bool) {
 //     opt-in is on, otherwise nilled. This is the sole gate for that column
 //     (SQT-R001/R002).
 //   - Every other SensitiveColumns entry is nilled when redactSensitive is true
-//     (the existing SSC-R003 behaviour), untouched otherwise.
+//     (SSC-R003). Pipeline configuration is always suppressed. All retained
+//     SQL is scrubbed before persistence, including normalized text.
 func applyWireRedaction(c Collector, rows []map[string]any, redactSensitive, structuralQueryText bool) {
 	if len(c.SensitiveColumns) == 0 {
 		return
 	}
 	for _, row := range rows {
-		for _, col := range c.SensitiveColumns {
-			if _, ok := row[col]; !ok {
+		for col, v := range row {
+			if !slices.ContainsFunc(c.SensitiveColumns, func(name string) bool { return strings.EqualFold(name, col) }) {
 				continue
 			}
-			if c.StructuralColumn != "" && col == c.StructuralColumn {
+			if c.StructuralColumn != "" && strings.EqualFold(col, c.StructuralColumn) {
 				if !structuralQueryText {
 					row[col] = nil
 					continue
 				}
+				row[col] = safety.StatementValue(v, safety.BackslashStrings)
 				if s, isStr := row[col].(string); isStr && s != "" {
 					bounded, truncated := truncateStructural(s)
 					row[col] = bounded
@@ -80,8 +88,11 @@ func applyWireRedaction(c Collector, rows []map[string]any, redactSensitive, str
 				}
 				continue
 			}
-			if redactSensitive {
+			switch {
+			case redactSensitive || strings.EqualFold(col, "CONFIG_JSON"):
 				row[col] = nil
+			case !strings.EqualFold(col, "LOCK_DATA"):
+				row[col] = safety.StatementValue(v, safety.BackslashStrings)
 			}
 		}
 	}

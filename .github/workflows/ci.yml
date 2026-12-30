@@ -941,6 +941,30 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Requalification + promotion-consumption behavioural selftest
         run: bash scripts/release-gates/qualification/orchestration-selftest.sh
+      - name: Verify independent authorization with disposable test keys
+        run: python3 scripts/release-gates/qualification/source_approval_test.py
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install ORAS (pinned; OCI artifact copy-by-digest)
+        run: |
+          set -euo pipefail
+          bash scripts/install-pinned-tool.sh \
+            https://github.com/oras-project/oras/releases/download/v1.2.0/oras_1.2.0_linux_amd64.tar.gz \
+            5b3f1cbb86d869eee68120b9b45b9be983f3738442f87ee5f06b00edd0bab336 \
+            oras /usr/local/bin
+          oras version
+      - name: Build the OCI and CBOM verifier
+        run: |
+          bash scripts/install-pinned-tool.sh \
+            https://github.com/google/go-containerregistry/releases/download/v0.20.7/go-containerregistry_Linux_x86_64.tar.gz \
+            8ef3564d264e6b5ca93f7b7f5652704c4dd29d33935aff6947dd5adefd05953e \
+            crane /usr/local/bin
+          crane version
+          go -C scripts/release-gates/oci build -mod=readonly -o "$RUNNER_TEMP/oci-guard" .
+          "$RUNNER_TEMP/oci-guard" --claims README.md DOCKER_HUB.md CHANGELOG.md
+      - name: Check OCI bytes, loopback transport and cryptographic inventory
+        run: CBOM_INTEGRATION=1 go -C scripts/release-gates/oci test -mod=readonly -count=1 -v ./...
 
   # #954 / elevarq-ops#71: the adversarial promotion-authorization suite. Drives
   # the real consume-decision.py entry point and asserts REFUSE (exit 2) for all
@@ -1296,6 +1320,13 @@ jobs:
             --label org.opencontainers.image.version="ci-installer-e2e" \
             -t signals:installer-e2e .
 
+      - name: Historical regression and infrastructure-failure controls
+        env:
+          HISTORICAL_IMAGE: ghcr.io/elevarq/signals@sha256:813e2d315279532545629a7360afa7b5a83585d6487285a5bc3cbdd06e5e6447
+          CANDIDATE_IMAGE: signals:installer-e2e
+        run: |
+          bash scripts/release-gates/ci-infra/acceptance-regression-test.sh
+          bash scripts/release-gates/ci-infra/acceptance-regression.sh
       - name: Installer e2e against the built image
         env:
           SIGNALS_DISPOSABLE_HOST: "true" # Hosted VM. The test restarts Docker.

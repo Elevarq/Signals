@@ -97,7 +97,8 @@ Then the actual collection happens at `t + r` where `r` is in `[0, J)`; with
 
 ### B7 — Fail-fast on an invalid schedule or timezone
 
-Given an unparseable cron expression or an unknown timezone, When config is
+Given an unparseable cron expression, a schedule without a possible future
+match, or an unknown timezone, When config is
 loaded/validated, Then loading fails with a clear error naming the offending
 value — the daemon never starts in a half-configured scheduling state.
 
@@ -122,7 +123,10 @@ immediately, independent of the schedule, exactly as in interval mode.
   (B2, B3).
 - **R-SCHED-05**: The next fire MUST be strictly after the current instant,
   computed in the anchor timezone; the collector MUST NOT run slots that elapsed
-  while it was down (B5).
+  while it was down (B5). Preserve valid leap-day schedules across skipped
+  century leap years. If a future fire cannot be computed at runtime, log
+  the error and keep only on-demand collection active until recomputation.
+  Never treat a missing time as an immediate scheduled collection.
 - **R-SCHED-06**: Each fire MUST be delayed by a uniform random amount in
   `[0, jitter)`; `jitter == 0` MUST fire exactly at the computed time (B6).
 - **R-SCHED-07**: When no schedule is configured, the loop MUST behave exactly

@@ -41,7 +41,7 @@
 #
 # The version lockstep gate (gate 3) applies to BOTH kinds: every historical
 # `v2.0.0-poc.N` tag carried Chart.yaml `version`/`appVersion` and
-# values.yaml `image.tag` bumped in lockstep to the prerelease version, so a
+# the effective image tag bumped in lockstep to the prerelease version, so a
 # prerelease is held to the same lockstep as a GA release — this is what
 # prevents the v1.5.1-class chart/tag drift on the POC line too.
 #
@@ -52,7 +52,7 @@
 #      `origin/main` for a GA tag, `origin/poc/multi-engine` for a
 #      prerelease tag.
 #   3. version lockstep: Chart.yaml `version` == `appVersion`
-#      == values.yaml `image.tag` == VERSION (both kinds).
+#      == effective image tag == VERSION (both kinds).
 #   4. CHANGELOG has a `## [VERSION]` section (mirrors release.yml).
 #   5. tag does not already exist (local + remote).
 
@@ -134,19 +134,34 @@ fi
 log_ok "clean worktree, HEAD == origin/${RELEASE_BRANCH} (${HEAD_SHA:0:9})"
 
 # --- Gate 3: version lockstep ----------------------------------------------
-log_step "gate 3: version lockstep (Chart.yaml version/appVersion == values image.tag == ${VERSION})"
+log_step "gate 3: version lockstep (Chart.yaml version/appVersion == effective image.tag == ${VERSION})"
 [ -f "${CHART}" ]  || die "missing ${CHART}"
 [ -f "${VALUES}" ] || die "missing ${VALUES}"
 
 chart_version="$(grep -E '^version:'    "${CHART}" | head -1 | sed -E 's/^version:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')"
 app_version="$(grep -E '^appVersion:'    "${CHART}" | head -1 | sed -E 's/^appVersion:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')"
-image_tag="$(grep -E '^[[:space:]]+tag:' "${VALUES}" | head -1 | sed -E 's/^[[:space:]]+tag:[[:space:]]*"?([^"[:space:]]+)"?.*/\1/')"
+# Empty image.tag inherits the chart appVersion, including prerelease suffixes.
+# Read only the image mapping. Fail closed for missing or malformed tag fields.
+image_tag="$(awk '
+  /^[^[:space:]#]/ { in_image = ($0 ~ /^image:[[:space:]]*$/) }
+  in_image && /^  tag:/ {
+    sub(/^  tag:[[:space:]]*/, "")
+    sub(/[[:space:]]+#.*/, "")
+    sub(/[[:space:]]*$/, "")
+    if ($0 ~ /^"[^"]*"$/) $0 = substr($0, 2, length($0)-2)
+    else if ($0 == "") exit 1
+    print
+    count++
+  }
+  END { if (count != 1) exit 1 }
+' "${VALUES}")" || die "version lockstep failed — missing or invalid values.yaml image.tag"
+image_tag="${image_tag:-$app_version}"
 
 lockstep_ok=1
 [ "${chart_version}" = "${VERSION}" ] || { log_fail "Chart.yaml version=${chart_version} != ${VERSION}"; lockstep_ok=0; }
 [ "${app_version}"   = "${VERSION}" ] || { log_fail "Chart.yaml appVersion=${app_version} != ${VERSION}"; lockstep_ok=0; }
 [ "${image_tag}"     = "${VERSION}" ] || { log_fail "values.yaml image.tag=${image_tag} != ${VERSION}"; lockstep_ok=0; }
-[ "${lockstep_ok}" -eq 1 ] || die "version lockstep failed — bump Chart.yaml version/appVersion and values.yaml image.tag to ${VERSION} together"
+[ "${lockstep_ok}" -eq 1 ] || die "version lockstep failed — set Chart.yaml version/appVersion to ${VERSION} and leave image.tag empty"
 log_ok "version lockstep: ${VERSION}"
 
 # --- Gate 4: CHANGELOG entry (mirrors release.yml) -------------------------

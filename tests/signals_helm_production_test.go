@@ -103,6 +103,7 @@ func TestHelm_NetworkPolicyEnabledRenders(t *testing.T) {
 	out := renderHelm(t,
 		"networkPolicy.enabled=true",
 		"networkPolicy.targetCIDRs={10.42.0.0/24}",
+		"target.host=db.example.com",
 	)
 	if !strings.Contains(out, "kind: NetworkPolicy") {
 		t.Fatalf("NetworkPolicy not in rendered output:\n%s", out)

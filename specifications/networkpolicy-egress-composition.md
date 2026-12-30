@@ -26,7 +26,7 @@ internet egress.
 In scope:
 
 - `deploy/helm/signals/templates/networkpolicy.yaml`: emit a TCP egress port
-  rule for the primary `target.port` and every distinct `targets[].port`.
+  rule for each distinct effective port of an enabled, configured target.
 - A `networkPolicy.extraEgress` values passthrough (empty by default) for
   operator-scoped cloud / S3 egress rules.
 - Documentation of which integrations require an `extraEgress` entry.
@@ -48,9 +48,10 @@ Out of scope:
 
 ### B1 — All configured target ports permitted
 
-Given `target.port` and one or more `targets[].port` values, When the policy is
-rendered, Then the egress rule to `targetCIDRs` lists every distinct configured
-port (deduplicated).
+Use the ConfigMap's port resolver for the primary target with a host and each
+list target. Honor explicit ports. Otherwise use 5432 for PostgreSQL, 3306 for
+MySQL, MariaDB and SingleStore, and 9000 for ClickHouse. Exclude disabled
+targets. Omit the database rule when there are no active targets.
 
 ### B2 — Operator-scoped extra egress is honoured
 
@@ -66,9 +67,10 @@ a blanket `0.0.0.0/0`.
 
 ## Rules
 
-- **NPE-R001**: The NetworkPolicy MUST permit egress to every configured target
-  port (primary `target.port` plus each distinct `targets[].port`), not just
-  the single primary port.
+- **NPE-R001**: The NetworkPolicy MUST permit egress to exactly the set of active
+  database ports in B1, once each as TCP, scoped to nonempty target CIDRs.
+  Empty port lists, null ports and unscoped destination lists must never
+  broaden the database rule.
 - **NPE-R002**: The chart MUST provide an operator-scoped `extraEgress`
   passthrough so the cloud-credential and S3-export endpoints can be permitted
   with explicit destination CIDRs + ports.

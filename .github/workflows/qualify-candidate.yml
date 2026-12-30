@@ -64,6 +64,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
+      - name: Verify independent source authorization (qualify)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.release_version }}
+          BUILD_RUN_ID: ${{ inputs.build_run_id }}
+          BUILD_SOURCE_SHA: ${{ inputs.build_source_sha }}
+        run: python3 scripts/release-gates/qualification/source_approval.py qualify
       - name: Authenticate private ECR and check isolation
         uses: ./.github/actions/candidate-ecr
         with:
@@ -83,12 +90,16 @@ jobs:
       - name: Verify dispatched identity == recorded inventory (fail closed; no trust of inputs)
         id: verify
         env:
+          REL: ${{ inputs.release_version }}
+          CHART_VERSION: ${{ inputs.chart_version }}
           IMAGE_DIGEST: ${{ inputs.image_digest }}
           CHART_DIGEST: ${{ inputs.chart_digest }}
           SRC_SHA: ${{ inputs.build_source_sha }}
           BUILD_RUN_ID: ${{ inputs.build_run_id }}
         run: |
           set -euo pipefail
+          jq -e --arg v "$REL" '.release_version==$v' receipt/inventory.json
+          test "$REL" = "$CHART_VERSION"
           invsha="$(python3 scripts/release-gates/qualification/verify-inventory.py \
             --built-inventory receipt/inventory.json \
             --image-digest "$IMAGE_DIGEST" --chart-digest "$CHART_DIGEST" \
@@ -116,6 +127,43 @@ jobs:
           cosign verify "${signer[@]}" "$IMAGE" >/dev/null
           cosign verify "${signer[@]}" "${CANDIDATE_REGISTRY}/elevarq/charts-candidates/signals@$CHART" >/dev/null
           cosign verify-attestation "${signer[@]}" --type spdxjson "$IMAGE" >/dev/null
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install ORAS (pinned; OCI artifact copy-by-digest)
+        run: |
+          set -euo pipefail
+          bash scripts/install-pinned-tool.sh \
+            https://github.com/oras-project/oras/releases/download/v1.2.0/oras_1.2.0_linux_amd64.tar.gz \
+            5b3f1cbb86d869eee68120b9b45b9be983f3738442f87ee5f06b00edd0bab336 \
+            oras /usr/local/bin
+          oras version
+      - name: Build the OCI and CBOM verifier
+        run: |
+          bash scripts/install-pinned-tool.sh \
+            https://github.com/google/go-containerregistry/releases/download/v0.20.7/go-containerregistry_Linux_x86_64.tar.gz \
+            8ef3564d264e6b5ca93f7b7f5652704c4dd29d33935aff6947dd5adefd05953e \
+            crane /usr/local/bin
+          crane version
+          go -C scripts/release-gates/oci build -mod=readonly -o "$RUNNER_TEMP/oci-guard" .
+          "$RUNNER_TEMP/oci-guard" --claims README.md DOCKER_HUB.md CHANGELOG.md
+      - name: Recompute the cryptographic inventory from the signed candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN_ID: ${{ inputs.build_run_id }}
+          IMAGE: ${{ steps.verify.outputs.image_ref }}
+          CHART: ${{ inputs.chart_digest }}
+          VERSION: ${{ inputs.release_version }}
+          SRC_SHA: ${{ inputs.build_source_sha }}
+        run: |
+          set -euo pipefail
+          bash scripts/release-gates/private-assets.sh fetch receipt dist "$BUILD_RUN_ID"
+          for pair in sbom:sbom.spdx.json cbom:cbom.tar.gz; do
+            expected=$(jq -er --arg item "${pair%%:*}" '.artifacts[] | select(.name==$item) | .sha256' dist/inventory.json)
+            test "$(sha256sum "dist/${pair#*:}" | cut -d' ' -f1)" = "$expected"
+          done
+          "$RUNNER_TEMP/oci-guard" --cbom-check dist "$IMAGE" "$VERSION" "$SRC_SHA" \
+            "${CANDIDATE_REGISTRY}/elevarq/charts-candidates/signals@$CHART" "$VERSION-staging"
       - name: Publish the VERIFIED candidate bundle (candidate.json + verified inventory)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
@@ -717,6 +765,14 @@ jobs:
             # (2) Native — the distributed binaries from the candidate's build run,
             #     sha256-verified against the distributed SHA256SUMS.
             PRIVATE_RECEIPT=cand/receipt bash "$cr" native "$BUILD_RUN_ID" "$REL"
+            # Exercise the signed distribution before provisioning Kubernetes.
+            SIGNALS_TEST_ARCHIVE="$RUNNER_TEMP/signals-$REL.tar.gz" SIGNALS_DISPOSABLE_HOST=true \
+              bash scripts/release-gates/ci-infra/installer-e2e.sh "$CANDIDATE_IMAGE_DIGEST"
+            # Reuse this run's existing candidate-read admission. No additional
+            # OIDC trust or access to the candidate writer is needed.
+            HISTORICAL_IMAGE=ghcr.io/elevarq/signals@sha256:813e2d315279532545629a7360afa7b5a83585d6487285a5bc3cbdd06e5e6447 \
+              CANDIDATE_IMAGE="$CANDIDATE_IMAGE_DIGEST" OUT_DIR="$RUNNER_TEMP/regression" \
+              bash scripts/release-gates/ci-infra/acceptance-regression.sh
             # (3) Helm — the candidate CHART pulled BY DIGEST + candidate image.
             mkdir -p "${RUNNER_TEMP}/cand-chart"
             helm pull "$chart_ref" --destination "${RUNNER_TEMP}/cand-chart"
@@ -729,6 +785,13 @@ jobs:
             CLEANROOM_CHART="$chart_tgz" bash "$cr" helm "$CANDIDATE_IMAGE_DIGEST"
           )
           echo "$?" > "${RUNNER_TEMP}/gate.rc"
+      - name: Preserve regression receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: regression-${{ inputs.release_version }}
+          path: ${{ runner.temp }}/regression/
+          if-no-files-found: error
       - name: Emit G_CLEANROOM evidence (always)
         if: always()
         run: |

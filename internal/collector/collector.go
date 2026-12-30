@@ -965,19 +965,24 @@ func (c *Collector) runScheduled(ctx context.Context) {
 		"targets", len(c.currentTargets()))
 
 	for {
-		next := c.sched.Next(time.Now())
-		timer := time.NewTimer(time.Until(next))
-		slog.Info("next scheduled collection", "at", next.Format(time.RFC3339))
+		now := time.Now()
+		next := c.sched.Next(now)
+		var fire <-chan time.Time
+		if next.After(now) {
+			fire = time.After(time.Until(next))
+			slog.Info("next scheduled collection", "at", next.Format(time.RFC3339))
+		} else {
+			// A nil channel disables scheduled work without blocking manual requests.
+			slog.Error("No future collection time. Check signals.schedule. On-demand collection remains available.")
+		}
 		select {
 		case <-ctx.Done():
-			timer.Stop()
 			slog.Info("collector stopping")
 			c.closePools()
 			return
-		case <-timer.C:
+		case <-fire:
 			c.cycle(ctx, false, CollectRequest{})
 		case req := <-c.collectNowCh:
-			timer.Stop()
 			slog.Info("on-demand collection triggered", "targets", len(req.Targets), "request_id", req.RequestID)
 			c.cycle(ctx, true, req)
 			// Loop recomputes the next scheduled fire.
@@ -1868,7 +1873,7 @@ func (c *Collector) collectTarget(ctx context.Context, tgt config.TargetConfig, 
 
 		// Statement-text post-processing: redact structured credential
 		// literals (PASSWORD '…', conninfo password=) in collectors that
-		// carry raw SQL text (pg_stat_statements_v1.query) BEFORE encoding,
+		// carry raw SQL text or activity snippets BEFORE encoding,
 		// so cleartext never reaches disk or the export. No-op otherwise.
 		// Spec: specifications/collectors/pg_stat_statements_v1.md
 		// REDACT-R001..R003 (#188 / INV-SIGNALS-07).

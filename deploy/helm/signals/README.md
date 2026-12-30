@@ -19,6 +19,43 @@ fails `helm template` rather than silently defaulting to PostgreSQL.
 > [`docs/database-connections.md`](../../../docs/database-connections.md).
 > This README covers only the Helm wiring.
 
+## Restricted installation with PostgreSQL and MySQL
+
+The packaged chart uses its full `appVersion` as the image tag. Leave
+`image.tag` empty to follow the release. Changing `image.repository` for
+a private mirror preserves this default. An explicit tag takes precedence.
+
+The supplied `restricted-values.yaml` example uses a cluster with a default
+storage class and a CNI that enforces NetworkPolicy. In the chosen namespace
+provide PostgreSQL service `pg` (databases `postgres` and `analytics`) and
+MySQL service `mysql`, both with TLS certificates for these DNS names and
+read-only monitoring accounts named `signals`. Create Secrets `pg-secret`
+and `my-secret` with key `password`, a strong `signals-api` Secret with key
+`token`, and a `db-ca` ConfigMap containing the trusted CA bundle as `ca.crt`.
+
+Set `chart` to the verified chart archive and `ns` to the namespace. Set
+`db_cidrs` and `dns_cidrs` to comma-separated lists of the database and DNS
+destinations seen by your CNI. Include the relevant service and backend
+addresses if the cluster translates service IPs. Use stable, narrow ranges
+for rescheduled pods. For a private mirror, put only `image.repository`
+in a separate values file and append `-f mirror.yaml` to the install.
+
+```bash
+tar -xOf "$chart" signals/restricted-values.yaml > restricted-values.yaml
+helm install signals "$chart" -n "$ns" --wait --timeout 240s \
+  -f restricted-values.yaml \
+  --set "networkPolicy.targetCIDRs={$db_cidrs}" \
+  --set "networkPolicy.kubeDNS={$dns_cidrs}"
+```
+
+The policy allows database TCP ports 5432 and 3306 for this example.
+Explicit target ports replace the corresponding engine defaults. Disabled
+targets and a primary target without a host add no ports. With no active
+targets, the database rule is omitted. DNS and additional operator rules
+remain independent. The example allows no inbound API clients. Check
+collection from the pod with `kubectl -n "$ns" exec deploy/signals-signals
+-- signalsctl status`.
+
 ## Multiple databases (`targets:` list)
 
 `target` (singular) configures one database. To monitor more than one

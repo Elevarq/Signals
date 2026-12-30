@@ -88,7 +88,11 @@ land in `elevarq-docs`; the in-repo operator docs state it too).
   `Open` fails loud.
 - **SAR-R002** *(REVISED 2026-12, #1036 / epic #1014 — supersedes the #871
   world-read rule)* — The CLI `-o` export output file MUST be created mode
-  `0600` (private at-rest; unchanged). The scheduled exporter's final ZIP is a
+  `0600` from the first byte, even on overwrite. In a directory controlled
+  by the caller, stage privately and replace a regular file only after the
+  complete response is closed successfully. Refuse symbolic links and special
+  files. Never truncate the old inode. On failure preserve the old content,
+  clean up staging and report failure. The scheduled exporter's final ZIP is a
   shared-storage HANDOFF artifact in the managed POSIX profile and MUST be **group**-readable, never
   world-readable: mode `0640`, with its group inherited from the setgid
   shared exchange directory (the managed POSIX profile’s configurable share group, default GID

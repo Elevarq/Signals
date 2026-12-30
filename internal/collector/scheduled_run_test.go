@@ -78,3 +78,37 @@ func TestRunInterval_RunsBaseline(t *testing.T) {
 		t.Fatal("interval mode must run a baseline at start")
 	}
 }
+
+func TestRunScheduled_NoImmediateCycleForNonfutureTime(t *testing.T) {
+	// Inject a nonfuture result after validation without modifying the clock.
+	s, err := schedule.New(schedule.Options{Expr: "* * * * *", Jitter: time.Second,
+		RandN: func(int64) int64 { return -int64(time.Hour) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := New(tempStore(t), nil, time.Minute, 0, WithSchedule(s))
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	done := make(chan struct{})
+	cycles := make(chan struct{}, 1)
+	c.SetAfterCycle(func(context.Context) {
+		select {
+		case cycles <- struct{}{}:
+		case <-ctx.Done():
+		}
+	})
+	go func() { defer close(done); c.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	select {
+	case <-cycles:
+		t.Fatal("unexpected scheduled collection on a past timestamp")
+	case <-time.After(100 * time.Millisecond):
+	}
+	if !c.CollectNow(CollectRequest{RequestID: "manual"}) {
+		t.Fatal("manual request was not queued")
+	}
+	select {
+	case <-cycles:
+	case <-ctx.Done():
+		t.Fatal("manual request did not run")
+	}
+}

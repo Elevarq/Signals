@@ -1,8 +1,8 @@
 # Acceptance — Cron-Scheduled Collection Anchor (#491)
 
-Spec: `scheduled-collection-anchor.md`. Each case references a spec rule/behavior
-and maps to a test in `internal/schedule/schedule_test.go` or
-`internal/config/schedule_config_test.go`.
+Each case references a rule in `scheduled-collection-anchor.md` and a test in
+`internal/schedule/schedule_test.go`, `internal/config/schedule_config_test.go`
+or `internal/collector/scheduled_run_test.go`.
 
 ```yaml
 - id: AC-SCHED-01            # normal — daily cron, UTC default
@@ -60,4 +60,25 @@ and maps to a test in `internal/schedule/schedule_test.go` or
   when: config validated and collector constructed
   then: no scheduler installed; poll_interval governs; behaviour unchanged
   test: TestScheduleConfig_EmptyIsIntervalMode
+
+- id: AC-SCHED-09
+  ref: [R-SCHED-01, INV-SCHED-02, B7]
+  given: February 31 or April 31, with or without jitter
+  when: config validated
+  then: reject before starting collection and name the schedule
+  test: TestScheduleConfig_RejectsImpossibleDates
+
+- id: AC-SCHED-10
+  ref: [R-SCHED-05, INV-SCHED-03]
+  given: leap-day schedule following February 29 in 2096
+  when: computing the next fire
+  then: select February 29 in 2104
+  test: TestSchedule_LeapDayAcrossCentury
+
+- id: AC-SCHED-11
+  ref: [R-SCHED-05, R-SCHED-08]
+  given: scheduler returns a nonfuture result
+  when: the collector waits for its next trigger
+  then: no scheduled cycle runs and on-demand collection remains available
+  test: TestRunScheduled_NoImmediateCycleForNonfutureTime
 ```

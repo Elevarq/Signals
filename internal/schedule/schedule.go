@@ -69,19 +69,35 @@ func New(opts Options) (*Schedule, error) {
 	if randN == nil {
 		randN = defaultRandN
 	}
-	return &Schedule{expr: opts.Expr, spec: spec, loc: loc, jitter: opts.Jitter, randN: randN}, nil
+	s := &Schedule{expr: opts.Expr, spec: spec, loc: loc, jitter: opts.Jitter, randN: randN}
+	now := time.Now()
+	if !s.nextBase(now).After(now) {
+		return nil, fmt.Errorf("signals.schedule %q has no future occurrence; check the day and month", opts.Expr)
+	}
+	return s, nil
 }
 
 // Expr reports the cron expression (for logging).
 func (s *Schedule) Expr() string { return s.expr }
+
+func (s *Schedule) nextBase(after time.Time) time.Time {
+	local := after.In(s.loc)
+	next := s.spec.Next(local)
+	if next.IsZero() {
+		// robfig/cron searches five years. Overlap a second search to
+		// cover the eight-year leap-day gap across years such as 2100.
+		next = s.spec.Next(local.AddDate(4, 0, 0))
+	}
+	return next
+}
 
 // Next returns the next fire time strictly after `after`, computed in the
 // anchor timezone, plus any jitter in [0, jitter). A slot that elapsed while
 // the daemon was down is never returned — the result is always in the future
 // relative to `after` (R-SCHED-05/06, INV-SCHED-03).
 func (s *Schedule) Next(after time.Time) time.Time {
-	base := s.spec.Next(after.In(s.loc))
-	if s.jitter > 0 {
+	base := s.nextBase(after)
+	if !base.IsZero() && s.jitter > 0 {
 		base = base.Add(time.Duration(s.randN(int64(s.jitter))))
 	}
 	return base

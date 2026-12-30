@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -330,15 +331,7 @@ Spec: features/signals/specification.md (R084..R086).`,
 				output = fmt.Sprintf("signals-export-%s.zip", time.Now().UTC().Format("20060102-150405"))
 			}
 
-			// #864 (SAR-R002): the export carries moderately-sensitive
-			// snapshot metadata — write it 0600, not the umask default.
-			f, err := os.OpenFile(output, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-			if err != nil {
-				return fmt.Errorf("create output file: %w", err)
-			}
-			defer f.Close()
-
-			n, err := io.Copy(f, resp.Body)
+			n, err := writePrivateExport(output, resp.Body)
 			if err != nil {
 				return fmt.Errorf("write export: %w", err)
 			}
@@ -355,6 +348,50 @@ Spec: features/signals/specification.md (R084..R086).`,
 	cmd.Flags().StringVar(&until, "until", "", "include snapshots collected at or before this RFC3339 timestamp")
 	cmd.Flags().StringVar(&targetRef, "target-id", "", "narrow the export to a single target by numeric id OR name (empty = all targets)")
 	return cmd
+}
+
+// writePrivateExport publishes a complete CLI response in the caller's
+// directory. Truncating an existing file would preserve its access grants
+// and expose the new contents through any open handles or hard links.
+func writePrivateExport(output string, body io.Reader) (int64, error) {
+	info, err := os.Lstat(output)
+	if err == nil && !info.Mode().IsRegular() {
+		return 0, fmt.Errorf("choose a regular output file, not a link or special path: %s", output)
+	}
+	if err != nil && !os.IsNotExist(err) {
+		return 0, err
+	}
+
+	f, err := os.CreateTemp(filepath.Dir(output), ".signals-export-*")
+	if err != nil {
+		return 0, err
+	}
+	tmp := f.Name()
+	defer func() { _ = os.Remove(tmp) }()
+	// Check the descriptor before copying any evidence. Some mounts
+	// present a fixed mode even when chmod succeeds.
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		return 0, err
+	}
+	st, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return 0, err
+	}
+	if st.Mode().Perm() != 0o600 {
+		_ = f.Close()
+		return 0, fmt.Errorf("choose a private output directory that supports owner-only files")
+	}
+	n, copyErr := io.Copy(f, body)
+	closeErr := f.Close()
+	if copyErr != nil {
+		return 0, copyErr
+	}
+	if closeErr != nil {
+		return 0, closeErr
+	}
+	return n, os.Rename(tmp, output)
 }
 
 // resolveTargetID resolves a --target-id value (OGF-R005/R006): a positive

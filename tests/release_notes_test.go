@@ -250,8 +250,8 @@ esac
 		{"missing tag", true}, {"matching", true}, {"annotated", true}, {"wrong tag", false}, {"wrong annotated", false},
 		{"lookup failure", false}, {"no changelog", false}, {"bad inventory", false}, {"other source", false}, {"other version", false}, {"wrong image version", false},
 		{"no heading", false}, {"empty heading", false}, {"duplicate heading", false},
-		{"binary", false}, {"chart", false}, {"SBOM", false}, {"checksums", false},
-		{"missing file", false}, {"extra binary", false}, {"incomplete inventory", false},
+		{"binary", false}, {"chart", false}, {"SBOM", false}, {"CBOM", false}, {"checksums", false},
+		{"missing file", false}, {"wrong kit pin", false}, {"extra binary", false}, {"incomplete inventory", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -266,7 +266,7 @@ esac
 			}
 			inv := stagedInventory(t, dir, inventory, build, rel, tc.name)
 
-			decision := fmt.Sprintf(`{"candidate":{"build_source_sha":%q},"artifact_inventory_sha256":"%x"}`, src, sha256.Sum256([]byte(inv)))
+			decision := fmt.Sprintf(`{"candidate":{"build_source_sha":%q,"image_digest":"sha256:%s"},"artifact_inventory_sha256":"%x"}`, src, strings.Repeat("1", 64), sha256.Sum256([]byte(inv)))
 			if tc.name == "bad inventory" {
 				inv += " "
 			}
@@ -315,6 +315,17 @@ func stagedInventory(t *testing.T, dir, generator, src, version, scenario string
 	const one = "signals-linux-amd64"
 	chart := "signals-" + version + ".tgz"
 	write(chart, "package")
+	write("LICENSE", "license")
+	write("THIRD-PARTY-NOTICES", "notices")
+	pin := "ghcr.io/elevarq/signals@sha256:" + strings.Repeat("1", 64)
+	if scenario == "wrong kit pin" {
+		pin = "private.invalid/image@sha256:" + strings.Repeat("1", 64)
+	}
+	kit := exec.Command("bash", "scripts/release-gates/private-assets.sh", "kit", filepath.Join(dist, "signals-"+version+".tar.gz"), pin)
+	kit.Dir = ".."
+	if out, err := kit.CombinedOutput(); err != nil {
+		t.Fatalf("kit: %v %s", err, out)
+	}
 	for _, tool := range []string{"signals", "signalsctl"} {
 		for _, platform := range []string{"linux-amd64", "linux-arm64", "darwin-amd64", "darwin-arm64"} {
 			name := tool + "-" + platform
@@ -326,6 +337,7 @@ func stagedInventory(t *testing.T, dir, generator, src, version, scenario string
 	}
 	cmd := exec.Command("bash", "-ec", `(cd dist && sha256sum ./* > SHA256SUMS)
 echo '{}' > dist/sbom.spdx.json
+echo archive > dist/cbom.tar.gz
 `+generator)
 	cmd.Dir = dir
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "VERSION=" + version, "SRC_SHA=" + src,
@@ -338,6 +350,8 @@ echo '{}' > dist/sbom.spdx.json
 		write(one, "altered")
 	case "chart":
 		write(chart, "altered")
+	case "CBOM":
+		write("cbom.tar.gz", "altered")
 	case "SBOM":
 		write("sbom.spdx.json", "altered")
 	case "checksums":
