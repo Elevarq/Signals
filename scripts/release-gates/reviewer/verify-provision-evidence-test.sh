@@ -77,6 +77,33 @@ cat > "${EV}" <<JSON
 JSON
 expect "missing nfs/smb backend REJECTED" 1 --storage --require-assertions real_export_written --require-backends nfs,smb
 
+# The former reviewer counted a /data boot failure as an exchange denial.
+# Drive the real control with deterministic Docker responses on every OS.
+mkdir "$tmp/bin"
+cat >"$tmp/bin/docker" <<'SH'
+#!/usr/bin/env bash
+if [[ $1 == info ]]; then echo Linux; exit; fi
+echo "$RESPONSE"
+exit "$STATUS"
+SH
+cat >"$tmp/bin/timeout" <<'SH'
+#!/usr/bin/env bash
+shift 3
+exec "$@"
+SH
+chmod +x "$tmp/bin/"*
+negative() {
+  local rc=0
+  PATH="$tmp/bin:$PATH" IMAGE="$DIG" RESPONSE="$2" STATUS="$3" bash "$here/g2_shared_storage_write.sh" >/dev/null 2>&1 || rc=$?
+  if [[ $rc == "$1" ]]; then ok "negative control $2 exit $3"; else bad "unexpected negative control exit $rc"; fi
+}
+message="export_dest directory /inbox is not writable"
+negative 0 "$message" 1
+negative 1 "$message" 0
+negative 1 "$message" 124
+negative 1 "data directory /data is not writable" 1
+negative 1 "export_dest directory /elsewhere is not writable" 1
+
 # --- structural failures -----------------------------------------------------
 EV="${tmp}/absent.json"   # never created
 expect "absent evidence file REJECTED" 1 --require-assertions x

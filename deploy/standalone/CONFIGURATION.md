@@ -286,11 +286,7 @@ databases:
 For the standalone kit, repeat step 4 in [INSTALL.md](INSTALL.md) after
 editing configuration or CA files. Run `exchange-init` first to refresh
 the private copy that Signals reads. Check the plan and run Doctor before
-recreating the service. For the complete report on a running installation use
-
-```
-docker compose exec signals signalsctl doctor
-```
+recreating the service. Run `signalsctl doctor` inside the service for the complete report.
 
 Doctor discovers the installed configuration automatically. C1 checks
 configuration and TLS settings, C2 checks storage for the database and C7
