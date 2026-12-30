@@ -9,8 +9,10 @@
 # in ci.yml.
 #
 # Legs are limited to reviewer scripts runnable without external provisioning
-# (g1 today). Private candidate-registry refs are out of scope — pass
-# ghcr-pullable refs (the published historical betas are public).
+# (g1 today). The historical image is a public ghcr ref (published betas);
+# the candidate may be a private candidate-ECR ref — the job authenticates
+# read-only via the existing candidate-ecr admission action under the
+# candidate-read environment.
 name: Acceptance regression (fail-against-historical)
 
 on:
@@ -31,18 +33,23 @@ on:
         default: "g1"
         type: string
 
-permissions:
-  contents: read
-  packages: read
-
 jobs:
   demonstrate:
     name: FAIL(historical) -> PASS(candidate)
     runs-on: ubuntu-24.04
+    environment: candidate-read
+    permissions:
+      id-token: write
+      contents: read
+      packages: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Authenticate GHCR (read)
         run: echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Authenticate private candidate ECR (read)
+        uses: ./.github/actions/candidate-ecr
+        with:
+          mode: read
       - name: Selftest the runner (stub-driven, fails closed)
         run: bash scripts/release-gates/ci-infra/acceptance-regression-test.sh
       - name: Run the demonstration
