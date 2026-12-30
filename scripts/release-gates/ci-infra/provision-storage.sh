@@ -149,9 +149,15 @@ host_mounts() {
 }
 mount_id() {
   local pid device
-  device=$(findmnt -n -M "$source_dir" -o MAJ:MIN)
+  # Compare raw kernel fields. findmnt's aligned MAJ:MIN output is padded.
+  device=$(awk -v writer="$source_dir" '$4==writer {print $2; ok=1} END {exit !ok}' <<<"$original_mounts")
   pid=$(docker inspect -f '{{.State.Pid}}' "$cname")
-  sudo awk -v fs="$fs" -v device="$device" '$3==device && $5=="/inbox" && index($0," - "fs" ") {print; ok=1} END {exit !ok}' "/proc/$pid/mountinfo"
+  sudo awk -v fs="$fs" -v device="$device" '
+    $5=="/inbox" {
+      if ($3==device && index($0," - "fs" ")) {print; ok=1}
+      else print "expected",device,fs,"for /inbox, got",$3 > "/dev/stderr"
+    }
+    END {exit !ok}' "/proc/$pid/mountinfo"
 }
 # Verify as the intended recipient via its own mount, then examine that exact
 # server file. No post-publication grants, timestamp selection or fallback ZIP.
@@ -334,6 +340,7 @@ run_case() {
   docker exec "$cname" id -G | tr ' ' '\n' | grep -Fx "$SHARED_GID" >/dev/null
   docker exec "$cname" sh -c 'grep "^Umask:" /proc/$(pidof signals)/status' | grep '0077' >/dev/null
   if [[ $fs != local ]]; then
+    [[ $(findmnt -n -M "$source_dir" -o FSTYPE) == "$fs" ]]
     original_mounts=$(host_mounts)
     mounted=$(mount_id)
     printf '%s\n' "$mounted" > "$out/$name.mount"

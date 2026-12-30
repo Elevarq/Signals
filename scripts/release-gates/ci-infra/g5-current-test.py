@@ -45,6 +45,8 @@ class G5(unittest.TestCase):
         self.assertIn('$(host_mounts) == "$original_mounts"', script)
         denial = script.split("denial() {")[1].split("interrupt() {")[0]
         self.assertIn("mounted=$(mount_id)", denial)
+        self.assertNotIn('-o MAJ:MIN', script)
+        self.assertIn('$3==device', script)
         self.assertNotIn('[[ $(inventory', script)
         self.assertNotIn('[[ $(logs', script)
         self.assertLess(script.index("containers=$(docker ps"), script.index("trap on_exit EXIT"))
