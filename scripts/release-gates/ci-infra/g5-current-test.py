@@ -42,6 +42,12 @@ class G5(unittest.TestCase):
         self.assertIn("docker volume create", script)
         self.assertIn("pg_verify_ro g5-pg signals_ro pw postgres\n", script)
         self.assertNotIn('chown "${SIGNALS_UID}:${SHARED_GID}" "${dir}"', script)
+        self.assertIn('$(host_mounts) == "$original_mounts"', script)
+        denial = script.split("denial() {")[1].split("interrupt() {")[0]
+        self.assertIn("mounted=$(mount_id)", denial)
+        self.assertNotIn('[[ $(inventory', script)
+        self.assertNotIn('[[ $(logs', script)
+        self.assertLess(script.index("containers=$(docker ps"), script.index("trap on_exit EXIT"))
         self.assertNotIn('umount -l', script)
         self.assertNotIn('username=root', script)
 

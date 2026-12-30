@@ -41,6 +41,13 @@ cleanup() {
   sudo rm -f "$work/seed"
 }
 on_exit() { local rc=$?; trap - ERR; set +e; restore; capture_gate_diagnostics g5-storage; cleanup; exit "${rc}"; }
+# A rejected setup must never tear down an earlier fixture.
+containers=$(docker ps -a --format '{{.Names}}')
+networks=$(docker network ls --format '{{.Name}}')
+if grep -Eq '^(g5-pg$|g5sig-)' <<<"$containers" || grep -Fxq "$net" <<<"$networks"; then exit 1; fi
+for d in /mnt/g5-{reader,nfs,smb,volume} /etc/exports.d/g5.exports; do
+  [[ ! -e $d && ! -L $d ]]
+done
 trap on_exit EXIT
 trap 'exit 124' TERM INT
 sudo apt-get update -qq
@@ -135,10 +142,16 @@ completed() {
   return 1
 }
 policy() { sudo timeout 15 getfacl -np "$root"; }
+host_mounts() {
+  awk -v writer="$source_dir" -v reader="$read_dir" -v fs="$fs" '
+    ($5==writer || $5==reader) && index($0," - "fs" ") {print $1,$3,$4,$5; n++}
+    END {exit n!=2}' /proc/self/mountinfo
+}
 mount_id() {
-  local pid
+  local pid device
+  device=$(findmnt -n -M "$source_dir" -o MAJ:MIN)
   pid=$(docker inspect -f '{{.State.Pid}}' "$cname")
-  sudo awk -v fs="$fs" '$5=="/inbox" && index($0," - "fs" ") {print; ok=1} END {exit !ok}' "/proc/$pid/mountinfo"
+  sudo awk -v fs="$fs" -v device="$device" '$3==device && $5=="/inbox" && index($0," - "fs" ") {print; ok=1} END {exit !ok}' "/proc/$pid/mountinfo"
 }
 # Verify as the intended recipient via its own mount, then examine that exact
 # server file. No post-publication grants, timestamp selection or fallback ZIP.
@@ -189,13 +202,21 @@ os.rename(p,p+".processed")
 os.rename(p+".processed",p)
 PY
   [[ $(policy) == "$before" ]]
-  if [[ $fs != local ]]; then [[ $(mount_id) == "$mounted" ]]; fi
+  if [[ $fs != local ]]; then
+    [[ $(host_mounts) == "$original_mounts" && $(mount_id) == "$mounted" ]]
+  fi
   checks="c7 signature read retire excluded policy"
 }
 # Snapshot server-side names and hashes. A read error must propagate.
 inventory() { sudo timeout 20 find "$root" -maxdepth 1 -type f -name '*.zip' -exec sha256sum {} + | sort; }
+assert_unpublished() {
+  local actual count
+  actual=$(inventory)
+  count=$(logs | grep -c '"msg":"scheduled export written"')
+  [[ $actual == "$baseline" && $count == 1 ]]
+}
 denial() {
-  local baseline rc
+  local baseline rc actual
   baseline=$(inventory)
   [[ -n $baseline ]]
   sudo chmod 0500 "$root"
@@ -209,23 +230,28 @@ denial() {
     sleep 1
   done
   logs | grep 'scheduled export failed.*permission denied' >/dev/null
-  [[ $(logs | grep -c '"msg":"scheduled export written"') == 1 ]]
   docker exec "$cname" signalsctl status >/dev/null
-  [[ $(inventory) == "$baseline" ]]
+  assert_unpublished
   docker rm -fv "$cname" >/dev/null
   start
   rc=$(timeout 40 docker wait "$cname")
   [[ $rc == 1 ]]
   logs | grep 'export_dest directory /inbox is not writable' >/dev/null
-  [[ $(inventory) == "$baseline" ]]
+  actual=$(inventory)
+  [[ $actual == "$baseline" ]]
   docker rm -fv "$cname" >/dev/null
   sudo chmod 2770 "$root"
   start
   ready
+  # New namespace IDs on restart. Verify the same host mounts and
+  # replacement bind device before recording the new namespace.
+  [[ $(host_mounts) == "$original_mounts" ]]
+  mounted=$(mount_id)
+  printf '%s\n' "$mounted" >> "$out/$name.mount"
   extra="boot denied_c7 revoked absent"
 }
 interrupt() {
-  local pid watcher baseline stop port active listeners received settled=no
+  local pid watcher baseline stop port active listeners received actual settled=no
   if [[ $fs == nfs4 ]]; then stop=nfs-kernel-server; port=2049; else stop=smbd; port=445; fi
   baseline=$(inventory)
   [[ -n $baseline ]]
@@ -247,7 +273,8 @@ interrupt() {
   dispatch
   wait "$watcher"
   active=$(cat "$work/temp")
-  [[ $active == .*.tmp && $(inventory) == "$baseline" ]]
+  [[ $active == .*.tmp ]]
+  assert_unpublished
   service=$stop
   sudo timeout 60 systemctl stop "$stop"
   [[ $(systemctl is-active "$stop" || :) == inactive ]]
@@ -266,8 +293,7 @@ interrupt() {
   for _ in {1..6}; do
     sleep 5
     docker exec "$cname" signalsctl status >/dev/null
-    [[ $(inventory) == "$baseline" ]]
-    [[ $(logs | grep -c '"msg":"scheduled export written"') == 1 ]]
+    assert_unpublished
   done
   sudo timeout 90 systemctl start "$stop"
   service=""
@@ -288,14 +314,15 @@ interrupt() {
   done
   [[ $settled == yes && $(mount_id) == "$mounted" ]]
   received=$(logs | consume /usr/bin/python3 -c "$checker" --recovery "$read_dir" "$pub" "$baseline" "$fault_snapshot" "$offline_snapshot")
-  [[ $(inventory | awk '{print $1, $2}' | sed "s|$root/||") == "$received" ]]
+  actual=$(inventory | awk '{print $1, $2}' | sed "s|$root/||")
+  [[ $actual == "$received" ]]
   sudo test ! -e "$root/$active"
   rm -f "$work/watch" "$work/temp"
   extra="transfer offline alive reconnected"
 }
 run_case() {
   local name=$1 mask=$2 root=$3 source_dir=$4 read_dir=$5 fs=$6 expected_owner=$7 expected_uid=$8
-  local request snapshot sum server_sum presented mode group owner checks before mounted gid
+  local request snapshot sum server_sum presented mode group owner checks before mounted original_mounts gid
   local extra="" fault_request="" fault_snapshot="" offline_request="" offline_snapshot=""
   cname=g5sig-$name
   echo "=== G5 $name ==="
@@ -307,8 +334,7 @@ run_case() {
   docker exec "$cname" id -G | tr ' ' '\n' | grep -Fx "$SHARED_GID" >/dev/null
   docker exec "$cname" sh -c 'grep "^Umask:" /proc/$(pidof signals)/status' | grep '0077' >/dev/null
   if [[ $fs != local ]]; then
-    [[ $(findmnt -n -M "$source_dir" -o FSTYPE) == "$fs" ]]
-    [[ $(findmnt -n -M "$read_dir" -o FSTYPE) == "$fs" ]]
+    original_mounts=$(host_mounts)
     mounted=$(mount_id)
     printf '%s\n' "$mounted" > "$out/$name.mount"
   fi
