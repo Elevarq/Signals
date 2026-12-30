@@ -157,7 +157,10 @@ On both NFS and SMB/CIFS, beyond the default-identity export leg:
 
 **Mapping.** Keep the image identity. Check NFS squash on the exact server
 file. Verify CIFS client presentation independently of the authenticated
-non-root SMB writer and reader sessions. Check backing file protection,
+non-root SMB writer and reader sessions. For the mapped case, change the
+authenticated server writer, retain effective access to protect the file on
+the writer mount and independently check the reader mount's forced owner.
+Check backing file protection,
 unauthorized denial, real consumer read and retirement. Never repair the mount.
 
 **Denial.** Verify C7 failure for the writer, path and permission cause.

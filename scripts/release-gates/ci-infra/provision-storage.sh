@@ -27,7 +27,7 @@ restore() {
   if [[ -n $service ]]; then sudo timeout 90 systemctl start "$service"; fi
   if [[ -n $cname ]]; then
     docker kill -s CONT "$cname" >/dev/null 2>&1
-    docker logs --tail 15 "$cname" 2>&1 | redact_secrets
+    logs | redact_secrets | grep -v '"msg":"http request"' | tail -20
   fi
 }
 cleanup() {
@@ -192,6 +192,12 @@ g5_collect_assert() {
   presented=$(docker exec "$cname" stat -c %u "/inbox/$file")
   [[ $presented == "$expected_uid" ]]
   [[ $(docker exec "$cname" stat -c %a:%g "/inbox/$file") == "640:$SHARED_GID" ]]
+  reader_view=$(consume stat -c %u "$path")
+  if [[ $fs == cifs ]]; then
+    [[ $reader_view == "$view" ]]
+  else
+    [[ $reader_view == "$owner" ]]
+  fi
   [[ $(consume stat -c %a:%g "$path") == "640:$SHARED_GID" ]]
   # Reject observer failure as well as unauthorized success.
   sudo -u nobody timeout 20 python3 - "$root/$file" "$path" <<'PY'
@@ -233,7 +239,7 @@ denial() {
   local baseline rc actual
   baseline=$(inventory)
   [[ -n $baseline ]]
-  sudo chmod 0500 "$root"
+  sudo chmod 0550 "$root"
   c7 denied
   dispatch
   completed
@@ -336,7 +342,7 @@ interrupt() {
 }
 run_case() {
   local name=$1 mask=$2 root=$3 source_dir=$4 read_dir=$5 fs=$6 expected_owner=$7 expected_uid=$8
-  local request snapshot sum server_sum presented mode group owner checks before mounted original_mounts gid
+  local request snapshot sum server_sum presented reader_view mode group owner checks before mounted original_mounts gid
   local extra="" fault_request="" fault_snapshot="" offline_request="" offline_snapshot=""
   cname=g5sig-$name
   echo "=== G5 $name ==="
@@ -366,11 +372,11 @@ run_case() {
   esac
   g5_collect_assert
   python3 - "$name" "$fs" "$request" "$snapshot" "$sum" "$server_sum" "$mode" "$fault_request" "$fault_snapshot" \
-      "$SIGNALS_UID" "$reader" "$owner" "$presented" "$group" "$checks $extra" "$offline_request" "$offline_snapshot" "$smb_owner" <<'PY' | tee -a "$out/receipts.jsonl"
+      "$SIGNALS_UID" "$reader" "$owner" "$presented" "$group" "$checks $extra" "$offline_request" "$offline_snapshot" "$smb_owner" "$reader_view" <<'PY' | tee -a "$out/receipts.jsonl"
 import json,sys
 row=dict(zip("case fs request snapshot sha256 server_sha256 mode fault_request fault_snapshot".split(),sys.argv[1:10]))
 row.update(zip("writer reader owner presented group".split(),map(int,sys.argv[10:15])))
-row.update(checks=sys.argv[15].split(), offline_request=sys.argv[16], offline_snapshot=sys.argv[17])
+row.update(reader_view=int(sys.argv[19]), checks=sys.argv[15].split(), offline_request=sys.argv[16], offline_snapshot=sys.argv[17])
 if row["fs"] == "cifs":
     row["account"] = int(sys.argv[18])
 print(json.dumps(row))
@@ -440,7 +446,8 @@ for leg in nfs nfs-custom nfs-denial nfs-interrupt; do
   if [[ $alias_dir != "$backing" ]]; then sudo umount "$alias_dir"; fi
 done
 # Distinct local Samba accounts. Never authenticate as root or permit guests.
-for account in g5writer g5consumer; do
+sudo useradd -M -N -u "$CUSTOM_UID" -g "$SHARED_GID" g5mapped
+for account in g5writer g5consumer g5mapped; do
   password=$(openssl rand -hex 24)
   printf '%s\n%s\n' "$password" "$password" | sudo smbpasswd -s -a "$account" >/dev/null
   (umask 077; printf 'username=%s\npassword=%s\n' "$account" "$password" >"$work/$account")
@@ -449,6 +456,13 @@ for leg in smb smb-custom smb-denial smb-interrupt; do
   backing=$(mktemp -d)
   sudo chown root:"$SHARED_GID" "$backing"
   sudo chmod 2770 "$backing"
+  account=g5writer
+  view=$reader
+  if [[ $leg == smb-custom ]]; then
+    account=g5mapped
+    view=$CUSTOM_UID
+  fi
+  smb_owner=$(id -u "$account")
   sudo tee /etc/samba/smb.conf >/dev/null <<EOF
 [global]
    interfaces = lo
@@ -458,18 +472,24 @@ for leg in smb smb-custom smb-denial smb-interrupt; do
    path = $backing
    writable = yes
    guest ok = no
-   valid users = g5writer g5consumer
+   valid users = $account g5consumer
    create mask = 0640
    force create mode = 0640
    store dos attributes = yes
 EOF
   sudo timeout 60 systemctl restart smbd
-  expected=$SIGNALS_UID
-  if [[ $leg == smb-custom ]]; then expected=$CUSTOM_UID; fi
   opts="vers=3.1.1,gid=$SHARED_GID,forceuid,forcegid,file_mode=0640,dir_mode=0770,nounix,nosharesock,actimeo=0,soft,echo_interval=5"
-  sudo timeout 45 mount -t cifs //localhost/g5share /mnt/g5-smb -o "credentials=$work/g5writer,uid=$expected,$opts"
-  sudo timeout 45 mount -t cifs //localhost/g5share /mnt/g5-reader -o "credentials=$work/g5consumer,uid=$reader,$opts"
-  run_case "$leg" 077 "$backing" /mnt/g5-smb /mnt/g5-reader cifs "$smb_owner" "$expected"
+  sudo timeout 45 mount -t cifs //localhost/g5share /mnt/g5-smb -o "credentials=$work/$account,uid=$SIGNALS_UID,$opts"
+  sudo timeout 45 mount -t cifs //localhost/g5share /mnt/g5-reader -o "credentials=$work/g5consumer,uid=$view,$opts"
+  # Demonstrate why a forced, unrelated local owner is not a writer
+  # credential. Keep this capability observation separate from acceptance.
+  if [[ $leg == smb-custom ]]; then
+    docker run --rm --network none --group-add "$SHARED_GID" -v /mnt/g5-reader:/inbox "$CANDIDATE_IMAGE_DIGEST" sh -ec '
+      p=$(mktemp /inbox/.access.XXXXXX)
+      if chmod 0640 "$p"; then echo "Mapped client can set mode"; else echo "Mapped client cannot set mode"; fi
+      rm "$p"'
+  fi
+  run_case "$leg" 077 "$backing" /mnt/g5-smb /mnt/g5-reader cifs "$smb_owner" "$SIGNALS_UID"
   sudo timeout 45 umount /mnt/g5-smb /mnt/g5-reader
 done
 python3 "$here/emit-provision-evidence.py" \

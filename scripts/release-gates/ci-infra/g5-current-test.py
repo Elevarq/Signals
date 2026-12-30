@@ -60,9 +60,10 @@ class G5(unittest.TestCase):
         records = []
         for i, case in enumerate(cases):
             fs = "nfs4" if case.startswith("nfs") else "cifs" if case.startswith("smb") else "local"
-            row = dict(account=1003 if fs=="cifs" else 0, case=case, fs=fs, writer=1001, reader=1002, request=str(i), snapshot=str(i),
-                       mode="640", group=20001, owner=23105 if case=="nfs-custom" else 1003 if fs=="cifs" else 1001,
-                       presented=23105 if case.endswith("custom") else 1001,
+            row = dict(account=23105 if case=="smb-custom" else 1003 if fs=="cifs" else 0, case=case, fs=fs, writer=1001, reader=1002, request=str(i), snapshot=str(i),
+                       mode="640", group=20001, owner=23105 if case.endswith("custom") else 1003 if fs=="cifs" else 1001,
+                       presented=23105 if case=="nfs-custom" else 1001,
+                       reader_view=23105 if case=="smb-custom" else 1002 if fs=="cifs" else 23105 if case=="nfs-custom" else 1001,
                        sha256="%064x"%i, server_sha256="%064x"%i,
                        checks=["c7","signature","read","retire","excluded","policy"])
             if case.endswith("denial"):
@@ -78,6 +79,11 @@ class G5(unittest.TestCase):
                        dict(server_sha256="0"*64), dict(checks=["c7"]), dict(fault_request="10"),dict(mode="644")]:
             bad = copy.deepcopy(records)
             bad[-1].update(change)
+            with self.assertRaises(ValueError):
+                verify(bad)
+        for change in [dict(reader_view=1002), dict(account=1003, owner=1003), dict(presented=23105)]:
+            bad = copy.deepcopy(records)
+            bad[6].update(change)
             with self.assertRaises(ValueError):
                 verify(bad)
         for bad in [records[:-1], records+records[:1], [], None]:

@@ -71,7 +71,9 @@ def storage(records):
         custom = case.endswith("custom")
         if (any(type(r[k]) is not int or r[k] <= 0 for k in ("writer","reader","owner","presented","group")) or
                 r["writer"] == r["reader"] or r["mode"] != "640" or r["group"] != 20001 or
-                r["presented"] != (23105 if custom else r["writer"]) or
+                r["presented"] != (23105 if case == "nfs-custom" else r["writer"]) or
+                r["reader_view"] != ((23105 if custom else r["reader"]) if fs == "cifs" else r["owner"]) or
+                (case == "smb-custom" and r["owner"] != 23105) or
                 (fs != "cifs" and r["owner"] != r["presented"]) or
                 (fs == "cifs" and (r["owner"] == r["reader"] or r["owner"] != r["account"])) or
                 not re.fullmatch("[0-9a-f]{64}", r["sha256"]) or
