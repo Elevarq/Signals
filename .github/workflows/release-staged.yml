@@ -41,6 +41,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+      actions: read
       id-token: write
       attestations: write
     outputs:
@@ -52,6 +53,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
+      - name: Verify independent source authorization (stage)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: python3 scripts/release-gates/qualification/source_approval.py stage
       - name: G1 lineage — refuse a candidate off the recovery baseline
         run: bash scripts/release-gates/check-lineage.sh HEAD
       - name: Record source SHA + build date

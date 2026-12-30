@@ -941,6 +941,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Requalification + promotion-consumption behavioural selftest
         run: bash scripts/release-gates/qualification/orchestration-selftest.sh
+      - name: Verify independent authorization with disposable test keys
+        run: python3 scripts/release-gates/qualification/source_approval_test.py
 
   # #954 / elevarq-ops#71: the adversarial promotion-authorization suite. Drives
   # the real consume-decision.py entry point and asserts REFUSE (exit 2) for all

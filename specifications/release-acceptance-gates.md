@@ -97,3 +97,31 @@ every gate implementation must satisfy.
 - Candidate off the baseline lineage → RAG-R001 rejection.
 - Empty/tag/malformed digest → RAG-R002 rejection.
 - Reviewer runner or candidate digest absent → RAG-R003 fail-closed.
+
+### Independent source authorization (#987)
+
+RAG-R008. Before building any release artifacts, require a successful main
+push CI run and ci-gate for the actual checkout and main tip, in addition to
+lineage. The owner independently signs the exact repository, branch, SHA,
+version, workflow, run, attempt, operation, original build ID and expiry
+using an out-of-band trusted SSH signing key. Verify the detached signature
+in the existing protected environment approval. No workflow input, agent
+assertion or environment approval alone authorizes a source. Require distinct
+authorization for qualification and publication, and independently verify
+the original staging authorization at both subsequent entry points. For this
+contract keep the approved harness and product on the same main revision.
+Retain previous evidence from split-harness runs unchanged. Never reinterpret
+a private stage or qualify signature as production authorization.
+
+RAG-R009. For full candidate qualification exercise the signed distribution's
+actual Compose kit and candidate image through the customer guide on Linux.
+Require the effective running image to match the approved digest. No local
+rebuild, repair, credential or permissions shortcut may satisfy this gate.
+Run historical regression under the existing qualified reader scope. A
+historical invocation failure alone is insufficient. Verify the specific
+defect signature and the positive result against the candidate.
+
+RAG-R010. Distribution receipts bind the canonical kit, license, complete
+notices, release checksums and original build inventory. Cover all shipped
+Go targets, reproduce upstream attribution files and verify the linked
+module versions against the generated image SBOM. Block incomplete coverage.

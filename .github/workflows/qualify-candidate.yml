@@ -64,6 +64,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
+      - name: Verify independent source authorization (qualify)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.release_version }}
+          BUILD_RUN_ID: ${{ inputs.build_run_id }}
+          BUILD_SOURCE_SHA: ${{ inputs.build_source_sha }}
+        run: python3 scripts/release-gates/qualification/source_approval.py qualify
       - name: Authenticate private ECR and check isolation
         uses: ./.github/actions/candidate-ecr
         with:
@@ -83,12 +90,16 @@ jobs:
       - name: Verify dispatched identity == recorded inventory (fail closed; no trust of inputs)
         id: verify
         env:
+          REL: ${{ inputs.release_version }}
+          CHART_VERSION: ${{ inputs.chart_version }}
           IMAGE_DIGEST: ${{ inputs.image_digest }}
           CHART_DIGEST: ${{ inputs.chart_digest }}
           SRC_SHA: ${{ inputs.build_source_sha }}
           BUILD_RUN_ID: ${{ inputs.build_run_id }}
         run: |
           set -euo pipefail
+          jq -e --arg v "$REL" '.release_version==$v' receipt/inventory.json
+          test "$REL" = "$CHART_VERSION"
           invsha="$(python3 scripts/release-gates/qualification/verify-inventory.py \
             --built-inventory receipt/inventory.json \
             --image-digest "$IMAGE_DIGEST" --chart-digest "$CHART_DIGEST" \

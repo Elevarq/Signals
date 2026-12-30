@@ -87,6 +87,12 @@ jobs:
             echo "chart_d=$(norm "$CHART_DIGEST")"
             echo "src_sha=$(python3 -c 'import json;print(json.load(open("decision/qualification-decision.json"))["candidate"]["build_source_sha"])')"
           } >> "$GITHUB_OUTPUT"
+      - name: Verify independent source authorization (promote)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.release_version }}
+          BUILD_SOURCE_SHA: ${{ steps.refs.outputs.src_sha }}
+        run: python3 scripts/release-gates/qualification/source_approval.py promote
       - name: Install cosign (verify signatures + SBOM attestation)
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
       - name: Authenticate private ECR and check isolation
