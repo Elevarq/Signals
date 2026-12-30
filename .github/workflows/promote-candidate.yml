@@ -70,6 +70,13 @@ jobs:
       OWNER_ACTOR: ${{ github.actor }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Require independently qualified offline release signing
+        run: |
+          echo "::error::Publication blocked until independent offline release-signing qualification."
+          exit 1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
       - name: Download the qualification decision (from the qualify-candidate run)
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
@@ -205,6 +212,15 @@ jobs:
             5b3f1cbb86d869eee68120b9b45b9be983f3738442f87ee5f06b00edd0bab336 \
             oras /usr/local/bin
           oras version
+      - name: Build the OCI and CBOM verifier
+        run: |
+          bash scripts/install-pinned-tool.sh \
+            https://github.com/google/go-containerregistry/releases/download/v0.20.7/go-containerregistry_Linux_x86_64.tar.gz \
+            8ef3564d264e6b5ca93f7b7f5652704c4dd29d33935aff6947dd5adefd05953e \
+            crane /usr/local/bin
+          crane version
+          go -C scripts/release-gates/oci build -mod=readonly -o "$RUNNER_TEMP/oci-guard" .
+          "$RUNNER_TEMP/oci-guard" --claims README.md DOCKER_HUB.md CHANGELOG.md
       - name: Retrieve and verify private build assets
         env:
           GH_TOKEN: ${{ github.token }}
@@ -236,19 +252,21 @@ jobs:
                       for osname in ("darwin", "linux") for arch in ("amd64", "arm64")}
           packages.update({f"signals-{version}.tgz", f"signals-{version}.tar.gz", "LICENSE", "THIRD-PARTY-NOTICES"})
           entries = {item["name"]: item for item in inv["artifacts"]}
-          expected = {"image", "chart", "sbom", "_inventory_complete"} | {"binary:" + f for f in packages}
+          expected = {"image", "chart", "sbom", "cbom", "_inventory_complete"} | {"binary:" + f for f in packages}
           if set(entries) != expected or len(entries) != len(inv["artifacts"]):
               raise SystemExit("Qualified inventory has missing, duplicate or unexpected artifacts")
           dist = pathlib.Path("dist")
           files = list(dist.iterdir())
           if (any(p.is_symlink() or not p.is_file() for p in files)
-                  or {p.name for p in files} != packages | {"sbom.spdx.json", "SHA256SUMS", "inventory.json"}):
+                  or {p.name for p in files} != packages | {"sbom.spdx.json", "cbom.tar.gz", "SHA256SUMS", "inventory.json"}):
               raise SystemExit("Downloaded release file set differs from the qualified build")
           sums = []
           for name, item in entries.items():
               if name.startswith("binary:"):
                   filename = name[len("binary:"):]
                   sums.append(f"{item['sha256']}  ./{filename}\n")
+              elif name == "cbom":
+                  filename = "cbom.tar.gz"
               elif name == "sbom":
                   filename = "sbom.spdx.json"
               else:
@@ -279,6 +297,13 @@ jobs:
               raise SystemExit("Expected one nonempty changelog section for the qualified version")
           pathlib.Path("candidate-notes.md").write_text(notes[0] + "\n")
           PY
+      - name: Check signed CBOM against original qualified artifacts
+        env:
+          SRC_SHA: ${{ steps.refs.outputs.src_sha }}
+        run: |
+          "$RUNNER_TEMP/oci-guard" --claims candidate-notes.md
+          "$RUNNER_TEMP/oci-guard" --cbom-check dist "${PRIVATE_IMAGE}@${IMAGE_DIGEST##*@}" "$REL" "$SRC_SHA" \
+            "${CANDIDATE_REGISTRY}/elevarq/charts-candidates/signals@${CHART_DIGEST##*@}" "$REL-staging"
       - name: Keep private source credentials separate from public publisher
         run: |
           set -euo pipefail
@@ -380,6 +405,8 @@ jobs:
           done
       - name: Verify direct-download index, platforms, anonymous pull and signature
         id: verify_direct
+        env:
+          SRC_SHA: ${{ steps.refs.outputs.src_sha }}
         run: |
           set -euo pipefail
           repo=registry.elevarq.com/elevarq/signals
@@ -391,6 +418,7 @@ jobs:
           export HOME="$tmp" DOCKER_CONFIG="$tmp/.docker"
           mkdir -m 700 "$DOCKER_CONFIG"
           printf '%s\n' '{"auths":{}}' > "$DOCKER_CONFIG/config.json"
+          "$RUNNER_TEMP/oci-guard" "$repo@$digest" "$REL" "$SRC_SHA" "$REL"
           test "$(oras resolve "$repo:$REL")" = "$digest"
           # Download the entire index and all images into a fresh layout so
           # a cached GHCR layer or a matching child digest cannot pass.
@@ -436,6 +464,7 @@ jobs:
           docker buildx imagetools create --tag "docker.io/${DOCKERHUB_IMAGE}:${REL}" "$QUALIFIED"
           case "$REL" in *-*) : ;; *) docker buildx imagetools create --tag "docker.io/${DOCKERHUB_IMAGE}:latest" "$QUALIFIED" ;; esac
           scripts/cosign-sign-idempotent.sh "${DOCKERHUB_IMAGE}@${D}"
+          "$RUNNER_TEMP/oci-guard" "docker.io/${DOCKERHUB_IMAGE}@${D}" "$REL" "${{ steps.refs.outputs.src_sha }}" "$REL"
           if ! docker buildx imagetools inspect "docker.io/${DOCKERHUB_IMAGE}:${REL}" | grep -qiF "${D}"; then
             echo "::error::Docker Hub ${DOCKERHUB_IMAGE}:${REL} did not resolve to the qualified digest ${D}." >&2
             exit 1
@@ -478,6 +507,7 @@ jobs:
         run: |
           set -euo pipefail
           D="$(case "$IMAGE_DIGEST" in *@*) echo "${IMAGE_DIGEST##*@}";; *) echo "$IMAGE_DIGEST";; esac)"
+          "$RUNNER_TEMP/oci-guard" "${IMAGE_NAME}@${D}" "$REL" "${{ steps.refs.outputs.src_sha }}" "$REL"
           if ! docker buildx imagetools inspect "${IMAGE_NAME}:${REL}" | grep -qiF "${D}"; then
             echo "::error::GHCR ${IMAGE_NAME}:${REL} did not resolve to the qualified digest ${D}." >&2
             exit 1
@@ -554,6 +584,7 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             dist/sbom.spdx.json
+            dist/cbom.tar.gz
             dist/SHA256SUMS
             dist/LICENSE
             dist/THIRD-PARTY-NOTICES

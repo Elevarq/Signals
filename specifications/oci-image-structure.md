@@ -1,6 +1,8 @@
 # Signals image structural validation (#992)
 
-Status: ACTIVE
+## Status
+
+ACTIVE
 
 This implements the Signals checks in Elevarq Ops #82 for the current
 multi-platform distribution profile. The validator is release tooling.

@@ -68,6 +68,23 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: go.mod
+      - name: Install ORAS (pinned; OCI artifact copy-by-digest)
+        run: |
+          set -euo pipefail
+          bash scripts/install-pinned-tool.sh \
+            https://github.com/oras-project/oras/releases/download/v1.2.0/oras_1.2.0_linux_amd64.tar.gz \
+            5b3f1cbb86d869eee68120b9b45b9be983f3738442f87ee5f06b00edd0bab336 \
+            oras /usr/local/bin
+          oras version
+      - name: Build the OCI and CBOM verifier
+        run: |
+          bash scripts/install-pinned-tool.sh \
+            https://github.com/google/go-containerregistry/releases/download/v0.20.7/go-containerregistry_Linux_x86_64.tar.gz \
+            8ef3564d264e6b5ca93f7b7f5652704c4dd29d33935aff6947dd5adefd05953e \
+            crane /usr/local/bin
+          crane version
+          go -C scripts/release-gates/oci build -mod=readonly -o "$RUNNER_TEMP/oci-guard" .
+          "$RUNNER_TEMP/oci-guard" --claims README.md DOCKER_HUB.md CHANGELOG.md
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
       - name: Set up Docker Buildx
@@ -232,6 +249,16 @@ jobs:
             --type spdxjson \
             --predicate dist/sbom.spdx.json \
             "${{ env.IMAGE_NAME }}@${{ steps.push.outputs.digest }}"
+      - name: Verify both staged platforms and bind the cryptographic inventory
+        env:
+          STAGED: ${{ env.IMAGE_NAME }}@${{ steps.push.outputs.digest }}
+          CHART_DIGEST: ${{ steps.chart.outputs.chart_digest }}
+          VERSION: ${{ inputs.version }}
+          SRC_SHA: ${{ steps.src.outputs.sha }}
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/oci-guard" --cbom dist "$STAGED" "$VERSION" "$SRC_SHA" \
+            "${CANDIDATE_REGISTRY}/elevarq/charts-candidates/signals@${CHART_DIGEST}" "$VERSION-staging" | tee "$RUNNER_TEMP/oci-receipt.json"
       # Record the COMPLETE immutable artifact inventory BEFORE qualification
       # (RSR-R003/R005): image digest, chart digest, every binary SHA-256, SBOM
       # SHA-256. Qualification + promotion both bind to this exact inventory.
@@ -244,6 +271,7 @@ jobs:
           SRC_SHA: ${{ steps.src.outputs.sha }}
         run: |
           set -euo pipefail
+          CBOM_SHA="$(sha256sum dist/cbom.tar.gz | awk '{print $1}')"
           SBOM_SHA="$(sha256sum dist/sbom.spdx.json | awk '{print $1}')"
           {
             echo '{'
@@ -253,6 +281,7 @@ jobs:
             echo "    {\"name\": \"image\", \"digest\": \"${STAGED}\"},"
             echo "    {\"name\": \"chart\", \"digest\": \"${CHART_DIGEST}\"},"
             echo "    {\"name\": \"sbom\", \"sha256\": \"${SBOM_SHA}\"},"
+            echo "    {\"name\": \"cbom\", \"sha256\": \"${CBOM_SHA}\"},"
             while read -r sum f; do
               f="${f#./}"
               [ "$f" = "SHA256SUMS" ] && continue
@@ -265,14 +294,6 @@ jobs:
             echo '}'
           } > dist/inventory.json
           python3 -c "import json;json.load(open('dist/inventory.json'))"  # fail closed if malformed
-      - name: Install ORAS (pinned; OCI artifact copy-by-digest)
-        run: |
-          set -euo pipefail
-          bash scripts/install-pinned-tool.sh \
-            https://github.com/oras-project/oras/releases/download/v1.2.0/oras_1.2.0_linux_amd64.tar.gz \
-            5b3f1cbb86d869eee68120b9b45b9be983f3738442f87ee5f06b00edd0bab336 \
-            oras /usr/local/bin
-          oras version
       - name: Store binaries, chart, SBOM and checksums privately
         run: bash scripts/release-gates/private-assets.sh store
       - name: Upload only the original inventory and signed asset pointer

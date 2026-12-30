@@ -49,11 +49,19 @@ def authorize(op, sha, version, run, build, previous=False):
     attempt = info["run_attempt"]
     if previous:
         require(info["conclusion"] == "success", "original build did not succeed")
-        # Verify the historical authorization at build completion, not at
-        # promotion time. A fresh signature is required for each new operation.
-        at = datetime.fromisoformat(
-            info["updated_at"].replace("Z", "+00:00")
-        ).timestamp()
+        # The signed deadline governs starting the operation. Recheck the
+        # original successful authorization step, including its run attempt.
+        jobs = api(f"{path}/attempts/{attempt}/jobs?per_page=100")["jobs"]
+        checks = [
+            step["completed_at"]
+            for job in jobs
+            if job["head_sha"] == sha
+            for step in job["steps"]
+            if step["name"] == f"Verify independent source authorization ({op})"
+            and step["conclusion"] == "success"
+        ]
+        require(len(checks) == 1, "missing or ambiguous original authorization")
+        at = datetime.fromisoformat(checks[0].replace("Z", "+00:00")).timestamp()
     else:
         require(str(attempt) == os.environ["GITHUB_RUN_ATTEMPT"], "wrong attempt")
         at = time.time()

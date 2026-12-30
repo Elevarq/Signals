@@ -127,6 +127,43 @@ jobs:
           cosign verify "${signer[@]}" "$IMAGE" >/dev/null
           cosign verify "${signer[@]}" "${CANDIDATE_REGISTRY}/elevarq/charts-candidates/signals@$CHART" >/dev/null
           cosign verify-attestation "${signer[@]}" --type spdxjson "$IMAGE" >/dev/null
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install ORAS (pinned; OCI artifact copy-by-digest)
+        run: |
+          set -euo pipefail
+          bash scripts/install-pinned-tool.sh \
+            https://github.com/oras-project/oras/releases/download/v1.2.0/oras_1.2.0_linux_amd64.tar.gz \
+            5b3f1cbb86d869eee68120b9b45b9be983f3738442f87ee5f06b00edd0bab336 \
+            oras /usr/local/bin
+          oras version
+      - name: Build the OCI and CBOM verifier
+        run: |
+          bash scripts/install-pinned-tool.sh \
+            https://github.com/google/go-containerregistry/releases/download/v0.20.7/go-containerregistry_Linux_x86_64.tar.gz \
+            8ef3564d264e6b5ca93f7b7f5652704c4dd29d33935aff6947dd5adefd05953e \
+            crane /usr/local/bin
+          crane version
+          go -C scripts/release-gates/oci build -mod=readonly -o "$RUNNER_TEMP/oci-guard" .
+          "$RUNNER_TEMP/oci-guard" --claims README.md DOCKER_HUB.md CHANGELOG.md
+      - name: Recompute the cryptographic inventory from the signed candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN_ID: ${{ inputs.build_run_id }}
+          IMAGE: ${{ steps.verify.outputs.image_ref }}
+          CHART: ${{ inputs.chart_digest }}
+          VERSION: ${{ inputs.release_version }}
+          SRC_SHA: ${{ inputs.build_source_sha }}
+        run: |
+          set -euo pipefail
+          bash scripts/release-gates/private-assets.sh fetch receipt dist "$BUILD_RUN_ID"
+          for pair in sbom:sbom.spdx.json cbom:cbom.tar.gz; do
+            expected=$(jq -er --arg item "${pair%%:*}" '.artifacts[] | select(.name==$item) | .sha256' dist/inventory.json)
+            test "$(sha256sum "dist/${pair#*:}" | cut -d' ' -f1)" = "$expected"
+          done
+          "$RUNNER_TEMP/oci-guard" --cbom-check dist "$IMAGE" "$VERSION" "$SRC_SHA" \
+            "${CANDIDATE_REGISTRY}/elevarq/charts-candidates/signals@$CHART" "$VERSION-staging"
       - name: Publish the VERIFIED candidate bundle (candidate.json + verified inventory)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:

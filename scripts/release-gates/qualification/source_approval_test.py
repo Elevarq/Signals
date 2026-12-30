@@ -37,6 +37,22 @@ class ApprovalTest(unittest.TestCase):
             "actions/runs/12": self.run_info("qualify-candidate.yml"),
             "actions/runs/13": self.run_info("promote-candidate.yml"),
         }
+        # The signed operation may continue past its one-hour start window.
+        for run, op in [(11, "stage"), (12, "qualify")]:
+            self.api[f"actions/runs/{run}/attempts/1/jobs?per_page=100"] = {
+                "jobs": [
+                    {
+                        "head_sha": self.sha,
+                        "steps": [
+                            {
+                                "name": f"Verify independent source authorization ({op})",
+                                "conclusion": "success",
+                                "completed_at": "2030-03-17T17:46:40Z",
+                            }
+                        ],
+                    }
+                ]
+            }
         self.ci = {
             "id": 4,
             "conclusion": "success",
@@ -69,7 +85,7 @@ class ApprovalTest(unittest.TestCase):
             run_attempt=1,
             event="workflow_dispatch",
             conclusion="success",
-            updated_at="2030-03-17T17:46:40Z",
+            updated_at="2030-03-17T21:46:40Z",
         )
 
     def gh(self, path):
@@ -165,6 +181,15 @@ class ApprovalTest(unittest.TestCase):
         )
         self.approve("qualify", 12, "qualify-candidate.yml", "candidate-read")
         guard.check("qualify")
+        step = self.api["actions/runs/11/attempts/1/jobs?per_page=100"]["jobs"][0][
+            "steps"
+        ][0]
+        for field, value in [
+            ("completed_at", "2030-03-17T19:00:00Z"),
+            ("conclusion", "skipped"),
+        ]:
+            with patch.dict(step, {field: value}), self.assertRaises(ValueError):
+                guard.check("qualify")
         os.environ.update(GITHUB_RUN_ID="13", QUALIFY_RUN_ID="12")
         self.result = {
             "qualification": {"run_id": "12-1", "harness_sha": self.sha},

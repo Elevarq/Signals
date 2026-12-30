@@ -367,7 +367,7 @@ func writePrivateExport(output string, body io.Reader) (int64, error) {
 		return 0, err
 	}
 	tmp := f.Name()
-	defer os.Remove(tmp)
+	defer func() { _ = os.Remove(tmp) }()
 	// Check the descriptor before copying any evidence. Some mounts
 	// present a fixed mode even when chmod succeeds.
 	if err := f.Chmod(0o600); err != nil {
