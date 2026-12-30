@@ -156,6 +156,25 @@ as an attempt/row count.
   must red the gate with a readiness error, never with a wall of collector
   `execution_error`s. (#981; mirrors the authenticated-readiness hardening of
   #943/#974)
+- **SLQ-R012** — The CI lane passes the SingleStore root password to client
+  processes ONLY through the environment: the service container carries
+  `MYSQL_PWD` (alongside the image's `ROOT_PASSWORD` provisioning variable)
+  and client processes inherit it. The password MUST NOT appear on any
+  process argv — neither the client form (`singlestore -p<password>`), nor a
+  shell wrapper whose command string embeds a `MYSQL_PWD=<literal>`
+  assignment (the wrapper's own argv is equally visible in process
+  listings), nor a runner-side `docker exec -e MYSQL_PWD=<literal>`. This
+  extends the #970/#942 argv ban from `signals_ro` to root (#1162) and
+  follows the same `MYSQL_PWD`/`PGPASSWORD` convention as G4D
+  (g4-deployment-resolution). Scope note: this rule governs the root
+  credential in the CI lane, where the service container's env already holds
+  it, so env-only transport costs nothing; the blessed `signals_ro` probe
+  (`singlestore-live-qual.sh`) still uses a runner-side `docker exec -e` for
+  a credential the container env does not carry — a deliberate, weaker bound
+  for the low-privilege fixture account, not an oversight. Enforced
+  statically by
+  `tests/ci_singlestore_argv_password_test.go`; behaviorally, the lane's own
+  health probe and seed step red the job if env-based authentication breaks.
 
 ## Invariants
 

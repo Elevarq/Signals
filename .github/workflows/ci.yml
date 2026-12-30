@@ -506,10 +506,13 @@ jobs:
         image: ghcr.io/singlestore-labs/singlestoredb-dev@sha256:a1382fb701a4ccd1c15ad3ff26de20a896fbd57792f097f516398c1cac245910
         env:
           ROOT_PASSWORD: dev-root-pw
+          # SLQ-R012: clients (health-cmd, seed docker-exec) authenticate from
+          # the container environment — the password never rides an argv.
+          MYSQL_PWD: dev-root-pw
         ports:
           - 3306:3306
         options: >-
-          --health-cmd "singlestore -u root -pdev-root-pw -e 'SELECT 1'"
+          --health-cmd "singlestore -u root -e 'SELECT 1'"
           --health-interval 15s
           --health-timeout 10s
           --health-retries 40
@@ -532,9 +535,11 @@ jobs:
         # Dev Image, not on the runner (same reasoning as the ClickHouse seed).
         # examples/singlestore-init.sql creates signals_ro WITH a password, so the
         # daemon's later network connection from the runner host authenticates.
+        # Auth comes from the container env (MYSQL_PWD, SLQ-R012) — docker exec
+        # inherits it; no password on the exec argv.
         run: >-
           docker exec -i ${{ job.services.singlestore.id }}
-          singlestore -u root -pdev-root-pw < examples/singlestore-init.sql
+          singlestore -u root < examples/singlestore-init.sql
 
       - name: Readiness-probe selftest (SLQ-R011)
         # Stub-driven, millisecond-fast; pins the bounded MV_* readiness gate
