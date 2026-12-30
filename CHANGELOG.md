@@ -13,6 +13,8 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 - Protect structured credentials in diagnostic data before storage and
   export. Treat existing snapshots as sensitive.
 - Save CLI exports privately, preserving the previous file on transfer errors.
+- Reject impossible collection dates at startup and prevent repeated immediate
+  runs when a schedule has no future occurrence.
 - Verify the shipped installation kit, candidate image and storage access,
   and include updated dependency notices in the distribution.
 
