@@ -281,7 +281,8 @@ func (c *Collector) collectMySQLWire(ctx context.Context, tgt config.TargetConfi
 
 	// Collector orchestration (real). The catalog is selected by engine via the
 	// single CatalogFor registry (ECD-R008). Redaction mirrors the PostgreSQL
-	// high-sensitivity posture: redact sensitive query text unless opted in.
+	// high-sensitivity posture. Opt-out suppresses live SQL. Credential
+	// protection is unconditional.
 	// SCH-R004: bound each collector by the configured per-query timeout while
 	// the target context remains the outer bound of the cycle.
 	runner := boundedSingleStoreRunner(conn.runner, c.queryTimeout)

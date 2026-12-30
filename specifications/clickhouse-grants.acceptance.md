@@ -22,12 +22,12 @@ needing the optional (cross-user) grant.
 
 ---
 
-### TC-CHG-02: query-log collector is HighSensitivity with query redacted (invariant)
+### TC-CHG-02: query-log collector is HighSensitivity with query redacted on opt-out (invariant)
 
 **Rule:** CHG-R003
 
 **Given:** `clickhouse_query_log_v1`. **When:** inspected. **Then:** it is
-`HighSensitivity` with `query` in `SensitiveColumns` (redacted by default;
+`HighSensitivity` with `query` in `SensitiveColumns` (redacted on opt-out,
 `normalized_query_hash` retained). **Expected:** Pass — redaction is the
 defense-in-depth layer over the optional grant.
 

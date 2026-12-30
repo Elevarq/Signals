@@ -17,7 +17,7 @@ engines**.
 This spec has two layers:
 
 - **Enforced now (producer, CI-gated):** every engine's workload collector
-  carries its native typed identity and redacts its sample/normalized SQL
+  carries its native typed identity and applies SQL retention controls
   (WMM-R001, WMM-R003). Verified by the cross-engine workload-identity guard.
 - **Deferred model (additive envelope):** the normalized `source/units/scope/
   observed_from/observed_to/reset-uptime` envelope that will accompany the native
@@ -31,7 +31,7 @@ unchanged; native evidence is always retained.
 
 ## Per-engine workload identity + units (confirmed live)
 
-| Engine | Workload collector | Identity kind | Identity column | Sample SQL (redacted) | Observation | Key units |
+| Engine | Workload collector | Identity kind | Identity column | Sample SQL (WMM-R003) | Observation | Key units |
 |--------|--------------------|---------------|-----------------|-----------------------|-------------|-----------|
 | PostgreSQL | `pg_stat_statements_v1` | `queryid` | `queryid` (via `s.*`) | statement text (RedactStatementSecrets) | cumulative since reset | `total_exec_time` ms, `calls` count, `rows` count, `shared_blks_*` blocks |
 | MySQL | `mysql_statement_digests_v1` | `digest` | `DIGEST` | `DIGEST_TEXT` | cumulative counters | `SUM_TIMER_WAIT` picoseconds, `COUNT_STAR` count, `SUM_ROWS_*` count |
@@ -71,10 +71,10 @@ unchanged; native evidence is always retained.
   `digest`) are distinguished by `scope`. Consumers (Analyzer, #530) must not
   cross-equate identities.
 - **WMM-R003** (enforced) | The sample/normalized SQL accompanying a workload
-  identity is redacted by default: PostgreSQL statement text
-  (`RedactStatementSecrets`), MySQL/MariaDB `DIGEST_TEXT`, SingleStore
-  `QUERY_TEXT`, ClickHouse `query`. The non-sensitive identity (hash/id) is
-  retained.
+  identity is subject to unconditional structured credential masking.
+  MySQL/MariaDB `DIGEST_TEXT` requires explicit opt-in. SingleStore
+  `QUERY_TEXT` and ClickHouse `query` are retained unless high-sensitivity
+  collection is disabled. The non-sensitive identity (hash/id) is retained.
 - **WMM-R004** (deferred model) | The additive normalized envelope — `source`,
   per-field `units`, `scope`, `observed_from`/`observed_to`, reset/uptime markers,
   and the cumulative/interval/event classification — will accompany the native
@@ -85,9 +85,8 @@ unchanged; native evidence is always retained.
 
 - **INV-WMM-01** | A workload identity value is never presented as equatable with
   one from a different engine (distinct `scope`).
-- **INV-WMM-02** | No raw or sample SQL text leaves the instance in a default
-  (non-high-sensitivity) collection (WMM-R003); only the non-sensitive typed
-  identity is retained.
+- **INV-WMM-02** | SQL retention follows WMM-R003. The typed identity is
+  retained independently of the SQL retention controls.
 - **INV-WMM-03** | Native engine payload/evidence always accompanies (is never
   replaced by) any normalized representation.
 

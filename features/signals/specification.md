@@ -863,6 +863,18 @@ sensitive column names (`SensitiveColumns`):
   in `collector_status.json`. (Pre-2026-05 behavior preserved for
   these.)
 
+**Credential protection (INV-SIGNALS-07)** applies independently of R075.
+Before encoding any returned statement, mask structured password literals
+(including truncated snippets), connection password assignments, database URI
+passwords, `IDENTIFIED BY` credentials and pipeline `CREDENTIALS` literals.
+This applies to PostgreSQL statement statistics,
+all four activity collectors above including both sides of a blocking lock,
+MySQL and MariaDB live and retained digest text, SingleStore statement text
+and both ClickHouse query logs. Always null SingleStore pipeline `CONFIG_JSON`.
+Keep ordinary authorized SQL, lock evidence and pipeline metadata. The
+separate `collect_normalized_query_text` gate still defaults to false.
+This finite protection does not scan arbitrary free-form text (#189).
+
 Each high-sensitivity collector declares its own branch. The
 classifying flag (`HighSensitivity=true`) is unchanged; the
 `SensitiveColumns` list distinguishes the two opt-out paths and lets

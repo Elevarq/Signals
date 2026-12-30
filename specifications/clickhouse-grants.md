@@ -45,11 +45,13 @@ read-only by construction.
   `skipped`** (ACCESS_DENIED → ClickHouse error code 497 → `skipped` /
   `permission_denied`, per `clickhouse-backend.md` CHB-R004) — never `failed`.
   "Broad logs inaccessible" is an explicit degraded capability, not an error.
-- **Redaction is defense in depth, not the boundary.** `clickhouse_query_log_v1`
-  is `HighSensitivity` with `query` redacted by default (the non-sensitive
-  `normalized_query_hash` identity is retained, #533). The DB grant is the
-  primary control; redaction protects the payload if the optional grant is in
-  place.
+- Both query log collectors retain authorized `query` text by default
+  (`high_sensitivity_collectors_enabled=true`). Disabling this setting nulls
+  `query` and preserves `normalized_query_hash` where available (#533).
+
+Signals masks supported structured credential literals in retained SQL
+regardless of the sensitivity setting (INV-SIGNALS-07). Arbitrary literals
+and comments can still contain sensitive data.
 
 ## Rules
 
@@ -57,7 +59,7 @@ read-only by construction.
 |----|------|
 | **CHG-R001** | The baseline role is `SELECT` on the 11 metadata `system.*` tables; read-only (writes are ACCESS_DENIED). It collects 12/14 collectors and confers no cross-user query visibility. |
 | **CHG-R002** | The two query-workload collectors (`clickhouse_query_log_v1`, `clickhouse_query_thread_log_v1`) require the optional `SELECT` on `system.query_log` + `system.query_thread_log`; without it they degrade to `skipped` (ACCESS_DENIED → 497), never `failed` (CHB-R004). |
-| **CHG-R003** | The optional query-log grant exposes cross-user query text/user/schema and must be separately approved; it is NOT part of the default baseline. Signals redacts `query` by default (defense in depth); the DB grant is the primary boundary. |
+| **CHG-R003** | The optional query-log grant exposes cross-user query text/user/schema and must be separately approved; it is NOT part of the default baseline. Signals retains `query` unless high-sensitivity collection is disabled. The DB grant is the primary boundary. |
 | **CHG-R004** | Signals never requires a write, admin, or `SYSTEM`/superuser grant on ClickHouse; the role is `SELECT`-only. |
 
 ## Invariants
@@ -78,7 +80,7 @@ GRANT SELECT ON system.asynchronous_metrics, system.clusters, system.databases,
   TO signals_ro;
 
 -- Optional (separately approved): query-workload evidence. Exposes every user's
--- query text/user/schema; Signals redacts `query` by default.
+-- query text/user/schema; Signals retains authorized SQL by default.
 -- GRANT SELECT ON system.query_log, system.query_thread_log TO signals_ro;
 ```
 

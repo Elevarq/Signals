@@ -160,7 +160,7 @@ func Catalog() []Collector {
 		{
 			// #618: native streaming-ingest pipelines. CONFIG_JSON embeds the
 			// source connection (Kafka/S3) config, which can carry credentials ->
-			// HighSensitivity + redacted; operational fields (name/state/user/time)
+			// always nulled. Operational fields (name/state/user/time)
 			// are preserved. Empty when no pipelines exist is a legitimate success.
 			// Baseline SELECT, PROCESS grant.
 			ID:               "singlestore_pipelines_v1",

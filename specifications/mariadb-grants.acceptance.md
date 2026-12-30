@@ -22,7 +22,7 @@ legitimate empty). **Expected Result:** Confirmed live by the
 
 ---
 
-### TC-MDG-02: cross-user SQL / locked data is redacted by default (invariant)
+### TC-MDG-02: cross-user SQL / locked data is redacted on opt-out with separate digest control (invariant)
 
 **Rule:** MDG-R003
 

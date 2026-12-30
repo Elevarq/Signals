@@ -20,6 +20,8 @@ import (
 	"time"
 
 	chdriver "github.com/ClickHouse/clickhouse-go/v2"
+
+	"github.com/elevarq/signals/internal/safety"
 )
 
 // Collector is one read-only ClickHouse query and its handling metadata. Shares
@@ -173,11 +175,15 @@ func collectWithClock(ctx context.Context, run QueryRunner, cat []Collector, red
 			results = append(results, res)
 			continue
 		}
-		if redactSensitive && len(c.SensitiveColumns) > 0 {
+		if len(c.SensitiveColumns) > 0 {
 			for _, row := range rows {
 				for _, col := range c.SensitiveColumns {
-					if _, ok := row[col]; ok {
-						row[col] = nil
+					if v, ok := row[col]; ok {
+						if redactSensitive {
+							row[col] = nil
+						} else {
+							row[col] = safety.StatementValue(v)
+						}
 					}
 				}
 			}

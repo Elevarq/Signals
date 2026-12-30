@@ -56,15 +56,19 @@ locked data:
 
 | Collector | Sensitive field | What it exposes | Default handling |
 |-----------|-----------------|-----------------|------------------|
-| `mariadb_processlist_v1` | `INFO` | the live SQL text of every session | **HighSensitivity → redacted** |
-| `mariadb_innodb_transactions_v1` | `trx_query` | the live SQL of every active transaction | **HighSensitivity → redacted** |
-| `mariadb_innodb_locks_v1` | `lock_data` | the locked index-key values (row data) | **HighSensitivity → redacted** |
-| `mariadb_statement_digests_v1` | `DIGEST_TEXT` | normalized sample SQL per digest (perf_schema-gated) | **HighSensitivity → redacted** |
+| `mariadb_processlist_v1` | `INFO` | the live SQL text of every session | Retained unless high-sensitivity collection is disabled |
+| `mariadb_innodb_transactions_v1` | `trx_query` | the live SQL of every active transaction | Retained unless high-sensitivity collection is disabled |
+| `mariadb_innodb_locks_v1` | `lock_data` | the locked index-key values (row data) | Retained unless high-sensitivity collection is disabled |
+| `mariadb_statement_digests_v1` | `DIGEST_TEXT` | normalized sample SQL per digest (perf_schema-gated) | Null unless `collect_normalized_query_text` is enabled |
 
 Non-SQL metadata (schema/table names, engine/version, counters, GTID/replication
-state, Galera membership, account user/host) is native evidence. Redaction nils
-the sensitive columns by default; it is **defense in depth** — the `PROCESS` grant
-is the primary control over whether cross-user SQL is reachable at all.
+state, Galera membership, account user/host) is native evidence. The `PROCESS` grant
+is the primary control over cross-user SQL. By default
+`high_sensitivity_collectors_enabled` is true.
+
+Signals masks supported structured credential literals in retained SQL
+regardless of the sensitivity setting (INV-SIGNALS-07). Arbitrary literals
+and comments can still contain sensitive data.
 
 ## Rules
 
@@ -72,7 +76,7 @@ is the primary control over whether cross-user SQL is reachable at all.
 |----|------|
 | **MDG-R001** | Baseline role = `GRANT SELECT, PROCESS ON *.*`; read-only, covers all 15 collectors. No write/admin/superuser privilege is ever required. |
 | **MDG-R002** | `PROCESS` is the only privilege beyond `SELECT`; it broadens `PROCESSLIST` / `INNODB_TRX` / `INNODB_LOCKS` from own-session to all sessions. Without it those are own-session only (not denied); the rest of the catalog is unaffected. |
-| **MDG-R003** | Every collector that can surface cross-user SQL or locked row data (`INFO`, `trx_query`, `lock_data`, `DIGEST_TEXT`) is `HighSensitivity` and redacted by default (defense in depth); the DB grant is the primary boundary. |
+| **MDG-R003** | Every collector that can surface cross-user SQL or locked row data (`INFO`, `trx_query`, `lock_data`, `DIGEST_TEXT`) is `HighSensitivity` and follows the collection controls above. The DB grant is the primary boundary. |
 | **MDG-R004** | No elevated/optional grant is required; perf_schema-off (`metadata_locks`, `statement_digests`), standalone-replication, and Galera-not-connected states are legitimate empty results, never failures. |
 
 ## Example
@@ -84,7 +88,7 @@ GRANT SELECT, PROCESS ON *.* TO 'signals_ro'@'%';
 
 Operator privacy note: granting `PROCESS` lets the monitoring role observe every
 session's live SQL, active-transaction SQL, and locked row-key values (all
-redacted by Signals before persistence). Omitting `PROCESS` limits that to the
+retained by default). Omitting `PROCESS` limits that to the
 collector's own session. The password is supplied out of band, never checked in.
 
 ## Traceability

@@ -61,6 +61,10 @@ disables this setting in `examples/mysql-daemon.yaml`. The independent
 `collect_normalized_query_text` option defaults to false, keeping `DIGEST_TEXT`
 redacted unless enabled (see `structural-query-text.md`).
 
+Signals masks supported structured credential literals in retained SQL
+regardless of the sensitivity setting (INV-SIGNALS-07). Arbitrary literals
+and comments can still contain sensitive data.
+
 ## Rules
 
 | ID | Rule |

@@ -43,14 +43,14 @@ stronger than the retired fixture replay.
 
 ---
 
-### TC-SSG-03: cross-user SQL is redacted; current-user-only without PROCESS (#554)
+### TC-SSG-03: cross-user SQL is redacted on opt-out, configuration is always null, current-user-only without PROCESS (#554)
 
 **Rule:** SSG-R004, INV-SSG-02
 
 **Given:** `Catalog()`. **When:** each collector that selects a cross-user SQL
 column (`QUERY_TEXT` in `MV_PLANCACHE`, `INFO` in `MV_PROCESSLIST`) or connection
 credentials (`CONFIG_JSON` in `PIPELINES`) is inspected. **Then:** it is
-`HighSensitivity` with that column in `SensitiveColumns` (redacted by default).
+`HighSensitivity` with that column in `SensitiveColumns`. SQL is retained by default and configuration is always null.
 Without `PROCESS` the live-workload views are current-user-only (a documented
 state, not a denial); the `CLUSTER`-elevated collectors degrade to skipped
 (TC-SSG-01).
