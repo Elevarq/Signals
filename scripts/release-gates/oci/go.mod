@@ -1,6 +1,6 @@
 module github.com/elevarq/signals/scripts/release-gates/oci
 
-go 1.23.0
+go 1.26.12
 
 require (
 	github.com/opencontainers/go-digest v1.0.0
