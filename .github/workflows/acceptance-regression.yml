@@ -33,6 +33,12 @@ on:
         default: "g1"
         type: string
 
+env:
+  # Required by the candidate-ecr admission action (same source as
+  # qualify-candidate.yml).
+  CANDIDATE_REGISTRY: ${{ vars.CANDIDATE_AWS_ACCOUNT_ID }}.dkr.ecr.us-east-1.amazonaws.com
+  CANDIDATE_MARKER_DIGEST: ${{ vars.CANDIDATE_MARKER_DIGEST }}
+
 jobs:
   demonstrate:
     name: FAIL(historical) -> PASS(candidate)
