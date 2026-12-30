@@ -512,6 +512,5 @@ EOF
 done
 python3 "$here/emit-provision-evidence.py" \
   --out "$out/g5-storage-evidence.json" --digest "$CANDIDATE_IMAGE_DIGEST" --gate G5.storage \
-  --assertions real_export_written,mode_0640,consumer_read_ok,no_root_no_0777,doctor_c7_ok \
-  --backends bind-022,bind-077,volume,nfs,smb,nfs-custom,nfs-denial,nfs-interrupt,smb-custom,smb-denial,smb-interrupt
+  --assertions real_export_written,mode_0640,consumer_read_ok,no_root_no_0777,doctor_c7_ok
 echo "G5 provision PASS"

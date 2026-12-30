@@ -77,6 +77,26 @@ class G5(unittest.TestCase):
                 row.update(fault_request="f"+str(i), fault_snapshot="s"+str(i))
             records.append(row)
         verify(records)
+        # Exercise the actual emitter and reviewer as a pair. Order is not
+        # evidence, but every case is mandatory and must appear once.
+        from unittest.mock import patch
+        import os
+        here = Path(__file__).parent
+        emit = runpy.run_path(str(here / "emit-provision-evidence.py"))["main"]
+        review = runpy.run_path(str(here.parent / "reviewer/verify-provision-evidence.py"))["verify"]
+        digest = "localhost:5050/signals@sha256:" + "a"*64
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, HARNESS_SHA="c"*40, RUN_ID="123-1"):
+            evidence = Path(folder) / "evidence.json"
+            (evidence.parent / "receipts.jsonl").write_text("".join(json.dumps(r)+"\n" for r in reversed(records)))
+            keys = "real_export_written,mode_0640,consumer_read_ok,no_root_no_0777,doctor_c7_ok"
+            self.assertEqual(emit(["--gate","G5.storage","--out",str(evidence),"--digest",digest,"--assertions",keys]), 0)
+            self.assertEqual(review(evidence,digest,[],[],[],True), [])
+            valid = json.loads(evidence.read_text())
+            for bad in [dict(backends=cases[:-1]), dict(backends=cases+[cases[0]]),
+                        dict(backends=cases[:-1]+["unknown"]), dict(contract=2), dict(harness="wrong"),
+                        dict(run="123-2"), dict(candidate_image_digest=digest.replace("localhost","other"))]:
+                evidence.write_text(json.dumps({**valid, **bad}))
+                self.assertTrue(review(evidence,digest,[],[],[],True))
         for change in [dict(owner=1004), dict(offline_request=""), dict(offline_snapshot="0"), dict(reader=1001), dict(snapshot="0"), dict(request="0"), dict(fs="local"),
                        dict(server_sha256="0"*64), dict(checks=["c7"]), dict(fault_request="10"),dict(mode="644")]:
             bad = copy.deepcopy(records)

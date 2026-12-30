@@ -42,7 +42,8 @@ def main(argv=None):
         with open(os.path.join(os.path.dirname(args.out), "receipts.jsonl"), encoding="utf-8") as f:
             doc.update(records=[json.loads(line) for line in f], contract=3,
                        harness=os.environ["HARNESS_SHA"], run=os.environ["RUN_ID"])
-    if args.backends:
+        doc["backends"] = [r["case"] for r in doc["records"]]
+    elif args.backends:
         doc["backends"] = _split(args.backends)
     if args.targets:
         doc["targets"] = _split(args.targets)

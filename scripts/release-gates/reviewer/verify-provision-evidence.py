@@ -98,12 +98,16 @@ def verify(path, expect_digest, require_assertions, require_backends, require_ta
         return ["evidence is not a JSON object"]
 
     if require_storage or ev.get("gate") == "G5.storage" or require_backends:
+        backends = ev.get("backends")
+        if (not isinstance(backends,list) or not all(isinstance(x,str) for x in backends)
+                or sorted(backends) != sorted(CASES)):
+            return ["wrong G5 backend set"]
         if (ev.get("gate") != "G5.storage" or ev.get("candidate_image_digest") != expect_digest or
                 not re.fullmatch(r"[^@ ]+@sha256:[0-9a-f]{64}", expect_digest) or
-                ev.get("contract") != 3 or ev.get("backends") != CASES or
+                ev.get("contract") != 3 or
                 not os.getenv("HARNESS_SHA") or not os.getenv("RUN_ID") or
                 ev.get("harness") != os.environ["HARNESS_SHA"] or ev.get("run") != os.environ["RUN_ID"]):
-            return ["wrong G5 gate, inventory, harness, execution or backend set"]
+            return ["wrong G5 gate, inventory, harness, or execution"]
         try:
             storage(ev.get("records"))
         except (KeyError, TypeError, ValueError, AttributeError) as exc:
