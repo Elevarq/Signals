@@ -1,8 +1,8 @@
 # Acceptance — Cron-Scheduled Collection Anchor (#491)
 
-Spec: `scheduled-collection-anchor.md`. Each case references a spec rule/behavior
-and maps to a test in `internal/schedule/schedule_test.go` or
-`internal/config/schedule_config_test.go`.
+Each case references a rule in `scheduled-collection-anchor.md` and a test in
+`internal/schedule/schedule_test.go`, `internal/config/schedule_config_test.go`
+or `internal/collector/scheduled_run_test.go`.
 
 ```yaml
 - id: AC-SCHED-01            # normal — daily cron, UTC default
