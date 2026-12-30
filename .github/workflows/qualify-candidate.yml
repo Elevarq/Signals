@@ -728,6 +728,14 @@ jobs:
             # (2) Native — the distributed binaries from the candidate's build run,
             #     sha256-verified against the distributed SHA256SUMS.
             PRIVATE_RECEIPT=cand/receipt bash "$cr" native "$BUILD_RUN_ID" "$REL"
+            # Exercise the signed distribution before provisioning Kubernetes.
+            SIGNALS_TEST_ARCHIVE="$RUNNER_TEMP/signals-$REL.tar.gz" SIGNALS_DISPOSABLE_HOST=true \
+              bash scripts/release-gates/ci-infra/installer-e2e.sh "$CANDIDATE_IMAGE_DIGEST"
+            # Reuse this run's existing candidate-read admission. No additional
+            # OIDC trust or access to the candidate writer is needed.
+            HISTORICAL_IMAGE=ghcr.io/elevarq/signals@sha256:813e2d315279532545629a7360afa7b5a83585d6487285a5bc3cbdd06e5e6447 \
+              CANDIDATE_IMAGE="$CANDIDATE_IMAGE_DIGEST" OUT_DIR="$RUNNER_TEMP/regression" \
+              bash scripts/release-gates/ci-infra/acceptance-regression.sh
             # (3) Helm — the candidate CHART pulled BY DIGEST + candidate image.
             mkdir -p "${RUNNER_TEMP}/cand-chart"
             helm pull "$chart_ref" --destination "${RUNNER_TEMP}/cand-chart"
@@ -740,6 +748,13 @@ jobs:
             CLEANROOM_CHART="$chart_tgz" bash "$cr" helm "$CANDIDATE_IMAGE_DIGEST"
           )
           echo "$?" > "${RUNNER_TEMP}/gate.rc"
+      - name: Preserve regression receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: regression-${{ inputs.release_version }}
+          path: ${{ runner.temp }}/regression/
+          if-no-files-found: error
       - name: Emit G_CLEANROOM evidence (always)
         if: always()
         run: |

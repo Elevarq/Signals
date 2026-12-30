@@ -2,6 +2,7 @@ package tests
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -84,22 +85,40 @@ func TestStandaloneKitManifest(t *testing.T) {
 		t.Errorf("kit file %q is not in MANIFEST — it would be silently omitted from every bundle (the beta.7 defect shape)", name)
 	}
 
-	// Assemblers read the MANIFEST; they never restate the list — neither
-	// for the copy step nor for CHECKSUMS.txt (a hardcoded sha256sum argv
-	// list reproduces the beta.7 omission inside the integrity file itself,
-	// where `sha256sum -c` cannot see it). The reference must be a real
-	// read construct, not a mention in a comment.
-	e2e, err := os.ReadFile("../scripts/release-gates/ci-infra/installer-e2e.sh")
+	assembler, err := os.ReadFile("../scripts/release-gates/private-assets.sh")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(e2e), `< "${REPO_ROOT}/deploy/standalone/MANIFEST"`) {
-		t.Error("installer-e2e.sh does not READ deploy/standalone/MANIFEST (redirect construct) for its bundle (CIM-R010)")
+	if !strings.Contains(string(assembler), `(source / "MANIFEST").read_text().splitlines()`) ||
+		!strings.Contains(string(assembler), `for n, b in members.items()`) {
+		t.Fatal("package files and checksums must derive from MANIFEST")
 	}
-	if strings.Contains(string(e2e), "{INSTALL.md,STORAGE.md,DATABASES.md,") {
-		t.Error("installer-e2e.sh still restates the kit copy list as a brace enumeration — assemblers must read the MANIFEST (CIM-R010)")
+
+}
+
+func TestDistributedComposeKit(t *testing.T) {
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "signals-2.0.0-rc.3.tar.gz")
+	image := "example.invalid/signals@sha256:" + strings.Repeat("a", 64)
+	run := func(args ...string) error {
+		cmd := exec.Command("bash", append([]string{"scripts/release-gates/private-assets.sh"}, args...)...)
+		cmd.Dir = ".."
+		cmd.Stderr = os.Stderr
+		return cmd.Run()
 	}
-	if strings.Contains(string(e2e), "sha256sum INSTALL.md ") {
-		t.Error("installer-e2e.sh still restates the kit list in the sha256sum argv — CHECKSUMS.txt coverage must come from the MANIFEST (CIM-R010)")
+	if err := run("kit", archive, image); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("unpack", archive, image, filepath.Join(dir, "good")); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("unpack", archive, image+"b", filepath.Join(dir, "bad")); err == nil {
+		t.Fatal("wrong image accepted")
+	}
+	if err := os.WriteFile(archive, []byte("not a tar"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("unpack", archive, image, filepath.Join(dir, "corrupt")); err == nil {
+		t.Fatal("bad archive accepted")
 	}
 }

@@ -1298,6 +1298,13 @@ jobs:
             --label org.opencontainers.image.version="ci-installer-e2e" \
             -t signals:installer-e2e .
 
+      - name: Historical regression and infrastructure-failure controls
+        env:
+          HISTORICAL_IMAGE: ghcr.io/elevarq/signals@sha256:813e2d315279532545629a7360afa7b5a83585d6487285a5bc3cbdd06e5e6447
+          CANDIDATE_IMAGE: signals:installer-e2e
+        run: |
+          bash scripts/release-gates/ci-infra/acceptance-regression-test.sh
+          bash scripts/release-gates/ci-infra/acceptance-regression.sh
       - name: Installer e2e against the built image
         env:
           SIGNALS_DISPOSABLE_HOST: "true" # Hosted VM. The test restarts Docker.

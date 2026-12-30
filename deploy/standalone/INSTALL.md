@@ -19,7 +19,7 @@ project=$(od -An -N16 -tx1 /dev/urandom | tr -d ' ')
 { cat .env.example; echo "COMPOSE_PROJECT_NAME=signals-$project"; } > .env
 ```
 
-Check that `.env` names the approved public image by digest. Stop if the image
+Check that `.env` names the approved distribution image by digest. Stop if the image
 is missing or differs from your build. New storage is prepared automatically.
 In `config.yaml`, `export_max_files: 168` keeps the newest 168 ZIPs per target.
 Use 0 to keep all files. For bind mounts see [optional storage](STORAGE.md).

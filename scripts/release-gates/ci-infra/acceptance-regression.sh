@@ -47,6 +47,7 @@ mkdir -p "${OUT_DIR}"
 } > "${SUMMARY_FILE}"
 
 overall=0
+[[ "$LEGS" == g1 ]] || { echo "expected the g1 leg" >&2; exit 2; }
 for leg in ${LEGS//,/ }; do
   script="$(leg_script "${leg}")"
   if [ -z "${script}" ] || [ ! -f "${script}" ]; then
@@ -69,7 +70,15 @@ for leg in ${LEGS//,/ }; do
     verdict="REJECTED"
     overall=1
   fi
-  if [ "${cand_rc}" -ne 0 ]; then
+  if [[ "$hist_rc" != 0 ]] && { [[ "$hist_rc" != 1 ]] ||
+      ! grep -Fq '[G1.2] FAIL: loopback-only bind' "$OUT_DIR/$leg-historical.log" ||
+      ! grep -Fq 'unauth=000 auth=000' "$OUT_DIR/$leg-historical.log" ||
+      ! grep -Fxq 'G1: FAIL' "$OUT_DIR/$leg-historical.log"; }; then
+    hist_cell="NOT VERIFIED — expected loopback-only listener failure absent"
+    verdict="REJECTED"
+    overall=1
+  fi
+  if [ "${cand_rc}" -ne 0 ] || ! grep -Fxq 'G1: PASS' "$OUT_DIR/$leg-candidate.log"; then
     cand_cell="UNEXPECTED FAIL (rc=${cand_rc}) — the candidate does not fix the defect"
     verdict="REJECTED"
     overall=1

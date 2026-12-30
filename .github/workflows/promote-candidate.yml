@@ -57,6 +57,7 @@ jobs:
     environment: production
     permissions:
       actions: read
+      checks: read
       contents: write   # GitHub release + asset upload
       packages: write    # GHCR retag + chart push
       id-token: write     # cosign keyless
@@ -92,6 +93,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.release_version }}
           BUILD_SOURCE_SHA: ${{ steps.refs.outputs.src_sha }}
+          QUALIFY_RUN_ID: ${{ inputs.qualify_run_id }}
         run: python3 scripts/release-gates/qualification/source_approval.py promote
       - name: Install cosign (verify signatures + SBOM attestation)
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
@@ -232,7 +234,7 @@ jobs:
           # executables. Its inventory records SHA256SUMS in the original order.
           packages = {f"{tool}-{osname}-{arch}" for tool in ("signals", "signalsctl")
                       for osname in ("darwin", "linux") for arch in ("amd64", "arm64")}
-          packages.add(f"signals-{version}.tgz")
+          packages.update({f"signals-{version}.tgz", f"signals-{version}.tar.gz", "LICENSE", "THIRD-PARTY-NOTICES"})
           entries = {item["name"]: item for item in inv["artifacts"]}
           expected = {"image", "chart", "sbom", "_inventory_complete"} | {"binary:" + f for f in packages}
           if set(entries) != expected or len(entries) != len(inv["artifacts"]):
@@ -255,6 +257,13 @@ jobs:
                   raise SystemExit(f"Downloaded artifact differs from the qualified build: {filename}")
           if (dist / "SHA256SUMS").read_bytes() != "".join(sums).encode():
               raise SystemExit("Downloaded SHA256SUMS differs from the qualified inventory")
+          # A private intake pin is not a distributable customer reference.
+          import tarfile
+          with tarfile.open(dist / f"signals-{version}.tar.gz") as kit:
+              template = kit.extractfile(f"signals-{version}/.env.example").read().decode()
+              public = "ghcr.io/elevarq/signals@" + decision["candidate"]["image_digest"]
+              if template.splitlines().count("SIGNALS_IMAGE=" + public) != 1:
+                  raise SystemExit("Kit does not pin the approved public image")
           tag = "refs/tags/v" + version
           # Annotated tags resolve to the peeled commit, lightweight tags directly.
           lines = subprocess.check_output(["git", "ls-remote", "origin", tag, tag + "^{}"], text=True)
@@ -546,6 +555,8 @@ jobs:
           files: |
             dist/sbom.spdx.json
             dist/SHA256SUMS
+            dist/LICENSE
+            dist/THIRD-PARTY-NOTICES
             dist/signals-*
             dist/signalsctl-*
           generate_release_notes: false

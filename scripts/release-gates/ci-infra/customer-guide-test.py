@@ -103,6 +103,10 @@ def exercise(uid, gid, share):
     print(run("bash", "-ec", setup), flush=True)
     env = Path(".env")
     project = re.search(r"^COMPOSE_PROJECT_NAME=(signals-[a-f0-9]{32})$", env.read_text(), re.M)
+    require(env.read_text().splitlines().count(f"SIGNALS_IMAGE={image}") == 1 or
+            (os.environ.get("REL") and "-" not in os.environ["REL"] and
+             f"SIGNALS_IMAGE=ghcr.io/elevarq/signals@{image.split('@')[-1]}" in env.read_text().splitlines()),
+            "kit must contain the approved image digest")
     require(project and json.loads(run("docker", "compose", "config", "--format", "json"))["name"] == project[1],
             "project isolation failed")
     require(not run("docker", "volume", "ls", "-q", "--filter", "name=" + project[1]), "pre-existing storage")

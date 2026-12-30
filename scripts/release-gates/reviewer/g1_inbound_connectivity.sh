@@ -75,7 +75,7 @@ echo "G1 inbound-connectivity — artifact: $IMAGE"
 # Canonical docs config: publish the port, NO SIGNALS_LISTEN_ADDR override.
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 docker run -d --name "$NAME" -e SIGNALS_API_TOKEN="$TOKEN" \
-  -p "${HOST_PORT}:8081" "$IMAGE" >/dev/null || { echo "FAIL: container did not start"; exit 1; }
+  -p "127.0.0.1:${HOST_PORT}:8081" "$IMAGE" >/dev/null || { echo "FAIL: container did not start"; exit 1; }
 
 # (a) AUTHORITATIVE external reachability + (b) auth, bounded-retry for a slow
 # start (a transient non-200 during boot must not fail the gate; a never-ready
@@ -111,7 +111,7 @@ else
 fi
 
 # (c) G1.8 restart behavior — bounded-retry the same authenticated assertion.
-docker restart "$NAME" >/dev/null 2>&1
+docker restart "$NAME" >/dev/null 2>&1 || { echo "FAIL: restart failed"; exit 1; }
 code_restart=000
 for _ in $(seq 1 30); do
   code_restart="$(curl -sS -m 5 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${TOKEN}" "http://127.0.0.1:${HOST_PORT}/status" 2>/dev/null)"; code_restart="${code_restart:-000}"

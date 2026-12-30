@@ -108,10 +108,14 @@ def authorize(op, sha, version, run, build, previous=False):
                 print(
                     f"Verified owner authorization for {op} {version} {sha} run {run}-{attempt}"
                 )
-                return
+                return f"{run}-{attempt}"
     raise ValueError(
         f"missing, invalid or expired signed {environment} review for run {run}"
     )
+
+
+def decision():
+    return json.loads(Path("decision/qualification-decision.json").read_bytes())
 
 
 def check(op):
@@ -137,6 +141,21 @@ def check(op):
     if op != "stage":
         require(env["BUILD_SOURCE_SHA"] == sha, "candidate source mismatch")
         authorize("stage", sha, version, build, build, previous=True)
+    if op == "promote":
+        qualified = env["QUALIFY_RUN_ID"]
+        require(re.fullmatch("[1-9][0-9]*", qualified), "invalid qualification run")
+        attempt = authorize("qualify", sha, version, qualified, build, previous=True)
+        result = decision()
+        proof = result["qualification"]
+        require(
+            proof["run_id"] == attempt
+            and proof["harness_sha"] == sha
+            and all(
+                g["run_id"] == attempt and g["qualification_harness_sha"] == sha
+                for g in result["gates"].values()
+            ),
+            "qualification attempt mismatch",
+        )
     ci = api(
         f"actions/workflows/ci.yml/runs?branch=main&event=push&head_sha={sha}&per_page=1"
     )

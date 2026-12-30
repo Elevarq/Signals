@@ -6,6 +6,16 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.0.0-rc.3]
+
+- Install the packaged Helm application version by default and apply database
+  egress rules to the effective target ports.
+- Protect structured credentials in diagnostic data before storage and
+  export. Treat existing snapshots as sensitive.
+- Save CLI exports privately, preserving the previous file on transfer errors.
+- Verify the shipped installation kit, candidate image and storage access,
+  and include updated dependency notices in the distribution.
+
 ## [2.0.0-beta.7]
 
 ### Installation and collection

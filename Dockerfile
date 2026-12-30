@@ -60,6 +60,7 @@ RUN apk upgrade --no-cache \
     && addgroup -g 1001 signals \
     && adduser -D -u 1001 -G signals signals
 
+COPY LICENSE THIRD-PARTY-NOTICES /usr/share/doc/signals/
 COPY --from=builder /out/signals /usr/local/bin/signals
 COPY --from=builder /out/signalsctl /usr/local/bin/signalsctl
 

@@ -178,6 +178,17 @@ jobs:
               done
             done
           done
+      - name: Package the exact operator kit and legal notices
+        env:
+          VERSION: ${{ inputs.version }}
+          PIN: ${{ env.IMAGE_NAME }}@${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          bash scripts/gen-third-party-notices.sh
+          git diff --exit-code --stat -- THIRD-PARTY-NOTICES
+          cp LICENSE THIRD-PARTY-NOTICES dist/
+          if [[ "$VERSION" != *-* ]]; then PIN="ghcr.io/elevarq/signals@${PIN##*@}"; fi
+          bash scripts/release-gates/private-assets.sh kit "dist/signals-$VERSION.tar.gz" "$PIN"
           ( cd dist && sha256sum ./* > SHA256SUMS )
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
@@ -201,6 +212,20 @@ jobs:
       # (legacy release.yml:507-513 parity). The staged path generated the SBOM file
       # but never attested it. --type spdxjson (NOT spdx: `spdx` is the tag-value
       # plaintext form; `spdxjson` is the JSON form verify-attestation accepts).
+      - name: Check image dependency attribution
+        run: |
+          python3 - <<'PYTHON'
+          import json, pathlib
+          packages = json.loads(pathlib.Path("dist/sbom.spdx.json").read_bytes())["packages"]
+          modules = {(p["name"],p["versionInfo"]) for p in packages
+                     if any(x["referenceLocator"].startswith("pkg:golang/") for x in p.get("externalRefs", []))
+                     and p["name"] not in {"stdlib", "github.com/elevarq/signals"}}
+          headers = set(pathlib.Path("dist/THIRD-PARTY-NOTICES").read_text().splitlines())
+          missing = [name for name,v in modules if f"## {name} {v}" not in headers]
+          if missing or not modules:
+              raise SystemExit(f"unverified Go attribution: {missing}")
+          print(f"Verified {len(modules)} Go module versions against notices")
+          PYTHON
       - name: Attest SBOM on the staged image (cosign keyless)
         run: |
           cosign attest --yes \

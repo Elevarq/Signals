@@ -1,6 +1,57 @@
 #!/usr/bin/env bash
 # Public Actions receipts contain the inventory and digest only.
 set -euo pipefail
+case "$1" in
+  kit|unpack)
+    # Only the image field is substituted. Verify the actual signed archive
+    # against source before exposing its contents to the guide interpreter.
+    python3 - "$@" <<'KIT'
+import hashlib, io, re, sys, tarfile
+from pathlib import Path
+
+mode, archive, image, *destination = sys.argv[1:]
+source = Path("deploy/standalone")
+root = Path(archive).name.removesuffix(".tar.gz")
+if not re.fullmatch(r"signals-[0-9A-Za-z.-]+", root) or not re.fullmatch(r"[\w./:@-]+", image):
+    sys.exit("invalid kit name or image")
+members = {}
+for name in (source / "MANIFEST").read_text().splitlines():
+    if not name or name.startswith("#"):
+        continue
+    if Path(name).name != name or name in members or name == "CHECKSUMS.txt":
+        sys.exit("invalid kit manifest")
+    data = (source / name).read_bytes()
+    if name == ".env.example":
+        if data.count(b"\nSIGNALS_IMAGE=\n") != 1:
+            sys.exit("unexpected image template")
+        data = data.replace(b"\nSIGNALS_IMAGE=\n", f"\nSIGNALS_IMAGE={image}\n".encode())
+    members[name] = data
+members["CHECKSUMS.txt"] = "".join(f"{hashlib.sha256(b).hexdigest()}  {n}\n"
+                                   for n, b in members.items()).encode()
+if mode == "kit":
+    with tarfile.open(archive, "x:gz") as tar:
+        for name, data in members.items():
+            item = tarfile.TarInfo(f"{root}/{name}")
+            item.size, item.mode = len(data), 0o600
+            tar.addfile(item, io.BytesIO(data))
+else:
+    out = Path(destination[0])
+    out.mkdir(mode=0o700)
+    with tarfile.open(archive, "r:gz") as tar:
+        if tar.getnames() != [f"{root}/{n}" for n in members]:
+            sys.exit("archive inventory mismatch")
+        for item in tar:
+            name = Path(item.name).name
+            if not item.isfile() or item.mode != 0o600 or item.size != len(members[name]):
+                sys.exit("unsafe kit entry")
+            data = tar.extractfile(item).read()
+            if data != members[name]:
+                sys.exit(f"kit differs from approved source or image: {name}")
+            (out / name).write_bytes(data)
+KIT
+    exit 0
+    ;;
+esac
 repo=${CANDIDATE_REGISTRY}/elevarq/signals-candidate-assets
 case "$1" in
   store)

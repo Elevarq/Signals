@@ -165,7 +165,14 @@ class ApprovalTest(unittest.TestCase):
         )
         self.approve("qualify", 12, "qualify-candidate.yml", "candidate-read")
         guard.check("qualify")
-        os.environ["GITHUB_RUN_ID"] = "13"
+        os.environ.update(GITHUB_RUN_ID="13", QUALIFY_RUN_ID="12")
+        self.result = {
+            "qualification": {"run_id": "12-1", "harness_sha": self.sha},
+            "gates": {"G1": {"run_id": "12-1", "qualification_harness_sha": self.sha}},
+        }
+        reader = patch.object(guard, "decision", return_value=self.result, create=True)
+        reader.start()
+        self.addCleanup(reader.stop)
         self.api["actions/runs/13/approvals"] = copy.deepcopy(
             self.api["actions/runs/12/approvals"]
         )
@@ -176,6 +183,14 @@ class ApprovalTest(unittest.TestCase):
             guard.check("promote")
         self.approve("promote", 13, "promote-candidate.yml", "production")
         guard.check("promote")
+        for record in [self.result["qualification"], self.result["gates"]["G1"]]:
+            with patch.dict(record, {"run_id": "99-1"}), self.assertRaises(ValueError):
+                guard.check("promote")
+        with (
+            patch.dict(self.api, {"actions/runs/12/approvals": []}),
+            self.assertRaises(ValueError),
+        ):
+            guard.check("promote")
         self.api["actions/runs/11/approvals"] = []
         with self.assertRaises(ValueError):
             guard.check("promote")
