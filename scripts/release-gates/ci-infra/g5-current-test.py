@@ -70,7 +70,9 @@ class G5(unittest.TestCase):
                 row["checks"] += ["boot","denied_c7","revoked","absent"]
             if case.endswith("interrupt"):
                 row.update(offline_request="o"+str(i), offline_snapshot="z"+str(i))
-                row["checks"] += ["transfer","offline","alive","reconnected"]
+                row["checks"] += ["transfer","offline","alive","reconnected","clean"]
+            if case == "smb-interrupt":
+                row["checks"] += ["protect_denial"]
             if case.endswith(("denial","interrupt")):
                 row.update(fault_request="f"+str(i), fault_snapshot="s"+str(i))
             records.append(row)

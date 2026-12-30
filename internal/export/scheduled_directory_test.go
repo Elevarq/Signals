@@ -256,3 +256,37 @@ func TestScheduledDirectoryStagingFailure(t *testing.T) {
 		t.Fatalf("failed stage left artifacts: %v, %v", files, err)
 	}
 }
+
+func TestNamedTransferCleanup(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, ".own.tmp")
+	if err := os.WriteFile(target, []byte("own"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(dir, "foreign")
+	if err := os.Rename(target, other); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("different"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeTransfer(t.Context(), target, info); err == nil {
+		t.Fatal("accepted replacement")
+	}
+	if b, err := os.ReadFile(target); err != nil || string(b) != "different" {
+		t.Fatal("removed another writer's file")
+	}
+	if err := removeTransfer(t.Context(), other, info); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(other); !os.IsNotExist(err) {
+		t.Fatal("own file remained")
+	}
+	if err := removeTransfer(t.Context(), other, info); err != nil {
+		t.Fatal(err)
+	}
+}

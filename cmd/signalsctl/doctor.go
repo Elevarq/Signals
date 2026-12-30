@@ -46,7 +46,7 @@ func doctorCmd() *cobra.Command {
 		Long: "Runs operator pre-flight checks (R095):\n" +
 			"  C1 config_valid             - Config file parses + passes strict + production TLS validation\n" +
 			"  C2 store_writable           - SQLite store path is writable\n" +
-			"  C7 export_dest_writable     - Test creating, writing, renaming and removing a probe in the export folder\n" +
+			"  C7 export_dest_writable     - Test creating, writing, protecting, renaming and removing a probe in the export folder\n" +
 			"  C3 target_reachable         - Each enabled target accepts TCP\n" +
 			"  C4 role_safe                - Each reachable target's role is not superuser/replication/bypassrls\n" +
 			"  C5 collector_prerequisites  - Each target's enabled collectors classified (available/missing/unsupported)\n" +

@@ -160,7 +160,8 @@ file. Verify CIFS client presentation independently of the authenticated
 non-root SMB writer and reader sessions. For the mapped case, change the
 authenticated server writer, retain effective access to protect the file on
 the writer mount and independently check the reader mount's forced owner.
-Check backing file protection,
+On a CIFS client able to create but unable to protect new files, require
+specific rejection by Doctor and startup. Check backing file protection,
 unauthorized denial, real consumer read and retirement. Never repair the mount.
 
 **Denial.** Verify C7 failure for the writer, path and permission cause.
@@ -175,7 +176,7 @@ final, no publication during outage, no false success. A complete hidden temp
 is legal before rename. After reconnect, account for the interrupted operation
 including the outcome of the second offline request (coalescing is permitted),
 verify all new archives and preserve the baseline, then require a fresh forced delivery on the same mount with all default checks.
-Use bounded probes, a watchdog and guaranteed restore on failure. SE-R016
+Require removal of the observed temporary file after recovery.\nUse bounded probes, a watchdog and guaranteed restore on failure. SE-R016
 allows kernel calls to outlive cancellation. Never count a timeout as success.
 
 Require live Linux pre-merge execution and fresh contract 3 evidence per case

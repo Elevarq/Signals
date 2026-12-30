@@ -154,7 +154,7 @@ mount_id() {
   pid=$(docker inspect -f '{{.State.Pid}}' "$cname")
   sudo awk -v fs="$fs" -v device="$device" '
     $5=="/inbox" {
-      if ($3==device && index($0," - "fs" ")) {print; ok=1}
+      if ($3==device && index($0," - "fs" ")) {print $1,$2,$3,$4,$5,fs; ok=1}
       else print "expected",device,fs,"for /inbox, got",$3 > "/dev/stderr"
     }
     END {exit !ok}' "/proc/$pid/mountinfo"
@@ -336,9 +336,10 @@ interrupt() {
   received=$(logs | consume /usr/bin/python3 -c "$checker" --recovery "$read_dir" "$pub" "$baseline" "$fault_snapshot" "$offline_snapshot")
   actual=$(inventory | awk '{print $1, $2}' | sed "s|$root/||")
   [[ $actual == "$received" ]]
-  sudo test ! -e "$root/$active"
+  actual=$(sudo timeout 20 find "$root" -maxdepth 1 -name '*.tmp' -print)
+  if [[ -n $actual ]]; then echo "Incomplete transfer remains: $actual" >&2; exit 1; fi
   rm -f "$work/watch" "$work/temp"
-  extra="transfer offline alive reconnected"
+  extra="transfer offline alive reconnected clean"
 }
 run_case() {
   local name=$1 mask=$2 root=$3 source_dir=$4 read_dir=$5 fs=$6 expected_owner=$7 expected_uid=$8
@@ -371,6 +372,22 @@ run_case() {
     *-interrupt) interrupt ;;
   esac
   g5_collect_assert
+  if [[ $name == smb-interrupt ]]; then
+    # On the recipient mount our process can create but is not the
+    # presented owner. Both probes must catch the protection failure.
+    local rc action args
+    for action in doctor startup; do
+      rc=0
+      args=(signalsctl doctor --check C7)
+      if [[ $action == startup ]]; then args=(signals); fi
+      docker run --rm --network none --group-add "$SHARED_GID" \
+        -e SIGNALS_API_TOKEN="$TOKEN" -e SIGNALS_EXPORT_ON_COLLECT=true -e SIGNALS_EXPORT_DEST=/inbox \
+        -v "$read_dir:/inbox" "$CANDIDATE_IMAGE_DIGEST" "${args[@]}" >"$out/smb-protect-$action.log" 2>&1 || rc=$?
+      [[ $rc == 1 ]]
+      grep -F "Signals cannot protect new files in /inbox" "$out/smb-protect-$action.log"
+    done
+    extra+=" protect_denial"
+  fi
   python3 - "$name" "$fs" "$request" "$snapshot" "$sum" "$server_sum" "$mode" "$fault_request" "$fault_snapshot" \
       "$SIGNALS_UID" "$reader" "$owner" "$presented" "$group" "$checks $extra" "$offline_request" "$offline_snapshot" "$smb_owner" "$reader_view" <<'PY' | tee -a "$out/receipts.jsonl"
 import json,sys
@@ -481,14 +498,6 @@ EOF
   opts="vers=3.1.1,gid=$SHARED_GID,forceuid,forcegid,file_mode=0640,dir_mode=0770,nounix,nosharesock,actimeo=0,soft,echo_interval=5"
   sudo timeout 45 mount -t cifs //localhost/g5share /mnt/g5-smb -o "credentials=$work/$account,uid=$SIGNALS_UID,$opts"
   sudo timeout 45 mount -t cifs //localhost/g5share /mnt/g5-reader -o "credentials=$work/g5consumer,uid=$view,$opts"
-  # Demonstrate why a forced, unrelated local owner is not a writer
-  # credential. Keep this capability observation separate from acceptance.
-  if [[ $leg == smb-custom ]]; then
-    docker run --rm --network none --group-add "$SHARED_GID" -v /mnt/g5-reader:/inbox "$CANDIDATE_IMAGE_DIGEST" sh -ec '
-      p=$(mktemp /inbox/.access.XXXXXX)
-      if chmod 0640 "$p"; then echo "Mapped client can set mode"; else echo "Mapped client cannot set mode"; fi
-      rm "$p"'
-  fi
   run_case "$leg" 077 "$backing" /mnt/g5-smb /mnt/g5-reader cifs "$smb_owner" "$SIGNALS_UID"
   sudo timeout 45 umount /mnt/g5-smb /mnt/g5-reader
 done

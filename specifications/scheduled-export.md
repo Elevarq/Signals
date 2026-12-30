@@ -49,9 +49,11 @@ set; otherwise it is a no-op (existing behaviour unchanged).
   anonymous temporary files use a link from the completed descriptor.
   The file has no directory entry until then, so process exit reclaims an
   interrupted transfer. Other destinations retain the named temporary file
-  and rename path. A temporary file is never left behind on success or
-  failure. Never sweep temporary names after a crash, since another writer
-  may still own them.
+  and rename path. Remove the transfer on failure. If the server is
+  unavailable, retry removal of only this operation's named file within
+  a bounded window on the single delivery worker. Check file identity
+  before retrying. Report failed cleanup if access cannot be restored.
+  Never sweep temporary names or remove a replacement file.
 - **SE-R013** — A failed export (build error, unwritable destination) is
   **logged and skipped**; it MUST NOT disrupt or fail the collection cycle.
 - **SE-R014 (archive finalization is the success signal — #717 / F11)** — The
@@ -201,7 +203,9 @@ set; otherwise it is a no-op (existing behaviour unchanged).
   A 106752-day limit must preserve the new ZIP and still honor the count.
 - **SE-AC-3 (failure)** — When the export build fails or the destination is
   unwritable, no partial/temp file remains and the collection cycle
-  completes normally (SE-R012/SE-R013).
+  completes normally (SE-R012/SE-R013). For interrupted named transfers,
+  restore the server inside the retry window, verify removal on the server
+  and preserve unrelated and substituted paths.
 - **SE-AC-4 (disabled)** — With the feature off (default), no files are
   written and behaviour is byte-identical to before.
 - **SE-AC-11 (blocked directory, #1045)** — Pause a real signed ZIP

@@ -54,7 +54,9 @@ def storage(records):
         if case.endswith("denial"):
             required.update(["boot","denied_c7","revoked","absent"])
         if case.endswith("interrupt"):
-            required.update(["transfer","offline","alive","reconnected"])
+            required.update(["transfer","offline","alive","reconnected","clean"])
+        if case == "smb-interrupt":
+            required.add("protect_denial")
         if sorted(r["checks"]) != sorted(required):
             raise ValueError(case + ": missing or duplicate assertion")
         prefixes = [""]

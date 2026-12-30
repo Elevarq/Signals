@@ -75,6 +75,13 @@ func CheckExportDestWritable(dest string, isS3 bool) CheckResult {
 		_ = os.Remove(probePath)
 		return fail("export_dest %s: write probe failed: %v", dest, err)
 	}
+	// Some mounts permit creation and rename but refuse the final
+	// protection applied by the scheduled exporter.
+	if err := probe.Chmod(0o640); err != nil {
+		_ = probe.Close()
+		_ = os.Remove(probePath)
+		return fail("Signals cannot protect new files in %s. Check the writer account and file access policy on the mount", dest)
+	}
 	if err := probe.Close(); err != nil {
 		_ = os.Remove(probePath)
 		return fail("export_dest %s: close probe failed: %v", dest, err)
@@ -104,8 +111,8 @@ func CheckExportDestWritable(dest string, isS3 bool) CheckResult {
 	}
 
 	r.Status = StatusOK
-	r.OperatorDetail = fmt.Sprintf("Signals can create, write, rename and remove files in %s.", dest)
-	r.Detail = fmt.Sprintf("%s writable (%s)%s — traverse/create/write/rename/remove OK", dest, ident, mount)
+	r.OperatorDetail = fmt.Sprintf("Signals can create, write, protect, rename and remove files in %s.", dest)
+	r.Detail = fmt.Sprintf("%s writable (%s)%s — traverse/create/write/protect/rename/remove OK", dest, ident, mount)
 	r.Duration = time.Since(start)
 	return r
 }

@@ -44,7 +44,7 @@ func TestCheckExportDestWritable_WritableReportsIdentityAndLifecycle(t *testing.
 	if r.Status != StatusOK {
 		t.Fatalf("writable dest want OK, got %s (%q)", r.Status, r.Detail)
 	}
-	for _, want := range []string{dest, "uid=", "gid=", "rename"} {
+	for _, want := range []string{dest, "uid=", "gid=", "protect", "rename"} {
 		if !strings.Contains(r.Detail, want) {
 			t.Errorf("OK detail missing %q: %q", want, r.Detail)
 		}

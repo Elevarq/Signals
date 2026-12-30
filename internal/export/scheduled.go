@@ -411,6 +411,13 @@ func (e *ScheduledExporter) exportOne(ctx context.Context, targetID int64) (stri
 	if err != nil {
 		return "", fmt.Errorf("create temp: %w", err)
 	}
+	var transfer os.FileInfo
+	if link == nil {
+		transfer, err = f.Stat()
+		if err != nil {
+			return "", errors.Join(fmt.Errorf("identify transfer: %w", err), f.Close(), os.Remove(f.Name()))
+		}
+	}
 	var dest io.Writer = f
 	if e.wrapHandoff != nil {
 		dest = e.wrapHandoff(dest)
@@ -440,12 +447,38 @@ func (e *ScheduledExporter) exportOne(ctx context.Context, targetID int64) (stri
 	}
 	tmp := f.Name()
 	if err := errors.Join(werr, f.Close(), ctx.Err()); err != nil {
-		return "", errors.Join(fmt.Errorf("write handoff: %w", err), os.Remove(tmp))
+		return "", errors.Join(fmt.Errorf("write handoff: %w", err), removeTransfer(ctx, tmp, transfer))
 	}
 	if err := os.Rename(tmp, final); err != nil {
-		return "", errors.Join(fmt.Errorf("rename: %w", err), os.Remove(tmp))
+		return "", errors.Join(fmt.Errorf("rename: %w", err), removeTransfer(ctx, tmp, transfer))
 	}
 	return final, nil
+}
+
+// removeTransfer retries only this worker's failed named transfer. A
+// disconnected share may reject both Close and Remove until reconnect.
+// Stay on the delivery worker, never scan the exchange or queue cleanup.
+func removeTransfer(ctx context.Context, path string, original os.FileInfo) error {
+	for delay := time.Second; ; delay *= 2 {
+		current, err := os.Lstat(path)
+		if err == nil {
+			if !os.SameFile(original, current) {
+				return fmt.Errorf("transfer replaced, refusing to remove %s", path)
+			}
+			err = os.Remove(path)
+		}
+		if err == nil || os.IsNotExist(err) {
+			return nil
+		}
+		if os.IsPermission(err) || delay > 32*time.Second {
+			return fmt.Errorf("remove incomplete transfer: %w", err)
+		}
+		select {
+		case <-ctx.Done():
+			return errors.Join(err, ctx.Err())
+		case <-time.After(delay):
+		}
+	}
 }
 
 // writeDirectory isolates R110's consistent store reads from the handoff

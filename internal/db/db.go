@@ -108,8 +108,7 @@ func EnsureExportDir(dest string) error {
 //
 // The scheduled exporter writes each per-database ZIP by creating a temp file
 // in dest and renaming it into place (SE-R012). Over a root-owned bind mount
-// the non-root Signals runtime identity (customer-selected, default uid 10001
-// — RID-R001) cannot create that temp file, so the export fails at
+// the non-root Signals runtime identity (RID-R001) cannot create that temp file, so the export fails at
 // runtime with "create temp: ... permission denied" — fail-loud but LATE (the
 // first delivery), with no startup signal. This mirrors the data-directory
 // preflight (PreflightWritable) for the local export destination: it is called
@@ -141,6 +140,9 @@ func PreflightExportDirWritable(dest string) error {
 		return fmt.Errorf("export_dest directory %s is not writable. Check that the export folder is mounted read-write and allows Signals to create, rename and remove files (uid %d): %w", dest, os.Getuid(), err)
 	}
 	name := probe.Name()
+	if err := probe.Chmod(0o640); err != nil {
+		return errors.Join(fmt.Errorf("Signals cannot protect new files in %s. Check the writer account and file access policy on the mount: %w", dest, err), probe.Close(), os.Remove(name))
+	}
 	return errors.Join(probe.Close(), os.Remove(name))
 }
 
