@@ -19,9 +19,10 @@ import (
 )
 
 type image struct {
-	Manifest string `json:"manifest"`
-	Config   string `json:"config"`
-	Layers   int    `json:"layers"`
+	descriptors []v1.Descriptor
+	Manifest    string `json:"manifest"`
+	Config      string `json:"config"`
+	Layers      int    `json:"layers"`
 }
 
 type layout string
@@ -159,7 +160,7 @@ func (dir layout) manifest(d v1.Descriptor, version, revision string, attestatio
 			return image{}, fmt.Errorf("layer %d: %w", i, err)
 		}
 	}
-	return image{d.Digest.String(), m.Config.Digest.String(), len(m.Layers)}, nil
+	return image{Manifest: d.Digest.String(), Config: m.Config.Digest.String(), Layers: len(m.Layers), descriptors: m.Layers}, nil
 }
 
 func checkLayout(path, sum, version, revision string) (map[string]image, error) {

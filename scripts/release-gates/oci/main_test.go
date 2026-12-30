@@ -36,6 +36,10 @@ func put(t *testing.T, dir, name string, data []byte) {
 // Mutate before serializing each parent so every negative except deliberate
 // digest corruption has a valid chain of enclosing hashes and sizes.
 func fixture(t *testing.T, defect string) (string, string) {
+	return fixtureWithBinaries(t, defect, nil, revision)
+}
+
+func fixtureWithBinaries(t *testing.T, defect string, bins map[string][]byte, revision string) (string, string) {
 	t.Helper()
 	dir := t.TempDir()
 	encode := func(v any) []byte {
@@ -77,6 +81,30 @@ func fixture(t *testing.T, defect string) (string, string) {
 	}
 	var entries []object
 	for _, arch := range []string{"amd64", "arm64"} {
+		if bins != nil {
+			tarbuf.Reset()
+			tw = tar.NewWriter(&tarbuf)
+			for _, name := range []string{"signals", "signalsctl"} {
+				data := bins[name+"-linux-"+arch]
+				if err := tw.WriteHeader(&tar.Header{Name: "usr/local/bin/" + name, Mode: 0755, Size: int64(len(data))}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := tw.Write(data); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := tw.Close(); err != nil {
+				t.Fatal(err)
+			}
+			zip.Reset()
+			zw.Reset(&zip)
+			if _, err := zw.Write(tarbuf.Bytes()); err != nil {
+				t.Fatal(err)
+			}
+			if err := zw.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
 		layer := blob(v1.MediaTypeImageLayerGzip, zip.Bytes())
 		diff := []digest.Digest{digest.FromBytes(tarbuf.Bytes())}
 		labels := map[string]string{}

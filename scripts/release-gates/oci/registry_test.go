@@ -16,7 +16,7 @@ import (
 
 // A read-only loopback fixture exercises the actual ORAS layout writer and
 // crane's remote validation. No Docker daemon, external registry or login.
-func TestLoopback(t *testing.T) {
+func loopback(t *testing.T, dir, sum string) string {
 	for _, tool := range []string{"oras", "crane"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skip("install ORAS and crane for the additional transport test")
@@ -27,7 +27,7 @@ func TestLoopback(t *testing.T) {
 	t.Setenv("DOCKER_CONFIG", home)
 	t.Setenv("NO_PROXY", "localhost,127.0.0.1")
 	t.Setenv("REGISTRY_AUTH_FILE", "")
-	dir, sum := fixture(t, "")
+
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "GET" && r.Method != "HEAD" {
 			t.Errorf("unexpected write %s", r.Method)
@@ -67,8 +67,13 @@ func TestLoopback(t *testing.T) {
 			_, _ = w.Write(data)
 		}
 	}))
-	defer server.Close()
-	ref := "localhost:" + strings.Split(server.URL, ":")[2] + "/elevarq/signals@" + sum
+	t.Cleanup(server.Close)
+	return "localhost:" + strings.Split(server.URL, ":")[2] + "/elevarq/signals@"
+}
+
+func TestLoopback(t *testing.T) {
+	dir, sum := fixture(t, "")
+	ref := loopback(t, dir, sum) + sum
 	result, err := checkChannel([]string{ref, version, revision, version}, execute)
 	if err != nil {
 		t.Fatal(err)

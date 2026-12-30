@@ -36,13 +36,19 @@ func execute(name string, args ...string) (string, error) {
 	return strings.TrimSpace(string(data)), nil
 }
 
+var validRepo = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*(:[0-9]+)?(/[a-z0-9][a-z0-9_.-]*)+$`)
+
 func checkChannel(args []string, run command) (receipt, error) {
+	return inspectChannel(args, run, nil)
+}
+
+func inspectChannel(args []string, run command, inspect func(receipt, layout) error) (receipt, error) {
 	if len(args) != 3 && len(args) != 4 {
 		return receipt{}, fmt.Errorf("usage: oci-guard repo@sha256:... VERSION SOURCE_SHA [TAG]")
 	}
 	ref, version, revision := args[0], args[1], args[2]
 	repo, sum, _ := strings.Cut(ref, "@")
-	if !regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*(:[0-9]+)?(/[a-z0-9][a-z0-9_.-]*)+$`).MatchString(repo) || !sha.MatchString(sum) ||
+	if !validRepo.MatchString(repo) || !sha.MatchString(sum) ||
 		!regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9][a-zA-Z0-9.-]*)?$`).MatchString(version) ||
 		!regexp.MustCompile(`^[0-9a-f]{40}$`).MatchString(revision) {
 		return receipt{}, fmt.Errorf("expected a pinned repository, full release version and build SHA")
@@ -92,7 +98,13 @@ func checkChannel(args []string, run command) (receipt, error) {
 	if err := verifyTag(); err != nil {
 		return receipt{}, err
 	}
-	return receipt{"1.1.1", repo, sum, tag, version, revision, images}, nil
+	result := receipt{"1.1.1", repo, sum, tag, version, revision, images}
+	if inspect != nil {
+		if err := inspect(result, layout(dir)); err != nil {
+			return receipt{}, err
+		}
+	}
+	return result, nil
 }
 
 func claims(paths []string) error {
@@ -117,7 +129,42 @@ func run(args []string) error {
 	if len(args) > 0 && args[0] == "--claims" {
 		return claims(args[1:])
 	}
-	result, err := checkChannel(args, execute)
+	var inspect func(receipt, layout) error
+	if len(args) > 0 && (args[0] == "--cbom" || args[0] == "--cbom-check") {
+		if len(args) != 6 && len(args) != 7 {
+			return fmt.Errorf("expected DIST IMAGE@DIGEST VERSION SHA CHART@DIGEST [TAG]")
+		}
+		check, dist, chart := args[0] == "--cbom-check", args[1], args[5]
+		repository, digest, _ := strings.Cut(chart, "@")
+		if !validRepo.MatchString(repository) || !sha.MatchString(digest) {
+			return fmt.Errorf("expected pinned chart")
+		}
+		inspect = func(r receipt, dir layout) error {
+			surface, err := expectedSource(r.Revision)
+			if err != nil {
+				return err
+			}
+			filename := string(dir) + "/chart-manifest.json"
+			if _, err := execute("oras", "manifest", "fetch", "--output", filename, chart); err != nil {
+				return err
+			}
+			manifest, err := os.ReadFile(filename)
+			if err != nil {
+				return err
+			}
+			s, err := loadSchemas()
+			if err != nil {
+				return err
+			}
+			b, err := s.bundle(dist, r, dir, surface, manifest, digest)
+			if err != nil {
+				return err
+			}
+			return writeBundle(dist, b, check)
+		}
+		args = append(args[2:5:5], args[6:]...)
+	}
+	result, err := inspectChannel(args, execute, inspect)
 	if err != nil {
 		return err
 	}
