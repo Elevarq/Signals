@@ -162,12 +162,20 @@ mount_id() {
 # Verify as the intended recipient via its own mount, then examine that exact
 # server file. No post-publication grants, timestamp selection or fallback ZIP.
 g5_collect_assert() {
-  local result="" file path actual
+  local result="" file path actual attempt
   c7
   dispatch
-  for _ in {1..50}; do
+  completed
+  echo "G5 $name requires request=$request snapshot=$snapshot"
+  for attempt in {1..120}; do
     result=$(logs | consume /usr/bin/python3 -c "$checker" "$request" "$read_dir" "$pub")
     [[ -n $result ]] && break
+    if (( attempt == 10 || attempt == 120 )); then
+      echo "G5 $name waiting for current ZIP. Server hashes and recipient names:"
+      inventory
+      consume ls -la "$read_dir"
+      logs | sudo timeout 20 /usr/bin/python3 -c "$checker" "$request" "$root" "$pub"
+    fi
     sleep 1
   done
   [[ -n $result ]]
@@ -390,8 +398,8 @@ run_case volume 077 /mnt/g5-volume "$volume" /mnt/g5-volume local "$SIGNALS_UID"
 sudo umount /mnt/g5-volume
 docker volume rm "$volume" >/dev/null
 volume=""
-# Native AUTH_SYS reader, independent of the custom writer squash. The
-# secondary export of the same data has its own FSID and no client aliasing.
+# Two AUTH_SYS identities use the same export. Only the all-squash case
+# needs a distinct export to preserve the reader's actual identity.
 sudo modprobe nfsd
 sudo mkdir -p /etc/exports.d
 sudo systemctl start nfs-kernel-server
@@ -410,10 +418,17 @@ for leg in nfs nfs-custom nfs-denial nfs-interrupt; do
   # AUTH_SYS servers can resolve supplemental groups from their own
   # user database. Grant the mapped writer explicitly on the fixture.
   sudo setfacl -m "u:$expected:rwx" "$backing" || exit 1
-  alias_dir=$(mktemp -d)
-  sudo mount --bind "$backing" "$alias_dir"
-  printf '%s localhost(rw,sync,no_subtree_check,fsid=51,%s)\n%s localhost(rw,sync,no_subtree_check,fsid=52,root_squash)\n' \
-    "$backing" "$mapping" "$alias_dir" | sudo tee /etc/exports.d/g5.exports >/dev/null
+  alias_dir=$backing
+  if [[ $leg == nfs-custom ]]; then
+    alias_dir=$(mktemp -d)
+    sudo mount --bind "$backing" "$alias_dir"
+  fi
+  {
+    printf '%s localhost(rw,sync,no_subtree_check,fsid=51,%s)\n' "$backing" "$mapping"
+    if [[ $alias_dir != "$backing" ]]; then
+      printf '%s localhost(rw,sync,no_subtree_check,fsid=52,root_squash)\n' "$alias_dir"
+    fi
+  } | sudo tee /etc/exports.d/g5.exports >/dev/null
   sudo timeout 30 exportfs -ra
   sudo exportfs -v
   sudo timeout 60 mount -t nfs -o "$opts" "localhost:$backing" /mnt/g5-nfs
@@ -422,7 +437,7 @@ for leg in nfs nfs-custom nfs-denial nfs-interrupt; do
   sudo timeout 45 umount /mnt/g5-nfs /mnt/g5-reader
   sudo rm /etc/exports.d/g5.exports
   sudo timeout 30 exportfs -ra
-  sudo umount "$alias_dir"
+  if [[ $alias_dir != "$backing" ]]; then sudo umount "$alias_dir"; fi
 done
 # Distinct local Samba accounts. Never authenticate as root or permit guests.
 for account in g5writer g5consumer; do

@@ -123,6 +123,8 @@ class G5(unittest.TestCase):
                     z.writestr("query_results.ndjson", json.dumps(dict(run_id=run, payload=payload)))
             find = check["find_export"]
             archive(payload=[{"key": 1}])
+            with self.assertRaises(FileNotFoundError):
+                find(root / "missing", "snap")
             self.assertIsNone(find(root, "different"))
             self.assertEqual(find(root, "snap"), path)
             for invalid in (dict(target=2), dict(collected="old"), dict(duplicate=True)):

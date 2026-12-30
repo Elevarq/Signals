@@ -57,7 +57,9 @@ def completion(log, request):
 
 
 def find_export(directory, snapshot):
-    for file in directory.glob("*.zip"):
+    for file in directory.iterdir():
+        if not file.name.endswith(".zip"):
+            continue
         with zipfile.ZipFile(file) as archive:
             snap = json.loads(archive.read("snapshots.ndjson"))
             if snap.get("id") != snapshot:
