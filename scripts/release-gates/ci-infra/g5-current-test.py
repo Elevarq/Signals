@@ -119,9 +119,16 @@ class G5(unittest.TestCase):
         merged = dict(msg="scheduled export: delivery already in flight, coalescing this trigger", dest="/inbox")
         def events(*rows):
             return [json.dumps(r) for r in (ok, *rows)]
-        self.assertEqual(tally(events(merged, ok)), [0])
-        self.assertEqual(tally(events(fail, ok)), [1])
+        self.assertEqual(tally(events(merged, ok)), [(0,1)])
+        self.assertEqual(tally(events(fail, ok)), [(1,)])
         self.assertEqual(tally(events(merged, fail)), [])
+        with tempfile.TemporaryDirectory() as folder:
+            partial = Path(folder) / ".unexpected.partial"
+            partial.touch()
+            with self.assertRaisesRegex(ValueError, "unexpected publication"):
+                check["recovery"](events(merged, fail), folder, "key", "", ".export.zip-1.tmp", "a", "b")
+        self.assertEqual(tally(events(ok, ok)), [(0,), (1,)])
+        self.assertEqual(tally(events(ok, fail)), [(0,)])
         for invalid in (events(), events(merged), events(ok), events(merged, ok, ok),
                         events(merged, dict(ok, files=0)), events(merged, dict(ok, dest="/data"))):
             with self.assertRaises(ValueError):
@@ -155,6 +162,19 @@ class G5(unittest.TestCase):
                 find(root / "missing", "snap")
             self.assertIsNone(find(root, "different"))
             self.assertEqual(find(root, "snap"), path)
+            # The observed file is created before the worker locks
+            # the latest snapshot. Only a logged coalescence permits either.
+            match = check["resumed"]
+            for ids in [("snap","later"), ("earlier","snap")]:
+                self.assertEqual(match(root,ids,(0,1),".export.zip-52.tmp"),path)
+            for ids, choices, temp in [
+                    (("old","snap"), (0,), ".export.zip-52.tmp"),
+                    (("old","other"), (0,1), ".export.zip-52.tmp"),
+                    (("snap","other"), (0,1), ".wrong.zip-52.tmp"),
+                    (("snap","other"), (0,1), "invalid"),
+                    (("old","snap"), (1,), ".export.zip-52.tmp")]:
+                with self.assertRaises(ValueError):
+                    match(root,ids,choices,temp)
             for invalid in (dict(target=2), dict(collected="old"), dict(duplicate=True)):
                 archive(payload=[{"key": 1}], **invalid)
                 with self.subTest(invalid=invalid), self.assertRaises(ValueError):

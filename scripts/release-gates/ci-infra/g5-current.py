@@ -108,24 +108,40 @@ def outcomes(log):
     if (len(results) != 3 or results[0] != "ok" or results[2] == "merged"):
         raise ValueError("missing or unexpected delivery outcomes: " + str(results))
     if results[1] == "merged":
-        return [0] if results[2] == "ok" else []
-    return [i for i, value in enumerate(results[1:]) if value == "ok"]
+        # The interrupted worker may not yet have read the latest
+        # snapshot when the second collection finishes (SE-R016).
+        return [(0,1)] if results[2] == "ok" else []
+    return [(i,) for i, value in enumerate(results[1:]) if value == "ok"]
 
 
-def recovery(log, folder, key, baseline, *snapshots):
+def resumed(directory, snapshots, choices, temp):
+    final = re.fullmatch(r"\.(.+\.zip)-[0-9]+\.tmp", temp)
+    if not final:
+        raise ValueError("invalid interrupted transfer name")
+    for i in choices:
+        path = find_export(directory, snapshots[i])
+        if path:
+            if (path.name == final[1]) != (0 in choices):
+                raise ValueError("delivery does not match interrupted transfer")
+            print("G5 recovered", path.name, "snapshot", snapshots[i], file=sys.stderr)
+            return path
+    raise ValueError("no matching forced snapshot after reconnect")
+
+
+def recovery(log, folder, key, baseline, temp, *snapshots):
     directory = Path(folder)
     expected = {Path(path).name: digest for digest, path in
                 (line.split(maxsplit=1) for line in baseline.splitlines())}
     for name, digest in expected.items():
         if hashlib.sha256((directory / name).read_bytes()).hexdigest() != digest:
             raise ValueError("baseline changed")
-    for i in outcomes(log):
-        path = find_export(directory, snapshots[i])
-        if not path or path.name in expected:
+    for choices in outcomes(log):
+        path = resumed(directory, snapshots, choices, temp)
+        if path.name in expected:
             raise ValueError("reported delivery missing after reconnect")
         signed(path, key)
         expected[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
-    if set(expected) != {p.name for p in directory.iterdir() if p.name.endswith(".zip")}:
+    if set(expected) != {p.name for p in directory.iterdir()}:
         raise ValueError("unexpected publication during recovery")
     for name, digest in sorted(expected.items(), key=lambda item: item[1]):
         print(digest, name)
