@@ -431,9 +431,23 @@ start_databases() {
   mkdir "${SIGNALS_TEST_KIT}"
   (
     cd "${SIGNALS_TEST_KIT}"
-    cp "${REPO_ROOT}"/deploy/standalone/{INSTALL.md,STORAGE.md,DATABASES.md,config.yaml,compose.bind.yaml,docker-compose.yml} .
-    sed "s|^SIGNALS_IMAGE=.*|SIGNALS_IMAGE=${IMAGE}|" "${REPO_ROOT}/deploy/standalone/.env.example" > .env.example
-    sha256sum INSTALL.md STORAGE.md DATABASES.md config.yaml compose.bind.yaml docker-compose.yml .env.example > CHECKSUMS.txt
+    # CIM-R010 (#1182): the bundle is built from the canonical kit MANIFEST,
+    # never an ad-hoc list — beta.7 shipped without DATABASES.md and
+    # CONFIGURATION.md because assemblers restated the inventory by hand.
+    # CHECKSUMS.txt coverage comes from the same read, so every member is
+    # integrity-covered.
+    # `|| [ -n ... ]` keeps a final unterminated MANIFEST line from being
+    # silently dropped (read -r returns non-zero on it, so the last member
+    # would vanish from both the bundle and its checksum).
+    while IFS= read -r kit_file || [ -n "${kit_file}" ]; do
+      case "${kit_file}" in ''|'#'*) continue ;; esac
+      if [ "${kit_file}" = ".env.example" ]; then
+        sed "s|^SIGNALS_IMAGE=.*|SIGNALS_IMAGE=${IMAGE}|" "${REPO_ROOT}/deploy/standalone/.env.example" > .env.example
+      else
+        cp "${REPO_ROOT}/deploy/standalone/${kit_file}" .
+      fi
+      sha256sum "${kit_file}" >> CHECKSUMS.txt
+    done < "${REPO_ROOT}/deploy/standalone/MANIFEST"
   )
   python3 "${REPO_ROOT}/scripts/release-gates/ci-infra/customer-guide-test.py" \
     "${WORK}" "${IMAGE}" "${HOST_IP}" "${PG1_C}" "${PG2_C}" "${MYSQL_C}" \
