@@ -397,7 +397,7 @@ databases:
 
 // TC-CCF-09: no customer field names a container internal (rejected as unknown).
 func TestCustomerFacadeRejectsInternalKnob(t *testing.T) {
-	for _, knob := range []string{"data_dir: /data", "listen_addr: 0.0.0.0:8081", "database:\n  path: /data/x.db"} {
+	for _, knob := range []string{"uid: 42", "gid: 43", "runAsUser: 123", "share_gid: 42", "data_dir: /data", "listen_addr: 0.0.0.0:8081", "database:\n  path: /data/x.db"} {
 		body := "export_directory: /srv/exports\n" + knob + "\ndatabases:\n  - name: pg\n    engine: postgresql\n    host: h\n    database: d\n    username: ro\n"
 		if _, err := Load(writeFacade(t, body)); err == nil {
 			t.Errorf("internal knob %q must be rejected as an unknown facade field", knob)

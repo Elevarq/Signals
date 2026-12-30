@@ -963,6 +963,25 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: G5 storage-harness regression
         run: bash scripts/release-gates/ci-infra/g5-storage-harness-test.sh
+      - name: Exercise the actual storage matrix on disposable Linux
+        timeout-minutes: 25
+        env:
+          GATE_DIAG_DIR: ${{ github.workspace }}/gate-diagnostics
+          HARNESS_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+          G5_REVIEWER_ENTRYPOINT: scripts/release-gates/reviewer/g5_reviewer_entrypoint.sh
+        run: |
+          # A loopback-only registry gives the PR build a real immutable
+          # digest. No registry credentials or external publication.
+          docker run -d -p 127.0.0.1:5050:5000 registry:2
+          ref=localhost:5050/signals
+          docker build -t "$ref:ci" .
+          docker push "$ref:ci"
+          pin=$(docker image inspect --format '{{index .RepoDigests 0}}' "$ref:ci")
+          [[ $pin == "$ref@sha256:"* ]]
+          export CANDIDATE_IMAGE_DIGEST="$pin"
+          timeout -k 150 1200 bash scripts/release-gates/ci-infra/provision-storage.sh
+          bash scripts/release-gates/g5-storage.sh
 
   # #944: BEHAVIOURAL regression for the G1.2 listener classifier (IPv4+IPv6,
   # loopback vs non-loopback, LISTEN-state filter) — the false negative that

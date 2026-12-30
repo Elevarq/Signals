@@ -6,7 +6,7 @@ ACTIVE
 
 ## Purpose
 
-When Signals runs in its shipped non-root posture (uid 10001,
+When Signals runs in its shipped non-root posture (non-root,
 `readOnlyRootFilesystem`) and the `/data` volume is not writable by that
 user, startup previously died with a misleading message:
 
@@ -50,7 +50,7 @@ and before `db.Open`.
 Mirrors the data-directory preflight for the **scheduled-export local
 destination** (Elevarq/Signals#882). The scheduled exporter writes each
 per-database ZIP by creating a temp file in `dest` and renaming it into place
-(SE-R012). Over a root-owned bind mount Signals (uid 10001) cannot create that
+(SE-R012). Over a root-owned bind mount Signals (non-root) cannot create that
 temp file, so the export otherwise fails LATE — at the first delivery — with
 `create temp: ... permission denied` and no startup signal.
 
@@ -92,8 +92,7 @@ is the expected convenience.
 - **Given** scheduled export enabled with a non-writable local `export_dest`,
   **when** the export preflight runs, **then** it returns an error that says
   the directory is **not writable**, names the **actual runtime uid**, and
-  names a concrete remedy (share-group `chgrp` + `chmod 2770` setgid / chown
-  to the selected runtime uid / named volume / K8s `fsGroup` — never a
+  names the required access without prescribing ownership changes (never a
   literal uid, RID-R006).
 - **Given** scheduled export enabled with an `s3://` `export_dest`, **when**
   startup runs, **then** the export-directory preflight is **skipped** (no
@@ -116,15 +115,13 @@ is the expected convenience.
   destination — a directory it SELF-PROVISIONS is set to setgid
   group-writable `2770` (RID-R004; never `0755`, no world bits; a
   pre-existing operator directory keeps its mode) — then probes writability by
-  creating and removing a temp file in it (not by inspecting mode bits).
+  creating a private probe, applying the same protection as the finished\n  handoff and removing the probe. Failure to apply protection fails startup.
 - **RULE-EDW-02 (#882)** — The export-directory preflight MUST NOT run for an
   `s3://` destination (`ExportDestIsS3()`): there is no local directory to
   provision or probe.
 - **RULE-EDW-03 (#882, revised #1036)** — A failing export-directory preflight
   aborts startup with an error naming the ACTUAL runtime uid and a concrete
-  remedy, leading with the share-group fix (`chgrp <share-gid>` +
-  `chmod 2770` setgid + join the group via `group_add`), alternatively chown
-  to the selected runtime uid, a named docker volume, or K8s `fsGroup`
+  remedy for the mounted storage and its access policy
   (RID-R006: never a literal uid).
 
 ## Invariants
@@ -139,9 +136,9 @@ is the expected convenience.
 
 | Trigger | System response |
 |---------|-----------------|
-| Data directory missing | actionable error naming the directory + mount/chown fix; startup aborts |
-| Data directory not writable by current uid | actionable error naming the uid + mount/chown fix; startup aborts |
-| Local `export_dest` not creatable / not writable by current uid | actionable error naming the uid + chown/volume/fsGroup fix; startup aborts |
+| Data directory missing | actionable error naming the directory + mount access check; startup aborts |
+| Data directory not writable by current uid | actionable error naming the uid + mount access check; startup aborts |
+| Local `export_dest` not creatable / not writable by current uid | actionable error naming the uid + storage access check; startup aborts |
 
 ## Constraints
 

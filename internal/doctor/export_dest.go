@@ -37,57 +37,54 @@ func CheckExportDestWritable(dest string, isS3 bool) CheckResult {
 	switch {
 	case dest == "":
 		r.Status = StatusWarn
-		r.Detail = "no export_dest configured — pull-only delivery (" + ident + ")"
+		r.OperatorDetail = "No export folder configured. Delivery is pull-only."
+		r.Detail = r.OperatorDetail + " (" + ident + ")"
 		r.Duration = time.Since(start)
 		return r
 	case isS3:
 		r.Status = StatusWarn
-		r.Detail = "export_dest is an s3:// URI — object-store delivery; filesystem checks skipped (" + ident + ")"
+		r.OperatorDetail = "S3 (s3://) delivery configured. Filesystem checks skipped."
+		r.Detail = r.OperatorDetail + " (" + ident + ")"
 		r.Duration = time.Since(start)
 		return r
 	}
+
+	const remedy = "Check that the intended storage is mounted read-write. Ask the storage administrator to verify Signals can create, rename and remove files and the recipient can read them. For NFS check server access rules. For SMB check the account used to connect. Run Doctor again."
 
 	fail := func(format string, args ...any) CheckResult {
 		r.Status = StatusFail
-		r.Detail = fmt.Sprintf(format, args...)
+		r.OperatorDetail = fmt.Sprintf(format, args...) + ". " + remedy
+		r.Detail = r.OperatorDetail + " (" + ident + ")"
 		r.Duration = time.Since(start)
 		return r
 	}
 
-	// Backend-specific remediation — not only chown/fsGroup. The export
-	// destination is commonly a shared mount with its own ownership semantics.
-	// RID-R006 (#1036): the primary fix is the share-group model (one
-	// configurable group, setgid 2770 exchange dir, membership via group_add);
-	// every value below is the ACTUAL runtime identity, never a literal uid.
-	remedy := fmt.Sprintf("make %s writable by the Signals runtime identity (%s) — "+
-		"share group (preferred): `chgrp <share-gid> %s && chmod 2770 %s` and run Signals "+
-		"and consumers with that supplementary group (group_add); local/bind alternative: `chown %d %s`; "+
-		"NFS: export with a matching uid or `all_squash,anonuid=%d,anongid=%d` (no_root_squash is NOT required); "+
-		"SMB/CIFS: mount with `uid=%d,gid=<share-gid>,file_mode=0640,dir_mode=0770`; "+
-		"ACLs: `setfacl -m u:%d:rwx %s` (and a default ACL for new files); "+
-		"Kubernetes: set `securityContext.fsGroup`. Never use 0777.",
-		dest, ident, dest, dest, os.Getuid(), dest,
-		os.Getuid(), os.Getgid(), os.Getuid(), os.Getuid(), dest)
-
 	// Traverse / self-provision.
 	if err := db.EnsureExportDir(dest); err != nil {
-		return fail("export_dest %s could not be created by %s: %v — %s", dest, ident, err, remedy)
+		return fail("Signals could not open or create the export folder %s: %v", dest, err)
 	}
 
 	// Create + write a probe.
 	probe, err := os.CreateTemp(dest, ".signals-doctor-export-*")
 	if err != nil {
-		return fail("export_dest %s is not writable by %s: %v — %s", dest, ident, err, remedy)
+		return fail("The export folder %s is not writable by Signals: %v", dest, err)
 	}
 	probePath := probe.Name()
 	if _, err := probe.WriteString("signals-doctor-probe"); err != nil {
 		_ = probe.Close()
 		_ = os.Remove(probePath)
-		return fail("export_dest %s: write probe failed (%s): %v", dest, ident, err)
+		return fail("export_dest %s: write probe failed: %v", dest, err)
+	}
+	// Some mounts permit creation and rename but refuse the final
+	// protection applied by the scheduled exporter.
+	if err := db.ProtectExportFile(probe); err != nil {
+		_ = probe.Close()
+		_ = os.Remove(probePath)
+		return fail("Signals cannot protect new files in %s. Check the writer account and file access policy on the mount", dest)
 	}
 	if err := probe.Close(); err != nil {
 		_ = os.Remove(probePath)
-		return fail("export_dest %s: close probe failed (%s): %v", dest, ident, err)
+		return fail("export_dest %s: close probe failed: %v", dest, err)
 	}
 
 	// Rename — the scheduled exporter finalizes each handoff ZIP with an atomic
@@ -95,13 +92,13 @@ func CheckExportDestWritable(dest string, isS3 bool) CheckResult {
 	renamed := filepath.Join(dest, filepath.Base(probePath)+".final")
 	if err := os.Rename(probePath, renamed); err != nil {
 		_ = os.Remove(probePath)
-		return fail("export_dest %s: atomic rename failed (%s): %v — the scheduled handoff write "+
-			"would fail here (check the mount's rename support)", dest, ident, err)
+		return fail("export_dest %s: atomic rename failed: %v — the scheduled handoff write "+
+			"would fail here (check the mount's rename support)", dest, err)
 	}
 
 	// Remove.
 	if err := os.Remove(renamed); err != nil {
-		return fail("export_dest %s: remove probe %s failed (%s): %v", dest, renamed, ident, err)
+		return fail("export_dest %s: remove probe %s failed: %v", dest, renamed, err)
 	}
 
 	// Best-effort mount hint (cross-unix): the device id distinguishes a
@@ -114,7 +111,8 @@ func CheckExportDestWritable(dest string, isS3 bool) CheckResult {
 	}
 
 	r.Status = StatusOK
-	r.Detail = fmt.Sprintf("%s writable (%s)%s — traverse/create/write/rename/remove OK", dest, ident, mount)
+	r.OperatorDetail = fmt.Sprintf("Signals can create, write, protect, rename and remove files in %s.", dest)
+	r.Detail = fmt.Sprintf("%s writable (%s)%s — traverse/create/write/protect/rename/remove OK", dest, ident, mount)
 	r.Duration = time.Since(start)
 	return r
 }

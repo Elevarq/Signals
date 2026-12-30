@@ -10,7 +10,8 @@ Bash session there. Stop on any error or unexpected image or project setting.
 
 ```bash
 set -eC -o pipefail
-unset COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES SIGNALS_UID SIGNALS_GID ELEVARQ_SHARE_GID
+unset COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES
+for setting in "${!SIGNALS_@}" "${!ELEVARQ_@}"; do unset "$setting"; done
 sha256sum -c CHECKSUMS.txt
 umask 077
 mkdir ca credentials
@@ -19,9 +20,7 @@ project=$(od -An -N16 -tx1 /dev/urandom | tr -d ' ')
 ```
 
 Check that `.env` names the approved public image by digest. Stop if the image
-is missing or differs from your build. Use the default UID and GID 10001 or
-set `SIGNALS_UID` and `SIGNALS_GID` to your non-root numeric IDs before init.
-Choose a dedicated `ELEVARQ_SHARE_GID` (default 2000) for exchange access.
+is missing or differs from your build. New storage is prepared automatically.
 In `config.yaml`, `export_max_files: 168` keeps the newest 168 ZIPs per target.
 Use 0 to keep all files. For bind mounts see [optional storage](STORAGE.md).
 
@@ -55,16 +54,7 @@ accept plaintext, set `tls: false` on that target and omit its own CA setting.
 A login requiring SSL cannot use plaintext. Signals never downgrades on error.
 
 ```bash
-chmod 755 ca
-chmod 644 config.yaml
-if test -f ca/db-ca.pem; then chmod 644 ca/db-ca.pem; fi
 test "$(docker compose --profile init --profile check config --images | sort -u)" = "$(sed -n 's/^SIGNALS_IMAGE=//p' .env)"
-docker compose run --rm --no-deps signals signalsctl print-install-plan --config /etc/signals/config.yaml
-```
-
-Require all three targets in the plan. Keep reader UID 23001 distinct from the writer.
-
-```bash
 set +x; unset secret
 for name in pg-primary pg-reporting mysql-orders; do
   IFS= read -rs -p "Password for $name: " secret && echo && test -n "$secret" &&
@@ -76,9 +66,13 @@ done
 ## 4. Provision storage and start
 The one-time administrator job sets private credential ownership and prepares
 the database and exchange volumes. Expect `EXCHANGE-READY`.
+Check all configured targets and require both Doctor checks to report OK.
+Stop on any warning or failure. For an existing folder see [storage](STORAGE.md).
 
 ```bash
 docker compose --profile init run --rm exchange-init
+docker compose run --rm --no-deps signals signalsctl print-install-plan --config /etc/signals/config.yaml
+docker compose run --rm --no-deps signals signalsctl doctor --check C1,C7
 docker compose up -d signals
 docker compose ps
 ```
@@ -97,4 +91,5 @@ start captured above, positive `collectors_success`, zero failures, and
 `collection_status` of `ok`. Match `snapshot_id` to the ZIP `id`, time, name,
 engine — a healthy process or redelivered ZIP is not fresh ([DATABASES.md](DATABASES.md)).
 Optional skips are normal; missing or stale results fail. Inspect `docker compose logs signals`.
-After edits run `docker compose up -d --force-recreate signals`. Keep both volumes.
+After configuration or CA edits, repeat step 4 using `docker compose up -d --force-recreate signals`
+as the start command. Keep the volumes and the installation directory.

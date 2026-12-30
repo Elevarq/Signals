@@ -10,6 +10,10 @@ name: Qualify an existing immutable candidate (parallel G1-G6, no rebuild)
 on:
   workflow_dispatch:
     inputs:
+      storage_only:
+        description: Run G5 in isolation without a qualification decision
+        type: boolean
+        default: false
       release_version:
         description: Exact build artifact version (no leading v), e.g. 2.0.0-beta.4
         required: true
@@ -37,11 +41,11 @@ env:
   CANDIDATE_MARKER_DIGEST: ${{ vars.CANDIDATE_MARKER_DIGEST }}
   IMAGE_NAME: ${{ vars.CANDIDATE_AWS_ACCOUNT_ID }}.dkr.ecr.us-east-1.amazonaws.com/elevarq/signals-candidates
   MANDATORY_GATES: G1,G2,G3,G4,G5,G6,G6_PVC,G_HELM_HET,G_CLEANROOM
-  # #944: bumped 1 -> 2 for the corrected G1/G4/G5 harness. The aggregate enforces
+  # #1186: contract 3 requires full G5 receipts. The aggregate enforces
   # this version for EVERY mandatory gate (--require-contract-version below), so
   # stale pre-fix (v1) evidence is rejected as obsolete and a harness correction
   # forces a real requalification — "no silent reuse of obsolete evidence" (#936).
-  GATE_CONTRACT_VERSION: "2"
+  GATE_CONTRACT_VERSION: "3"
 
 jobs:
   # --- Requirement 1: VERIFY the dispatched identity against build evidence -----
@@ -128,6 +132,7 @@ jobs:
           rm -f -- "$CANDIDATE_CONFIG/config.json"
 
   g1-g2:
+    if: ${{ !inputs.storage_only }}
     name: G1 lineage + G2 STDD (provenance/correctness)
     needs: verify-inventory
     runs-on: ubuntu-24.04
@@ -183,6 +188,7 @@ jobs:
 
   # --- Requirement 2: G4 (REAL Helm install + JKL e2e) — independent ------------
   g4:
+    if: ${{ !inputs.storage_only }}
     environment: candidate-read
     name: G4 install + JKL e2e (independent)
     needs: verify-inventory
@@ -301,7 +307,7 @@ jobs:
         id: gate
         run: |
           set +e
-          bash scripts/release-gates/ci-infra/provision-storage.sh \
+          timeout -k 150 1200 bash scripts/release-gates/ci-infra/provision-storage.sh \
             && bash scripts/release-gates/g5-storage.sh
           echo "$?" > "${RUNNER_TEMP}/gate.rc"
       - name: Emit G5 evidence (always)
@@ -343,6 +349,7 @@ jobs:
           rm -f -- "$CANDIDATE_CONFIG/config.json"
 
   g6:
+    if: ${{ !inputs.storage_only }}
     environment: candidate-read
     name: G6 upgrade (independent)
     needs: verify-inventory
@@ -425,6 +432,7 @@ jobs:
           rm -f -- "$CANDIDATE_CONFIG/config.json"
 
   g6-k8s-pvc:
+    if: ${{ !inputs.storage_only }}
     environment: candidate-read
     name: G6 upgrade (Kubernetes-PVC, independent)
     needs: verify-inventory
@@ -527,6 +535,7 @@ jobs:
           rm -f -- "$CANDIDATE_CONFIG/config.json"
 
   helm-het-runtime:
+    if: ${{ !inputs.storage_only }}
     environment: candidate-read
     name: Helm heterogeneous runtime (candidate chart by digest, independent)
     needs: verify-inventory
@@ -642,6 +651,7 @@ jobs:
           rm -f -- "$CANDIDATE_CONFIG/config.json"
 
   cleanroom:
+    if: ${{ !inputs.storage_only }}
     environment: candidate-read
     name: Standalone clean-room (Docker + Helm + native, candidate by digest, independent)
     needs: verify-inventory
@@ -757,6 +767,7 @@ jobs:
           rm -f -- "$CANDIDATE_CONFIG/config.json"
 
   g3:
+    if: ${{ !inputs.storage_only }}
     name: G3 evidence + matrix (independent, signing-secret gated)
     needs: verify-inventory
     runs-on: ubuntu-24.04
@@ -853,7 +864,7 @@ jobs:
   aggregate:
     name: Aggregate a fail-closed qualification decision
     needs: [verify-inventory, g1-g2, g3, g4, g5, g6, g6-k8s-pvc, helm-het-runtime, cleanroom]
-    if: always()
+    if: ${{ always() && !inputs.storage_only }}
     runs-on: ubuntu-24.04
     env:
       HARNESS_SHA: ${{ needs.verify-inventory.outputs.harness_sha }}

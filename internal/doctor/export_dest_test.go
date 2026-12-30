@@ -44,7 +44,7 @@ func TestCheckExportDestWritable_WritableReportsIdentityAndLifecycle(t *testing.
 	if r.Status != StatusOK {
 		t.Fatalf("writable dest want OK, got %s (%q)", r.Status, r.Detail)
 	}
-	for _, want := range []string{dest, "uid=", "gid=", "rename"} {
+	for _, want := range []string{dest, "uid=", "gid=", "protect", "rename"} {
 		if !strings.Contains(r.Detail, want) {
 			t.Errorf("OK detail missing %q: %q", want, r.Detail)
 		}
@@ -102,12 +102,25 @@ func TestCheckExportDestWritable_NonWritableFailsWithRemedy(t *testing.T) {
 	}
 	// Remediation must cover the real shared-storage backends, not only
 	// chown/fsGroup: local group, NFS, SMB/CIFS, and ACLs.
-	for _, want := range []string{"chown", "fsGroup", "NFS", "SMB", "setfacl", "group"} {
+	for _, want := range []string{dest, "storage", "NFS", "SMB", "read-write", "rename", "uid=", "gid="} {
 		if !strings.Contains(r.Detail, want) {
 			t.Errorf("FAIL remedy missing %q: %q", want, r.Detail)
 		}
 	}
-	if strings.Contains(r.Detail, "0777") && !strings.Contains(r.Detail, "Never use 0777") {
-		t.Errorf("remedy must not suggest 0777: %q", r.Detail)
+	for _, cmd := range []string{"chmod", "chown", "chgrp", "setfacl", "0777", "anonuid"} {
+		if strings.Contains(r.Detail, cmd) {
+			t.Errorf("unexpected permission prescription %s", cmd)
+		}
+	}
+}
+
+func TestC7InvalidConfiguration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("targets: ["), 0600); err != nil {
+		t.Fatal(err)
+	}
+	report, err := Run(t.Context(), path, []string{"C7"})
+	if err != nil || report.Summary.Fail != 1 {
+		t.Fatalf("expected C7 failure: %+v %v", report, err)
 	}
 }

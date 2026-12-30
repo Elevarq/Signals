@@ -316,12 +316,14 @@ operator directory — the JKL shared-storage write failure.
 - A → WARN, detail explains pull-only and names the uid/gid.
 - B → WARN, detail names the object store; filesystem checks skipped.
 - C → OK, detail contains the path, `uid=`/`gid=`, and confirms
-  traverse/create/write/rename/remove; no probe file remains.
+  traverse/create/write/protect/rename/remove. No probe file remains.
+  A mount that accepts creation but refuses the final protection must
+  return FAIL and actionable storage guidance.
 - D → OK, the directory is created setgid group-writable `2770` (share
   group access, no world bits — RID-R004, #1036) even under a
   restrictive umask.
-- E → FAIL, detail names the runtime uid and the chown / `fsGroup`
-  remedy; no PostgreSQL write; no secret in output.
+- E → FAIL, detail names the runtime uid and safe mount and access
+  guidance without permission commands; no PostgreSQL write; no secret in output.
 
 **Expected Result:** Pass when every case produces the stated status
 and actionable, secret-free detail.

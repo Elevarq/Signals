@@ -51,6 +51,13 @@ evidence/decision schema defined here and are specified in #936.
   G5 (`ci-infra/provision-storage.sh` + `g5-storage.sh`); G6 (`g6-upgrade.sh`).
   No gate script is reimplemented.
 
+## Isolated storage verification (#1186)
+
+With storage_only selected, verify the same inventory and run only G5.
+Emit its digest-bound evidence. Never emit a qualification decision in this
+mode. Full qualification remains the default and requires all nine gates
+at contract 3. Prior gate evidence cannot authorize promotion.
+
 ## Rules
 
 - **QC-R001** — Inventory verification, no trust of inputs. `verify-inventory`

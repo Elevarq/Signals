@@ -71,7 +71,7 @@ docker compose -f examples/docker-compose.yml up -d
 ## Container details
 
 - **Base:** Alpine 3.21
-- **User:** non-root (UID 10001)
+- **User:** non-root (image account `signals`)
 - **Init:** tini
 - **Volume:** `/data` for SQLite
 - **Port:** 8081

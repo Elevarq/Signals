@@ -16,7 +16,7 @@ provisioning Signals' *own* files and dedicated storage with the correct
 ownership, while never modifying the customer's own files or directories.
 
 The container runtime stays **strictly non-root** — it runs as the
-**customer-selected runtime identity** (`runtime-identity.md`, #1036/#1014):
+**automatically supplied runtime identity with optional infrastructure overrides** (`runtime-identity.md`, #1036/#1014):
 uid/gid default `10001:10001` via the installer knobs `SIGNALS_UID` /
 `SIGNALS_GID`, plus the configurable share group (`ELEVARQ_SHARE_GID`,
 default 2000) as a supplementary group for shared-storage access. There is no
@@ -93,10 +93,8 @@ in `.tmp`. Clean temporary files on failure.
   `export_directory` is writable by the container. Validation uses an actual
   access probe (create/remove a temp entry for the directory), not mode-bit
   inspection, and never a literal uid. On failure it prints an **actionable**
-  error naming the path, the selected runtime uid, and the administrative fix
-  (preferring the share-group remedy: add the directory to the share group,
-  `chgrp <share-gid>` + `chmod 2770`, or add the identity/consumer to the
-  group) — it does not silently chown/chmod the customer resource.
+  error naming the path, blocked operation and required grant, with the
+  runtime identity as support detail. Never change customer resource policy.
 - **CIM-R006** | The installer is idempotent. Re-running `up` after no change
   converges to the same running state; after a `config.yaml` edit it applies the
   new configuration; after `set-credential` it uses the rotated credential; across
@@ -108,8 +106,8 @@ in `.tmp`. Clean temporary files on failure.
   share group as a supplementary group (`group_add: ["${ELEVARQ_SHARE_GID}"]`,
   default 2000), no added capabilities, and no root entrypoint. The internal
   store is a Docker-managed volume provisioned for the selected identity under
-  the share-group model (RID-R005: image default `10001:2000 2770`; the
-  installer's one-shot init re-provisions it for non-default knobs).
+  standalone volume model (RID-R005). The installer initializes managed
+  volumes automatically. Identity settings are advanced overrides only.
   Customer-provided inputs (`config.yaml`, CA) are mounted read-only.
 - **CIM-R008** | The installer never parses `config.yaml` in shell. It derives its
   plan — the credential references to provision (credential defaults to the

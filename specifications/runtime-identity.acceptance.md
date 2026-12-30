@@ -15,7 +15,7 @@ and the shipped no-installer compose artifact with its contract tests.
   given: a deployment started with a custom non-root `user: <uid>:<gid>` and `group_add: [<share-gid>]`
   when: a collection cycle and a scheduled export run
   then: collection succeeds, /data is written, and the handoff ZIP lands in the exchange dir
-  test: installer-e2e.sh TC-RID-E2E-CustomIdentity (uid 4242:4242, share GID 7700, anchored clean collections + delivered ZIPs)
+  test: installer-e2e.sh TC-RID-E2E-CustomIdentity (uid 4242:4250, share GID 7700, anchored clean collections + delivered ZIPs)
 
 - id: AC-RID-02            # normal — exchange access via supplementary group only
   ref: [RID-R003, RID-R004]
@@ -56,7 +56,7 @@ and the shipped no-installer compose artifact with its contract tests.
   ref: [RID-R001, RID-R006]
   given: a data or export directory not writable by the current process identity
   when: the preflight fails
-  then: the error names the actual runtime uid and the share-group remedy, and no Signals runtime error text hardcodes uid 10001
+  then: the error names the actual runtime uid and safe access guidance, and no Signals runtime error text hardcodes uid 10001
   test: TestPreflightGuidance_NamesRuntimeIdentityAndShareGroup
 
 - id: AC-RID-08            # failure — wrong provisioning fails loud, no root self-heal
@@ -97,6 +97,7 @@ and the shipped no-installer compose artifact with its contract tests.
 
 ### Literal standalone installation (#1040, #1034)
 
+Standard setup must require no numeric identity selection or manual permission changes. Run Doctor as the service. Test infrastructure overrides separately.
 Use only the shipped guide, config, image, Compose file and environment example.
 With empty local volumes and umask 077, execute the documented commands on a
 clean Linux Docker host. Exercise the default identity and a distinct UID,
@@ -154,35 +155,32 @@ Every substitution must fail the documented preflight.
 
 On both NFS and SMB/CIFS, beyond the default-identity export leg:
 
-**Custom identity.** Re-map the backend to a non-default selected uid:gid
-(NFS `anonuid`/`anongid`; CIFS `uid=`/`gid=` mount options). The candidate
-runs as its image identity (the candidate-runtime invariant forbids the
-harness overriding it); the full real-export assertion set must pass AND the
-delivered artifact's ownership must equal the selected identity — proving
-the backend mapping end to end (requested-cycle ZIP, mode 0640, share group,
-different-uid consumer read). Reject any weakening of the default-leg
-assertions.
+**Mapping.** Keep the image identity. Check NFS squash on the exact server
+file. Verify CIFS client presentation independently of the authenticated
+non-root SMB writer and reader sessions. For the mapped case, change the
+authenticated server writer, retain effective access to protect the file on
+the writer mount and independently check the reader mount's forced owner.
+On a CIFS client able to create but unable to protect new files, require
+specific rejection by Doctor and startup. Repeat with a fixed client\nmode allowing excessive group access. Check backing file protection,
+unauthorized denial, real consumer read and retirement. Never repair the mount.
 
-**Denial.** Re-map/permission the backend so the selected runtime identity
-cannot write. Require the C7 diagnostic to report the denial for the actual
-selected identity, and require that NO ZIP for a forced collect request is
-published on the backend. A silent skip, a bare container crash without the
-documented diagnostic, or a published archive is a failure.
+**Denial.** Verify C7 failure for the writer, path and permission cause.
+Reject boot at export preflight. Separately revoke an active writer's access.
+Prove current collection, delivery failure, server absence and API health.
+A failed observer, wrong phase, stale archive or dropped request fails the case.
 
-**Interruption.** Stop the storage server while the daemon runs; force a
-collect. Within a bounded window (every probe under `timeout`; interruption
-legs mounted with soft/timeout options; outage assertions against the
-server-side export root, never the blocked client mount), require: no new
-valid `*.zip` for that request appears; any temp files present are not
-valid ZIPs and carry temp names (atomic-rename contract); the daemon stays
-alive. Restart the server, force another collect, and require the FULL
-default-leg assertion set to pass for the new request — fresh valid ZIP,
-0640, share group, consumer read.
+**Interruption.** Observe the requested temporary transfer before preventing
+publication. Stop the server, confirm outage, resume the writer and check
+service health and collection. Monitor the server independently. No partial
+final, no publication during outage, no false success. A complete hidden temp
+is legal before rename. After reconnect, account for the interrupted operation
+including the outcome of the second offline request (coalescing is permitted),
+verify all new archives and preserve the baseline, then require a fresh forced delivery on the same mount with all default checks.
+Require removal of the observed temporary file after recovery.\nUse bounded probes, a watchdog and guaranteed restore on failure. SE-R016
+allows kernel calls to outlive cancellation. Never count a timeout as success.
 
-The structural guard (`g5-storage-harness-test.sh`) pins the legs' presence,
-bounded execution, server-side outage assertions and the extended evidence
-backends; the behavioral verdicts run in the qualification G5 job
-(`provision-storage.sh`, qualify-candidate.yml).
+Require live Linux pre-merge execution and fresh contract 3 evidence per case
+against the release digest. Structural checks alone cannot certify this rule.
 
 test: g5-storage-harness-test.sh (structural, ci-gate);
 provision-storage.sh legs nfs-custom/nfs-denial/nfs-interrupt +

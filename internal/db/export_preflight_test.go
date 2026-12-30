@@ -73,8 +73,8 @@ func TestPreflightExportDirWritable_NotWritable(t *testing.T) {
 	if !strings.Contains(msg, "uid") {
 		t.Fatalf("error should name the uid, got: %v", err)
 	}
-	if !strings.Contains(msg, "fsGroup") {
-		t.Fatalf("error should name the K8s fsGroup remedy, got: %v", err)
+	if !strings.Contains(msg, "read-write") || strings.Contains(msg, "chown") {
+		t.Fatalf("error should explain how to check the mount safely, got: %v", err)
 	}
 
 	// No leftover probe file must remain in the directory. The dir is mode
@@ -112,5 +112,26 @@ func TestPreflightNestedUmask(t *testing.T) {
 	}
 	if info, err := os.Stat(root); err != nil || info.Mode()&(os.ModeSetgid|os.ModePerm) != 0700 {
 		t.Fatalf("existing parent changed: %v %v", info, err)
+	}
+}
+
+func TestExportProtection(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "probe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := ProtectExportFile(f); err != nil {
+		t.Fatal(err)
+	}
+	info, err := f.Stat()
+	if err != nil || info.Mode().Perm() != 0640 {
+		t.Fatalf("protection: %v %v", info, err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if ProtectExportFile(f) == nil {
+		t.Fatal("ignored descriptor failure")
 	}
 }

@@ -5,96 +5,43 @@ a dedicated local Linux bind mount, an external consumer and maintenance.
 Use a trusted administrator for host changes. Never grant access to the Docker
 socket, SQLite, the signing key or the credential directory to a consumer.
 
-## Use a local host directory instead of the exchange volume
+## Use an existing export folder
 
-Before starting the installation, choose an unused group number, here 2000.
-Use that number for `ELEVARQ_SHARE_GID` and the consumer's supplementary group.
-Avoid a group used by other accounts. These examples use a trusted parent
-directory and a dedicated exchange with no unrelated files.
+Ask your storage administrator for a dedicated folder already accessible to
+Signals and the intended recipient. For remote storage, mount it on the
+Docker host first and verify the server and filesystem with `findmnt -T PATH`.
+Confirm the expected source again after reboot, before starting Signals.
+Never use a local folder left underneath an unavailable network mount.
 
-On the Docker host, select **one** procedure. For a new directory under an
-existing trusted parent, stop if the path already exists or is a symlink.
-
-```bash
-exchange=/srv/elevarq/exchange
-test -d /srv/elevarq && test ! -e "$exchange" && test ! -L "$exchange" &&
-  sudo install -d -m 2770 -o "$(id -u)" -g 2000 "$exchange"
-sudo stat -c '%u:%g %a' "$exchange"
-```
-
-Expect your numeric UID, group 2000 and mode 2770. Setgid makes new ZIPs
-inherit the share group. Do not use this procedure for an existing directory.
-
-For an existing dedicated directory, preserve the UID and GID. Use a filesystem
-with POSIX ACL support and the host's `acl` tools. Inspect access and default
-ACLs first. Stop for owner review if there is world access, any untrusted
-entry or a restricted mask that would broaden other grants. This example
-assumes an empty exchange with mode 0750 and no extended ACLs. The access ACL
-allows new files and retirement. The default ACL grants access to new ZIPs.
-Neither grant retrofits historical data.
-
-```bash
-exchange=/srv/elevarq/exchange
-test "$(realpath -e "$exchange")" = "$exchange" && test "$exchange" != /
-before=$(sudo stat -c '%u:%g' "$exchange")
-sudo getfacl -n "$exchange"
-```
-
-After checking the entries, run the following as the host administrator.
-
-```bash
-sudo setfacl -m g:2000:rwx -dm g:2000:rwx "$exchange"
-sudo getfacl -n "$exchange"
-test "$(sudo stat -c '%u:%g' "$exchange")" = "$before"
-```
-
-Expect effective rwx on the new group entry and its default, with no access
-for others. ACL masks can change the reported group mode. Leave ownership
-alone. If clients lack access, stop and have the administrator inspect the ACL
-and parent traversal rights. Never recursively change permissions.
-
-In the kit, set the one absolute source path in `compose.bind.yaml` to that
-real directory. Never use root, a symlink, a parent of the installation, or
-a private mount. Add this line to the installation's `.env` before running
-the configuration check in the standard guide.
+In `compose.bind.yaml` replace the example source with the absolute host path.
+Keep the container destination in `config.yaml` unchanged. Unless the owner
+has chosen pruning, use `export_max_files: 0`. Add this line to `.env`.
 
 ```dotenv
 COMPOSE_FILE=docker-compose.yml:compose.bind.yaml
 ```
 
-Run `docker compose --profile init --profile check config`. Expect that exact
-path on Signals and a read-only mount on the reader. The admin helper has
-no customer exchange bind. For existing storage, set
-`export_max_files: 0` in `config.yaml` unless the owner has chosen a pruning policy.
+Run step 4. Expect `BIND-UNCHANGED`. The administrator job has no mount of
+this folder. Doctor checks write access. The reader in step 5 must also
+open the resulting files. Verify the actual recipient can read them and,
+when required, retire them by rename. If either check fails, confirm the
+mount and ask the administrator to check the storage policy. Never transfer
+ownership or widen access to resolve an error.
 
-## Verify both identities before collecting
+### Optional infrastructure overrides
 
-Run the guide through `exchange-init`. A bind reports `BIND-UNCHANGED`.
-Before starting Signals, run these checks from the kit. The probe uses a
-unique empty file. Failure means the handoff is not ready.
-
-```bash
-probe=$(docker compose run --rm --no-deps -T signals sh -ec '
-  cd /srv/signals/exchange
-  f=$(mktemp .access.XXXXXX)
-  chmod 640 "$f"
-  echo "$f"')
-docker compose --profile check run --rm -T --entrypoint sh reader -ec 'id; cat "/in/$1" >/dev/null' _ "$probe"
-docker compose run --rm --no-deps -T signals rm "/srv/signals/exchange/$probe"
-```
-
-Expect a distinct reader UID with group 2000 and no error. Resume the guide
-at `docker compose up -d signals`. Validate actual ZIPs as described there.
-For consumers that retire files, give only the designated service directory
-write access and a writable mount. Verify a rename and restoration using a
-disposable probe as that consumer before enabling automatic retirement.
-For a named volume, use the actual project volume name shown by
-`docker compose config` as an external volume in the consumer's project.
-Recreate the consumer after a group change.
+Standalone Compose and the optional shell installer support `SIGNALS_UID`,
+`SIGNALS_GID` and `ELEVARQ_SHARE_GID` for a site's existing policy. Compose
+also supports `SIGNALS_READER_UID`. Set overrides before initialization
+in the project `.env` for Compose or the installer environment. Use distinct
+non-root reader and writer accounts. Keep overrides stable on upgrades.
+On a POSIX server check directory traversal, inherited group or default
+ACLs, effective masks and access for new files. Never mount the private
+store or credentials into a consumer.
 
 ## Restart, recreation and maintenance
 
-Keep the same project, UID, GID and share group. Record the current snapshot
+Keep the same project and settings. Record the current snapshot
 IDs and a ZIP checksum. Run `docker compose restart signals` and repeat the
 guide's verification. Then run `docker compose up -d --force-recreate signals`
 and repeat it again. Allow the collection interval and the minimum snapshot

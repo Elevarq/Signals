@@ -82,7 +82,7 @@ Key variables:
 ## Container details
 
 - **Base image:** Alpine 3.21
-- **User:** non-root (UID 10001)
+- **User:** non-root (image account `signals`)
 - **Init:** tini (PID 1 reaping)
 - **Volumes:** `/data` for SQLite storage
 - **Port:** 8081 (HTTP API)

@@ -51,12 +51,12 @@ workflow = pathlib.Path(sys.argv[2]).read_text()
 doc = json.loads((root / "decision.ok.json").read_text())
 required = "G1 G2 G3 G4 G5 G6 G6_PVC G_HELM_HET G_CLEANROOM".split()
 if (re.findall(r'^  MANDATORY_GATES: (\S+)$', workflow, re.M) != [",".join(required)]
-        or re.findall(r'^  GATE_CONTRACT_VERSION: "(\d+)"$', workflow, re.M) != ["2"]):
+        or re.findall(r'^  GATE_CONTRACT_VERSION: "(\d+)"$', workflow, re.M) != ["3"]):
     sys.exit("Reconcile promotion tests and consumer with the mandatory qualification contract")
 doc["mandatory_gates"] = required
 doc["gates"] = {g: dict(result="success", evidence=f"gate-evidence-{g}.json",
                         qualification_harness_sha="a"*40, run_id="123-1",
-                        gate_contract_version="2") for g in required}
+                        gate_contract_version="3") for g in required}
 doc["qualification"] = dict(harness_sha="a"*40, run_id="123-1")
 doc["gates"]["G4"].update(qualification_harness_sha="b"*40, run_id="124-1")
 
@@ -77,7 +77,7 @@ for key in ("evidence", "qualification_harness_sha", "run_id", "gate_contract_ve
     del d["gates"]["G5"][key]
     write(key, d)
 d = copy.deepcopy(doc)
-d["gates"]["G5"]["gate_contract_version"] = "1"
+d["gates"]["G5"]["gate_contract_version"] = "2"
 write("stale", d)
 write("omitted", dict(doc, mandatory_gates=required[:-1]))
 write("duplicate", dict(doc, mandatory_gates=required+["G5"]))

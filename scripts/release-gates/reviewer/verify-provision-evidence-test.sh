@@ -70,12 +70,39 @@ cat > "${EV}" <<JSON
  "assertions":{"real_export_written":true,"mode_0640":true,"consumer_read_ok":true,"no_root_no_0777":true},
  "backends":["bind-022","bind-077","nfs","smb"]}
 JSON
-expect "full g5 evidence (incl. nfs+smb) accepted" 0 --require-assertions real_export_written,mode_0640,consumer_read_ok --require-backends bind-022,nfs,smb
+expect "old four-backend G5 evidence rejected" 1 --storage --require-assertions real_export_written,mode_0640,consumer_read_ok --require-backends bind-022,nfs,smb
 # nfs/smb backend missing -> reject (the exact thing G5_NFS_SMB_WIRED used to assert)
 cat > "${EV}" <<JSON
 {"candidate_image_digest":"${DIG}","assertions":{"real_export_written":true,"mode_0640":true,"consumer_read_ok":true,"no_root_no_0777":true},"backends":["bind-022"]}
 JSON
-expect "missing nfs/smb backend REJECTED" 1 --require-assertions real_export_written --require-backends nfs,smb
+expect "missing nfs/smb backend REJECTED" 1 --storage --require-assertions real_export_written --require-backends nfs,smb
+
+# The former reviewer counted a /data boot failure as an exchange denial.
+# Drive the real control with deterministic Docker responses on every OS.
+mkdir "$tmp/bin"
+cat >"$tmp/bin/docker" <<'SH'
+#!/usr/bin/env bash
+if [[ $1 == info ]]; then echo Linux; exit; fi
+echo "$RESPONSE"
+exit "$STATUS"
+SH
+cat >"$tmp/bin/timeout" <<'SH'
+#!/usr/bin/env bash
+shift 3
+exec "$@"
+SH
+chmod +x "$tmp/bin/"*
+negative() {
+  local rc=0
+  PATH="$tmp/bin:$PATH" IMAGE="$DIG" RESPONSE="$2" STATUS="$3" bash "$here/g2_shared_storage_write.sh" >/dev/null 2>&1 || rc=$?
+  if [[ $rc == "$1" ]]; then ok "negative control $2 exit $3"; else bad "unexpected negative control exit $rc"; fi
+}
+message="export_dest directory /inbox is not writable"
+negative 0 "$message" 1
+negative 1 "$message" 0
+negative 1 "$message" 124
+negative 1 "data directory /data is not writable" 1
+negative 1 "export_dest directory /elsewhere is not writable" 1
 
 # --- structural failures -----------------------------------------------------
 EV="${tmp}/absent.json"   # never created

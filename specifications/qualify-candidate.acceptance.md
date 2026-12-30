@@ -165,3 +165,8 @@ a bare mysqladmin ping at the beginning must fail the socket guard.
 
 **Verified by** g3-producer-readiness-test.sh, g3-fixture-safety-test.sh
 and g3-fixture-client-test.sh.
+
+### Storage-only diagnostic (#1186)
+Verify the original inventory and G5. Require no aggregate, other gates
+or promotion. Confirm the default workflow still requires all gates.
+Reject version 2 evidence in the promotion consumer.
