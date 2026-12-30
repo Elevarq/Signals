@@ -6,5 +6,5 @@ import "github.com/elevarq/signals/internal/safety"
 // connection strings using the same structured credential rules as the other
 // engines (REDACT-R002/R003, INV-SIGNALS-07).
 func RedactStatementSecrets(s string) string {
-	return safety.RedactStatementSecrets(s)
+	return safety.RedactStatementSecrets(s, safety.PostgreSQLStrings)
 }

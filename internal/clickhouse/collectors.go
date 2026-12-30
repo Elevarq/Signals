@@ -182,7 +182,7 @@ func collectWithClock(ctx context.Context, run QueryRunner, cat []Collector, red
 						if redactSensitive {
 							row[col] = nil
 						} else {
-							row[col] = safety.StatementValue(v)
+							row[col] = safety.StatementValue(v, safety.BackslashStrings)
 						}
 					}
 				}

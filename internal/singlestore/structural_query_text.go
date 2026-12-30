@@ -77,7 +77,7 @@ func applyWireRedaction(c Collector, rows []map[string]any, redactSensitive, str
 					row[col] = nil
 					continue
 				}
-				row[col] = safety.StatementValue(v)
+				row[col] = safety.StatementValue(v, safety.BackslashStrings)
 				if s, isStr := row[col].(string); isStr && s != "" {
 					bounded, truncated := truncateStructural(s)
 					row[col] = bounded
@@ -92,7 +92,7 @@ func applyWireRedaction(c Collector, rows []map[string]any, redactSensitive, str
 			case redactSensitive || strings.EqualFold(col, "CONFIG_JSON"):
 				row[col] = nil
 			case !strings.EqualFold(col, "LOCK_DATA"):
-				row[col] = safety.StatementValue(v)
+				row[col] = safety.StatementValue(v, safety.BackslashStrings)
 			}
 		}
 	}

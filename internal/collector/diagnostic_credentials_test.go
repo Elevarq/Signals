@@ -80,13 +80,13 @@ func testDiagnosticRows(t *testing.T, engine string, columns map[string][]string
 		first, second := map[string]any{"STATE": "Running"}, map[string]any{"STATE": "Running"}
 		expected[id] = map[string]any{}
 		for _, col := range cols {
-			first[col] = "ALTER USER r IDENTIFIED BY '" + marker + "'"
+			first[col] = `ALTER USER r IDENTIFIED BY 'a\'` + marker + "'"
 			second[col] = "SELECT ordinary_" + col
 			keep := enabled || id == "pg_stat_statements_v1"
 			switch strings.ToUpper(col) {
 			case "QUERY", "QUERY_SNIPPET", "BLOCKING_QUERY", "BLOCKED_QUERY":
 				if engine == config.EnginePostgreSQL {
-					first[col] = "ALTER ROLE r PASSWORD '" + marker + "'"
+					first[col] = `ALTER ROLE r PASSWORD 'a\''` + marker + "'"
 				}
 			case "CONFIG_JSON":
 				first[col] = `{"connection":"kafka://user:` + marker + `@host"}`

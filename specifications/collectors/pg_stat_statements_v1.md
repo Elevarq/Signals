@@ -87,6 +87,10 @@ includes but is not limited to:
 - **REDACT-R003 (no over-redaction):** statements with no credential
   syntax — the overwhelming majority, since DML literals are already
   `$N`-normalized — pass through unchanged, preserving diagnostic value.
+  Preserve the following clauses after an empty SQL password assignment
+  or a PostgreSQL standard string ending in a literal backslash. Distinguish
+  doubled quotes from escapes in `E'…'`, and nested conninfo quoting from
+  an empty SQL string. Apply the same handling to activity snippets.
 - **Out of scope (bucket 2, #189):** secrets hard-coded into free-form
   code (function/procedure bodies, arbitrary non-credential literals,
   comments) are NOT detected or redacted. This collector guarantees

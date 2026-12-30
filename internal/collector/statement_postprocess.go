@@ -18,7 +18,7 @@ func redactStatementSecretsIfNeeded(queryID string, rows []map[string]any) {
 	for _, col := range statementTextColumnsByID[queryID] {
 		for _, row := range rows {
 			if v, ok := row[col]; ok {
-				row[col] = safety.StatementValue(v)
+				row[col] = safety.StatementValue(v, safety.PostgreSQLStrings)
 			}
 		}
 	}
