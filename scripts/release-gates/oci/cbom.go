@@ -51,7 +51,7 @@ func checkChart(manifest []byte, sum string, chart []byte) error {
 
 func members(b []byte, prefix string) (map[string][]byte, error) {
 	files := map[string][]byte{}
-	err := walkTar(bytes.NewReader(b), func(h *tar.Header, r io.Reader) error {
+	err := scanTar(bytes.NewReader(b), io.Discard, 64<<20, func(h *tar.Header, r io.Reader) error {
 		key, ok := strings.CutPrefix(h.Name, prefix+"/")
 		if !ok || h.Typeflag != tar.TypeReg || files[key] != nil || h.Size > 8<<20 || len(files) >= 128 {
 			return fmt.Errorf("unexpected archive entry")

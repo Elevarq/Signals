@@ -1,9 +1,7 @@
 package main
 
 import (
-	"archive/tar"
 	"bytes"
-	"compress/gzip"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -81,24 +79,8 @@ func (dir layout) layer(d v1.Descriptor, diff digest.Digest) error {
 		return err
 	}
 	defer f.Close()
-	z, err := gzip.NewReader(f)
-	if err != nil {
-		return err
-	}
-	defer z.Close()
 	h := sha256.New()
-	stream := io.TeeReader(z, h)
-	tr := tar.NewReader(stream)
-	for {
-		_, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return fmt.Errorf("invalid tar: %w", err)
-		}
-	}
-	if _, err := io.Copy(io.Discard, stream); err != nil {
+	if err := scanTar(f, h, maxExpandedLayer, nil); err != nil {
 		return err
 	}
 	if digest.NewDigest(digest.SHA256, h) != diff {

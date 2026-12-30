@@ -187,7 +187,7 @@ func (dir layout) imageAssets(img image, arch, version, revision string) ([]asse
 		if err != nil {
 			return nil, err
 		}
-		err = walkTar(f, func(h *tar.Header, tr io.Reader) error {
+		err = scanTar(f, io.Discard, maxExpandedLayer, func(h *tar.Header, tr io.Reader) error {
 			n := path.Clean(h.Name)
 			for _, cmd := range []string{"signals", "signalsctl"} {
 				target := "usr/local/bin/" + cmd
@@ -222,13 +222,19 @@ func (dir layout) imageAssets(img image, arch, version, revision string) ([]asse
 	return result, nil
 }
 
-func walkTar(r io.Reader, visit func(*tar.Header, io.Reader) error) error {
+// The cap covers every expanded byte, including skipped members, headers,
+// and tar padding. Read one extra byte to distinguish exhaustion from EOF.
+const maxExpandedLayer = 512 << 20
+
+func scanTar(r io.Reader, dst io.Writer, limit int64, visit func(*tar.Header, io.Reader) error) error {
 	z, err := gzip.NewReader(r)
 	if err != nil {
 		return err
 	}
 	defer z.Close()
-	tr := tar.NewReader(z)
+	budget := &io.LimitedReader{R: z, N: limit + 1}
+	stream := io.TeeReader(budget, dst)
+	tr := tar.NewReader(stream)
 	for {
 		h, err := tr.Next()
 		if err == io.EOF {
@@ -237,10 +243,18 @@ func walkTar(r io.Reader, visit func(*tar.Header, io.Reader) error) error {
 		if err != nil {
 			return err
 		}
-		if err := visit(h, tr); err != nil {
-			return err
+		if visit != nil {
+			if err := visit(h, tr); err != nil {
+				return err
+			}
 		}
 	}
-	_, err = io.Copy(io.Discard, z)
-	return err
+	_, err = io.CopyN(io.Discard, stream, budget.N)
+	if budget.N == 0 {
+		return fmt.Errorf("expanded archive exceeds %d bytes", limit)
+	}
+	if err != io.EOF {
+		return err
+	}
+	return nil
 }

@@ -300,3 +300,32 @@ func TestBadInput(t *testing.T) {
 		}
 	}
 }
+
+func TestExpandedArchiveLimit(t *testing.T) {
+	// End markers can be followed by more compressed data. Include it in
+	// both the byte budget and the digest, even when tar stops early.
+	raw := make([]byte, 4096)
+	var z bytes.Buffer
+	w := gzip.NewWriter(&z)
+	if _, err := w.Write(raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var hashed bytes.Buffer
+	if err := scanTar(bytes.NewReader(z.Bytes()), &hashed, int64(len(raw)), nil); err != nil || !bytes.Equal(hashed.Bytes(), raw) {
+		t.Fatalf("exact limit: %v, %d bytes", err, hashed.Len())
+	}
+	for _, limit := range []int64{512, 1024, 4095} {
+		hashed.Reset()
+		if err := scanTar(bytes.NewReader(z.Bytes()), &hashed, limit, nil); err == nil || int64(hashed.Len()) > limit+1 {
+			t.Fatalf("excess at limit %d: %v, %d bytes", limit, err, hashed.Len())
+		}
+	}
+	bad := append([]byte(nil), z.Bytes()...)
+	bad[len(bad)-8] ^= 1
+	if err := scanTar(bytes.NewReader(bad), &hashed, 4096, nil); err == nil {
+		t.Fatal("accepted invalid checksum")
+	}
+}
