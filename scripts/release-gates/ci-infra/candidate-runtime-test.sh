@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Match literal shell variable references in source wiring assertions.
+# shellcheck disable=SC2016
 # RQ-R004, RID-R003 and HMT-R011. Exercise the qualification boundary offline.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -45,7 +47,10 @@ done
 cp "$archive" "$temp/other.tgz"
 reject chart "$temp" 1.2.3
 grep -Fq 'kind load docker-image "$runtime_image"' helm-heterogeneous-runtime-test.sh
-grep -Fq 'image.pullPolicy=Never' helm-heterogeneous-runtime-test.sh
+grep -Fq 'verify_running_image "$ns" "$pod"' helm-heterogeneous-runtime-test.sh
+grep -Fq 'verify_policy "$ns" "$rel"' helm-heterogeneous-runtime-test.sh
+grep -Fq 'verify_denial "$ns" "$pod"' helm-heterogeneous-runtime-test.sh
+bash ./helm-runtime-proof-test.sh
 grep -Fq 'img="${runtime_image}"' helm-heterogeneous-runtime-test.sh
 grep -Fq 'run_signals g6-clean "${CANDIDATE_IMAGE_DIGEST}" 38103 "${clean_vol}" fresh' provision-g6-upgrade.sh
 grep -Fq 'SIGNALS_UID=10001' provision-g6-upgrade.sh

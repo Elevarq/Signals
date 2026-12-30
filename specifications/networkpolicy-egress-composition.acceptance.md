@@ -25,4 +25,18 @@ CLI is absent).
   when: the NetworkPolicy is rendered
   then: no 0.0.0.0/0 egress destination is present
   test: TestHelm_EgressNoBlanketInternetByDefault
+
+- id: AC-NPE-04
+  ref: [NPE-R001, B1, INV-NPE-01]
+  given: single, list-only, mixed, disabled and absent targets with explicit and omitted ports
+  when: the policy and ConfigMap are rendered
+  then: only distinct active effective TCP ports appear, with no empty database rule
+  test: TestHelm_EgressEffectivePorts
+
+- id: AC-NPE-05
+  ref: [NPE-R001, NPE-R003, HMT-R011]
+  given: the documented restricted install with an enforcing CNI
+  when: default ports are used for two PostgreSQL targets and MySQL
+  then: all collect, an independently reachable unlisted port is blocked and the running image matches the approved digest
+  test: helm-heterogeneous-runtime-test.sh
 ```

@@ -58,7 +58,7 @@ func setupReleaseRepo(t *testing.T, version string) string {
 	write("deploy/helm/signals/Chart.yaml",
 		"apiVersion: v2\nname: signals\nversion: "+version+"\nappVersion: \""+version+"\"\n")
 	write("deploy/helm/signals/values.yaml",
-		"image:\n  repository: ghcr.io/elevarq/signals\n  tag: \""+version+"\"\n  pullPolicy: IfNotPresent\n")
+		"image:\n  repository: ghcr.io/elevarq/signals\n  tag: \"\"\n  pullPolicy: IfNotPresent\n")
 	write("CHANGELOG.md",
 		"# Changelog\n\n## [Unreleased]\n\n## ["+version+"] - 2026-10-13\n\n### Added\n- thing\n")
 
@@ -99,7 +99,7 @@ func setupPrereleaseRepo(t *testing.T, version string, onPoc bool) string {
 	write("deploy/helm/signals/Chart.yaml",
 		"apiVersion: v2\nname: signals\nversion: "+version+"\nappVersion: \""+version+"\"\n")
 	write("deploy/helm/signals/values.yaml",
-		"image:\n  repository: ghcr.io/elevarq/signals\n  tag: \""+version+"\"\n  pullPolicy: IfNotPresent\n")
+		"image:\n  repository: ghcr.io/elevarq/signals\n  tag: \"\"\n  pullPolicy: IfNotPresent\n")
 	write("CHANGELOG.md",
 		"# Changelog\n\n## [Unreleased]\n\n## ["+version+"] - 2026-11-28\n\n### Added\n- thing\n")
 

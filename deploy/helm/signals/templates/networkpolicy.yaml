@@ -7,8 +7,8 @@
   — opt-in surfaces that decision to the operator).
 
   Default deny-all egress except:
-  - Postgres target (operator-configured CIDR + port)
-  - DNS (kube-system /28 default; override via egress.kubeDNS)
+  - database target (operator-configured CIDR + port)
+  - DNS (override via networkPolicy.kubeDNS)
 
   Default deny-all ingress except:
   - API port from the operator-configured selector (typically
@@ -26,9 +26,18 @@
   permits egress to the entire internet, defeating the purpose. Fail
   the render so the operator sets a real target CIDR.
 */}}
+{{- $ports := list }}
+{{- range (prepend .Values.targets .Values.target) }}
+{{- if and .host (or (not (hasKey . "enabled")) .enabled) }}
+{{- $ports = append $ports (include "signals.target.port" .) }}
+{{- end }}
+{{- end }}
+{{- if and $ports (not .Values.networkPolicy.targetCIDRs) }}
+{{- fail "networkPolicy.targetCIDRs must scope the configured database targets" }}
+{{- end }}
 {{- range .Values.networkPolicy.targetCIDRs }}
 {{- if eq (. | toString) "0.0.0.0/0" }}
-{{- fail "networkPolicy.enabled is true but networkPolicy.targetCIDRs still contains the 0.0.0.0/0 placeholder. Set the actual Postgres target CIDR(s) (e.g. a /32 host or your pod-network CIDR) before enabling the policy." }}
+{{- fail "networkPolicy.enabled is true but networkPolicy.targetCIDRs still contains the 0.0.0.0/0 placeholder. Set the actual database target CIDR(s) (e.g. a /32 host or your pod-network CIDR) before enabling the policy." }}
 {{- end }}
 {{- end }}
 apiVersion: networking.k8s.io/v1
@@ -64,27 +73,19 @@ spec:
     # the conservative default.
     {{- end }}
   egress:
-    # Database targets (#727). Emit a port rule for the primary target AND
-    # every distinct port among the configured additional `targets[]`, so a
-    # multi-target install is not silently blocked by an enforcing CNI that
-    # only allowed the single primary port. `targetCIDRs` bounds the
-    # destinations (operators scope these to their database subnets).
+    {{- /* No active ports: omit the whole rule to avoid granting every port. */}}
+    {{- if $ports }}
     - to:
         {{- range .Values.networkPolicy.targetCIDRs }}
         - ipBlock:
             cidr: {{ . | quote }}
         {{- end }}
       ports:
-        {{- $ports := list .Values.target.port }}
-        {{- range .Values.targets }}
-        {{- if .port }}
-        {{- $ports = append $ports .port }}
-        {{- end }}
-        {{- end }}
         {{- range ($ports | uniq) }}
         - protocol: TCP
           port: {{ . }}
         {{- end }}
+    {{- end }}
     # DNS
     {{- with .Values.networkPolicy.kubeDNS }}
     - to:

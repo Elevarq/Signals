@@ -29,7 +29,7 @@
 #   local preflight.
 #
 # INPUTS (env)
-#   SIGNALS_IMAGE   image ref to install (default: the chart's pinned image).
+#   SIGNALS_IMAGE   mandatory approved image ref (digest pinned).
 #                   CI sets this to the candidate/released beta image; the
 #                   chart itself is unchanged by image selection.
 #   KUBE_NS         namespace (default: signals-het-976).
@@ -38,7 +38,7 @@
 set -euo pipefail
 
 ns="${KUBE_NS:-signals-het-976}"
-rel="het976"
+rel="signals"
 here="$(cd "$(dirname "$0")" && pwd)"
 # Chart source. Default: the PROPOSED (working-tree) chart — the CI pre-merge
 # gate must qualify the chart changes under review. The release-qualification
@@ -46,8 +46,10 @@ here="$(cd "$(dirname "$0")" && pwd)"
 # chart it has already pulled by OCI digest, so the acceptance runs against the
 # exact released artifact. Same harness, two chart sources — no divergent impl.
 chart="${SIGNALS_CHART:-${here}/../../../deploy/helm/signals}"
-pgpw="pg-$(date +%s)"
-mypw="my-$(date +%s)"
+# shellcheck source=helm-runtime-proof.sh
+source "$here/helm-runtime-proof.sh"
+pgpw=$(openssl rand -hex 24)
+mypw=$(openssl rand -hex 24)
 
 require() { command -v "$1" >/dev/null 2>&1 || { echo "missing required tool: $1" >&2; exit 1; }; }
 require kubectl
@@ -65,29 +67,37 @@ require helm
 : "${SIGNALS_EXPECTED_DIGEST:?SIGNALS_EXPECTED_DIGEST must be set from the approved config/inventory (no default, #991)}"
 bash "$(dirname "${BASH_SOURCE[0]}")/verify-image-digest.sh" "$SIGNALS_IMAGE" "$SIGNALS_EXPECTED_DIGEST"
 
-cleanup() { kubectl delete ns "$ns" --ignore-not-found --wait=false >/dev/null 2>&1 || true; }
+require jq
+require kind
+require docker
+context="$(kubectl config current-context)"
+[[ "$context" == kind-?* && "$SIGNALS_IMAGE" == *@"$SIGNALS_EXPECTED_DIGEST" ]]
+# Never delete a pre-existing namespace, even when creation fails.
+kubectl create ns "$ns" >/dev/null
+work=$(mktemp -d)
+cleanup() {
+  rm -rf "$work"
+  kubectl delete ns "$ns" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+}
 trap cleanup EXIT
 
-kubectl create ns "$ns" >/dev/null
-
-# --- in-cluster databases ---------------------------------------------------
-# PostgreSQL (the single `target`) and MySQL (a `targets[]` entry) — distinct
-# engines in one install. Minimal single-pod Deployments are sufficient for a
-# connect-and-collect acceptance.
-kubectl -n "$ns" create secret generic pg-secret --from-literal=password="$pgpw" >/dev/null
-kubectl -n "$ns" create secret generic my-secret --from-literal=password="$mypw" >/dev/null
-
-# API bearer token for the control plane. /status (and every control-plane
-# route except the /health|/livez|/readyz probes) is gated by
-# tokenAuthMiddleware (internal/api/server.go:1127-1136); an unauthenticated
-# request gets 401, not the payload. The binary auto-generates a token when
-# none is configured, but that value is not knowable to this harness, so we
-# supply a FIXED strong token via a Secret (chart api.tokenSecretName ->
-# SIGNALS_API_TOKEN, deployment.yaml:138-143) and send it as the Bearer token
-# when polling /status. Strength rule (#135, config.go): >= 32 chars AND >= 8
-# distinct chars — this literal satisfies both.
-apitoken="het976-signals-api-token-0123456789abcdef"
-kubectl -n "$ns" create secret generic signals-api --from-literal=token="$apitoken" >/dev/null
+# Test infrastructure only. Give each server its own administrator password.
+# The application receives only the monitoring accounts and public CA.
+kubectl -n "$ns" create secret generic fixture-admin \
+  --from-literal=pg="$(openssl rand -hex 24)" --from-literal=my="$(openssl rand -hex 24)"
+kubectl -n "$ns" create secret generic pg-secret --from-literal=password="$pgpw"
+kubectl -n "$ns" create secret generic my-secret --from-literal=password="$mypw"
+kubectl -n "$ns" create secret generic signals-api --from-literal=token="$(openssl rand -hex 32)"
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=fixture-ca \
+  -keyout "$work/ca.key" -out "$work/ca.crt" 2>/dev/null
+openssl req -newkey rsa:2048 -nodes -subj /CN=pg \
+  -keyout "$work/server.key" -out "$work/server.csr" 2>/dev/null
+echo 'subjectAltName=DNS:pg,DNS:mysql' >"$work/san"
+openssl x509 -req -in "$work/server.csr" -CA "$work/ca.crt" -CAkey "$work/ca.key" \
+  -CAcreateserial -days 2 -extfile "$work/san" -out "$work/server.crt"
+kubectl -n "$ns" create secret generic fixture-tls --from-file="$work/server.key" \
+  --from-file="$work/server.crt" --from-file="$work/ca.crt"
+kubectl -n "$ns" create configmap db-ca --from-file="$work/ca.crt"
 
 kubectl -n "$ns" apply -f - >/dev/null <<YAML
 apiVersion: apps/v1
@@ -99,14 +109,25 @@ spec:
   template:
     metadata: { labels: { app: pg } }
     spec:
+      securityContext: { fsGroup: 999 }
+      volumes:
+        - name: tls
+          secret: { secretName: fixture-tls, defaultMode: 0440 }
       containers:
         - name: pg
           image: postgres:17
+          args: ["-c", "ssl=on", "-c", "ssl_cert_file=/tls/server.crt", "-c", "ssl_key_file=/tls/server.key"]
+          volumeMounts: [{ name: tls, mountPath: /tls, readOnly: true }]
           env:
-            - { name: POSTGRES_PASSWORD, valueFrom: { secretKeyRef: { name: pg-secret, key: password } } }
-            - { name: POSTGRES_USER, value: signals }
-            - { name: POSTGRES_DB, value: postgres }
+            - { name: POSTGRES_PASSWORD, valueFrom: { secretKeyRef: { name: fixture-admin, key: pg } } }
           ports: [ { containerPort: 5432 } ]
+          readinessProbe:
+            exec: { command: ["pg_isready", "-h", "127.0.0.1", "-U", "postgres"] }
+            periodSeconds: 2
+        # A live TCP port on the *allowed database IP* outside the policy.
+        - name: control
+          image: busybox:1.37
+          command: ["sh", "-ec", "echo reachable >/tmp/index.html; exec httpd -f -p 15432 -h /tmp"]
 ---
 apiVersion: v1
 kind: Service
@@ -122,15 +143,21 @@ spec:
   template:
     metadata: { labels: { app: mysql } }
     spec:
+      securityContext: { fsGroup: 999 }
+      volumes:
+        - name: tls
+          secret: { secretName: fixture-tls, defaultMode: 0440 }
       containers:
         - name: mysql
           image: mysql:8
+          args: ["--ssl-ca=/tls/ca.crt", "--ssl-cert=/tls/server.crt", "--ssl-key=/tls/server.key"]
+          volumeMounts: [{ name: tls, mountPath: /tls, readOnly: true }]
           env:
-            - { name: MYSQL_ROOT_PASSWORD, valueFrom: { secretKeyRef: { name: my-secret, key: password } } }
-            - { name: MYSQL_USER, value: signals }
-            - { name: MYSQL_PASSWORD, valueFrom: { secretKeyRef: { name: my-secret, key: password } } }
-            - { name: MYSQL_DATABASE, value: appdb }
+            - { name: MYSQL_ROOT_PASSWORD, valueFrom: { secretKeyRef: { name: fixture-admin, key: my } } }
           ports: [ { containerPort: 3306 } ]
+        - name: observer
+          image: busybox:1.37
+          command: ["sleep", "3600"]
 ---
 apiVersion: v1
 kind: Service
@@ -142,14 +169,11 @@ echo "waiting for databases to become ready..."
 kubectl -n "$ns" rollout status deploy/pg --timeout=180s
 kubectl -n "$ns" rollout status deploy/mysql --timeout=240s
 
-# --- grant the MySQL monitoring role the catalog privileges -----------------
-# The mysql:8 container creates MYSQL_USER=signals with ALL on appdb.* only. The
-# Signals MySQL collector catalog needs GRANT SELECT, PROCESS ON *.* (the
-# least-privilege monitoring role, specifications/mysql-grants.md) to read the
-# server-wide catalog / performance_schema; without it the MySQL target connects
-# but collects nothing (no snapshot => no last_collected). Grant it via root
-# before installing Signals. (PostgreSQL's POSTGRES_USER=signals is already a
-# superuser-equivalent owner of its DB, sufficient for the PG catalog here.)
+kubectl -n "$ns" exec -i deploy/pg -c pg -- psql -X -v ON_ERROR_STOP=1 -U postgres <<SQL
+CREATE ROLE signals LOGIN PASSWORD '$pgpw';
+GRANT pg_monitor TO signals;
+CREATE DATABASE analytics;
+SQL
 mypod="$(kubectl -n "$ns" get pod -l app=mysql -o jsonpath='{.items[0].metadata.name}')"
 # The bare mysql Deployment has NO readiness probe, so `rollout status` returns
 # as soon as the container STARTS — but the mysql:8 entrypoint then runs a
@@ -159,7 +183,8 @@ mypod="$(kubectl -n "$ns" get pod -l app=mysql -o jsonpath='{.items[0].metadata.
 # a cold node), not a fixed short sleep.
 echo "waiting for mysqld to accept connections, then granting monitoring privileges (SELECT, PROCESS ON *.*) to 'signals'..."
 granted=0
-grant_sql="GRANT SELECT, PROCESS ON *.* TO 'signals'@'%'; FLUSH PRIVILEGES;"
+grant_sql="CREATE USER IF NOT EXISTS 'signals'@'%' IDENTIFIED BY '$mypw' REQUIRE SSL;
+GRANT SELECT, PROCESS ON *.* TO 'signals'@'%';"
 for _ in $(seq 1 40); do
   # The root password lives in the pod env; the client reads it via MYSQL_PWD so
   # it never appears on the command line. SQL is piped on stdin (no nested quoting).
@@ -174,40 +199,46 @@ done
 [ "$granted" -eq 1 ] || { echo "FAIL: could not grant MySQL monitoring privileges (mysqld never accepted a connection)"; kubectl -n "$ns" logs "$mypod" -c mysql --tail=60 || true; exit 1; }
 echo "MySQL monitoring grants applied"
 
-# --- install the chart with the heterogeneous config ------------------------
-# The single `target` is PostgreSQL (chart-managed password Secret -> PG_PASSWORD).
-# The `targets[]` list adds a second PostgreSQL (same server, a second logical
-# target) and a MySQL target whose engine MUST be honoured; its password comes
-# from an env var supplied through extraEnv (the list-target password path).
-#
-# Two test-harness allowances, both via extraEnv, both scoped to these throwaway
-# in-cluster DBs and NEVER a production posture:
-#   - SIGNALS_ALLOW_INSECURE_PG_TLS=true: the test DBs serve plaintext, so every
-#     target uses sslmode=disable. The daemon hard-rejects an insecure sslmode
-#     even in a non-prod env without this override (ValidateProdTLS, config.go) —
-#     the pod otherwise crash-loops at config validation.
-#   - SIGNALS_ALLOW_UNSAFE_ROLE=true: the postgres:17 container's POSTGRES_USER
-#     ('signals') is a SUPERUSER, and the collector hard-blocks collection for a
-#     superuser/replication/bypassrls role (internal/collector/rolecheck.go) —
-#     without this override both PostgreSQL targets would connect but never
-#     collect (no snapshot => never reaching 3/3). A real deployment uses a
-#     least-privilege NOSUPERUSER monitoring role instead.
-runtime_image="$SIGNALS_IMAGE"
-image_args=()
+# Exercise the documented profile on both paths. An OCI digest pull does
+# not guarantee the filename contains the chart version. Check its metadata.
+profile="$work/restricted-values.yaml"
 if [[ -n ${CANDIDATE_IMAGE_DIGEST:-} ]]; then
-  # The runner alone has ECR read access. Load the digest as in G4, including
-  # for the negative loader pod, without delegating credentials to the cluster.
   bash "$here/candidate-runtime.sh" private "$SIGNALS_IMAGE"
-  context="$(kubectl config current-context)"
-  [[ "$context" == kind-?* ]]
+  [[ -f "$chart" && "$chart" == *.tgz ]]
+  [[ $(bash "$here/candidate-runtime.sh" chart "$(dirname "$chart")" "${REL:?}") == "$chart" ]]
+  tar -xOf "$chart" signals/restricted-values.yaml >"$profile"
+  public=$(helm template signals "$chart" --show-only templates/deployment.yaml |
+    awk '$1=="image:" {gsub(/"/,"",$2); print $2}')
+  [[ "$public" == "ghcr.io/elevarq/signals:$REL" ]] || { echo "Wrong public default: $public"; exit 1; }
+  echo "Verified packaged default $public"
+  # The private registry never delegates credentials to the pod. Preload a
+  # runner-local mirror using the independent release version. Invalid DNS
+  # prevents fallback to a public service. Leave tag and pull policy untouched.
+  runtime_image="mirror.invalid/signals:$REL"
   docker pull "$SIGNALS_IMAGE"
-  runtime_image="signals-het:${SIGNALS_EXPECTED_DIGEST#sha256:}"
   docker tag "$SIGNALS_IMAGE" "$runtime_image"
   kind load docker-image "$runtime_image" --name "${context#kind-}"
-  image_args=(--set image.repository=signals-het --set-string "image.tag=${runtime_image#*:}" --set image.pullPolicy=Never)
+  echo 'image: { repository: mirror.invalid/signals }' >"$work/mirror.yaml"
+  image_args=(-f "$work/mirror.yaml")
 else
-  image_args=(--set "image.repository=${SIGNALS_IMAGE%%:*}" --set "image.tag=${SIGNALS_IMAGE##*:}")
+  # The approved pre-merge reference may precede the proposed chart version.
+  [[ -d "$chart" ]]
+  cp "$chart/restricted-values.yaml" "$profile"
+  runtime_image="$SIGNALS_IMAGE"
+  image_args=(--set-string "image.repository=${SIGNALS_IMAGE%:*}" --set-string "image.tag=${SIGNALS_IMAGE##*:}")
 fi
+
+# Use /32s for the actual services and endpoints. The CNI can evaluate
+# packets before or after service DNAT. No broad cluster exception.
+pg_ip=$(kubectl -n "$ns" get pod -l app=pg -o jsonpath='{.items[0].status.podIP}')
+my_ip=$(kubectl -n "$ns" get pod "$mypod" -o jsonpath='{.status.podIP}')
+pg_svc=$(kubectl -n "$ns" get svc pg -o jsonpath='{.spec.clusterIP}')
+my_svc=$(kubectl -n "$ns" get svc mysql -o jsonpath='{.spec.clusterIP}')
+db_cidrs="$pg_ip/32,$my_ip/32,$pg_svc/32,$my_svc/32"
+dns_svc=$(kubectl -n kube-system get svc kube-dns -o jsonpath='{.spec.clusterIP}')
+dns_backends=$(kubectl -n kube-system get pods -l k8s-app=kube-dns -o json |
+  jq -er '[.items[] | select(.status.phase=="Running") | .status.podIP+"/32"] | select(length>0) | join(",")')
+dns_cidrs="$dns_svc/32,$dns_backends"
 
 # diag_signals — dump everything needed to diagnose a not-ready signals pod
 # (describe + current and previous container logs + namespace events). Called on
@@ -228,41 +259,10 @@ diag_signals() {
 }
 
 # Do NOT let --wait's non-zero abort the script before diagnostics run.
-if ! helm install "$rel" "$chart" -n "$ns" --wait --timeout 240s "${image_args[@]}" \
-  --set env=dev \
-  --set persistence.enabled=false \
-  --set target.host=pg \
-  --set target.port=5432 \
-  --set target.dbname=postgres \
-  --set target.user=signals \
-  --set target.sslmode=disable \
-  --set target.passwordSecretName=pg-secret \
-  --set target.passwordSecretKey=password \
-  --set api.tokenSecretName=signals-api \
-  --set api.tokenSecretKey=token \
-  --set collector.pollInterval=15s \
-  --set "targets[0].name=pg-second" \
-  --set "targets[0].host=pg" \
-  --set "targets[0].engine=postgresql" \
-  --set "targets[0].port=5432" \
-  --set "targets[0].dbname=postgres" \
-  --set "targets[0].user=signals" \
-  --set "targets[0].sslmode=disable" \
-  --set "targets[0].passwordEnv=PG_PASSWORD" \
-  --set "targets[1].name=my-report" \
-  --set "targets[1].host=mysql" \
-  --set "targets[1].engine=mysql" \
-  --set "targets[1].port=3306" \
-  --set "targets[1].user=signals" \
-  --set "targets[1].sslmode=disable" \
-  --set "targets[1].passwordEnv=MYSQL_PASSWORD" \
-  --set "extraEnv[0].name=MYSQL_PASSWORD" \
-  --set "extraEnv[0].valueFrom.secretKeyRef.name=my-secret" \
-  --set "extraEnv[0].valueFrom.secretKeyRef.key=password" \
-  --set "extraEnv[1].name=SIGNALS_ALLOW_INSECURE_PG_TLS" \
-  --set-string "extraEnv[1].value=true" \
-  --set "extraEnv[2].name=SIGNALS_ALLOW_UNSAFE_ROLE" \
-  --set-string "extraEnv[2].value=true"; then
+if ! helm install signals "$chart" -n "$ns" --wait --timeout 240s \
+  -f "$profile" \
+  --set "networkPolicy.targetCIDRs={$db_cidrs}" \
+  --set "networkPolicy.kubeDNS={$dns_cidrs}" "${image_args[@]}"; then
   diag_signals
   echo "FAIL: signals install/rollout did not reach Ready — see diagnostics above"
   exit 1
@@ -305,69 +305,39 @@ diag_poll() {
   echo "--- events ---"; kubectl -n "$ns" get events --sort-by=.lastTimestamp | tail -40 || true
 }
 
-# Poll /status (loopback, in-pod) until every enabled target has last_collected.
-#
-# COUNTING CONTRACT (internal/api/server.go handleStatus): the /status JSON
-# carries exactly ONE top-level `last_collected` field (the snapshot aggregate,
-# always serialised — collector.LastCollected()) PLUS one per-target
-# `last_collected` for each target that has completed a cycle (server.go:285).
-# So the number of COLLECTED TARGETS is the total `last_collected` occurrences
-# MINUS the one top-level field. Requiring (total-1) >= 3 therefore asserts that
-# all three enabled targets collected — not merely that two did while the
-# aggregate field padded the count. We ALSO require all three target NAMES to be
-# present, so a mis-engined MySQL target that connects with the wrong wire
-# protocol and never collects fails this gate closed.
-echo "STEP: poll /status until all 3 targets carry a per-target last_collected"
-deadline=$(( $(date +%s) + 240 ))
-collected=0
-status=""
-while [ "$(date +%s)" -lt "$deadline" ]; do
-  # kubectl exec can transiently fail (pod flip, API blip); the in-pod `|| true`
-  # yields an empty body if wget cannot reach the server yet. Guard the whole
-  # capture so a transient failure does not abort the loop under set -e.
-  # /status is token-gated (server.go:1127). Authenticate with the bearer
-  # token the chart injected as SIGNALS_API_TOKEN; read it from the POD env so
-  # it never appears on the command line and cannot drift from what the daemon
-  # loaded. The in-pod `|| true` yields an empty body if the server is not
-  # listening yet; the outer guards keep a transient exec failure from aborting
-  # the loop under set -e.
+verify_running_image "$ns" "$pod" "$runtime_image" "$SIGNALS_IMAGE"
+verify_policy "$ns" "$rel" "$db_cidrs" "$dns_cidrs"
+verify_denial "$ns" "$pod" "$mypod" "$pg_ip"
+
+# A startup cycle can race CNI convergence. Require a new successful cycle
+# for every named target after proving actual isolation. Induce no config change.
+read_status() {
   # shellcheck disable=SC2016
-  status="$(kubectl -n "$ns" exec "$pod" -c signals -- \
-    sh -c 'wget -qO- --header="Authorization: Bearer ${SIGNALS_API_TOKEN}" http://127.0.0.1:8081/status 2>/dev/null || true' 2>/dev/null || true)"
-  # Count per-target last_collected = total occurrences minus the always-present
-  # top-level aggregate field. grep returning no match (empty/partial payload)
-  # must NOT abort the script, so swallow its exit and floor at 0.
-  total_lc="$(printf '%s' "$status" | grep -o 'last_collected' | wc -l | tr -d ' ' || true)"
-  total_lc="${total_lc:-0}"
-  if [ "$total_lc" -gt 0 ]; then
-    collected=$(( total_lc - 1 ))
-  else
-    collected=0
-  fi
-  names="$(printf '%s' "$status" | grep -o '"name":"[^"]*"' | sort -u | tr '\n' ' ' || true)"
-  echo "poll: collected=${collected}/3 names=[${names}]"
-  if [ "$collected" -ge 3 ]; then
+  kubectl -n "$ns" exec "$pod" -c signals -- \
+    sh -ec 'wget -qO- --header="Authorization: Bearer ${SIGNALS_API_TOKEN}" http://127.0.0.1:8081/status'
+}
+baseline=$(read_status | jq -ce '.targets | map({key:.name,value:.last_collected}) | from_entries')
+kubectl -n "$ns" exec "$pod" -c signals -- signalsctl collect now --force
+collected=0
+for _ in {1..48}; do
+  status=$(read_status)
+  if jq -e --argjson before "$baseline" '
+      (.targets|map(.name)|sort)==["default","my-report","pg-second"]
+      and all(.targets[]; .enabled and .sslmode=="verify-full" and .last_collected
+        and .last_collected!=$before[.name] and (.last_error|not)
+        and (if .name=="my-report" then .host=="mysql" and .port==3306
+          else .host=="pg" and .port==5432 end))' <<<"$status" >/dev/null; then
+    collected=3
     break
   fi
-  sleep 10
+  sleep 5
 done
-
-if [ "$collected" -lt 3 ]; then
-  echo "FAIL: only ${collected}/3 targets collected — a mis-engined target (the #976 regression) never connects"
-  diag_poll
-  exit 1
+if [[ "$collected" != 3 ]]; then diag_poll; exit 1; fi
+if [[ -n ${CANDIDATE_IMAGE_DIGEST:-} ]]; then
+  jq -e --arg version "$REL" '.version==$version' <<<"$status" >/dev/null
 fi
-
-# All three CONFIGURED target names must be present and collecting; a silently
-# dropped target would reduce the name set even with the count satisfied.
-for want in '"name":"default"' '"name":"pg-second"' '"name":"my-report"'; do
-  printf '%s' "$status" | grep -q "$want" || {
-    echo "FAIL: target ${want} absent from /status — a configured target was dropped"
-    diag_poll
-    exit 1
-  }
-done
-echo "all 3 configured targets present and collecting"
+jq '{version,targets:[.targets[] | {name,host,port,sslmode,last_collected}]}' <<<"$status"
+echo "all 3 configured targets present and collecting under enforced NetworkPolicy"
 
 # The MySQL target must be reachable; a target silently collected as PostgreSQL
 # would log a wire-protocol/connection error and carry a last_error. Assert the

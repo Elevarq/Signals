@@ -40,6 +40,16 @@ Call: {{ include "signals.target.defaultPort" .engine }}
 {{- end -}}
 {{- end -}}
 
+{{/* Shared by the ConfigMap and NetworkPolicy. Include always returns a
+string, so explicit numeric ports and engine defaults deduplicate equally. */}}
+{{- define "signals.target.port" -}}
+{{- if hasKey . "port" -}}
+{{- .port -}}
+{{- else -}}
+{{- include "signals.target.defaultPort" .engine -}}
+{{- end -}}
+{{- end -}}
+
 {{/*
 signals.target.render — render ONE target entry into the signals.yaml
 `targets:` list. Shared by the single `.Values.target` block and every
@@ -86,12 +96,6 @@ credential CONTENTS never enter the ConfigMap (INV-HMT-02).
     - enabled — handled at the end with an explicit `hasKey` + `not` check so a
                deliberate `enabled: false` is rendered, never dropped/defaulted.
 */}}
-{{- $port := "" -}}
-{{- if hasKey $t "port" -}}
-{{- $port = $t.port -}}
-{{- else -}}
-{{- $port = include "signals.target.defaultPort" $engine -}}
-{{- end -}}
 {{- $hasDbname := hasKey $t "dbname" -}}
 {{- $dbname := $t.dbname -}}
 {{- if and (not $hasDbname) (or (not $engine) (eq $engine "postgresql")) -}}
@@ -100,7 +104,7 @@ credential CONTENTS never enter the ConfigMap (INV-HMT-02).
 {{- end -}}
 - name: {{ $t.name }}
   host: {{ $t.host }}
-  port: {{ $port }}
+  port: {{ include "signals.target.port" $t }}
 {{- if $hasDbname }}
   dbname: {{ if eq (toString $dbname) "" }}""{{ else }}{{ $dbname }}{{ end }}
 {{- end }}

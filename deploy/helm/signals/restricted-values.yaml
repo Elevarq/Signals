@@ -1,0 +1,37 @@
+# In-namespace services pg and mysql, using their default database ports.
+# Supply networkPolicy.targetCIDRs and networkPolicy.kubeDNS for your cluster.
+env: prod
+api:
+  tokenSecretName: signals-api
+target:
+  host: pg
+  sslmode: verify-full
+  sslRootCertFile: /etc/db-ca/ca.crt
+  passwordSecretName: pg-secret
+targets:
+  - name: pg-second
+    host: pg
+    engine: postgresql
+    dbname: analytics
+    passwordEnv: PG_PASSWORD
+    sslmode: verify-full
+    sslRootCertFile: /etc/db-ca/ca.crt
+  - name: my-report
+    host: mysql
+    engine: mysql
+    passwordEnv: MYSQL_PASSWORD
+    sslmode: verify-full
+    sslRootCertFile: /etc/db-ca/ca.crt
+extraEnv:
+  - name: MYSQL_PASSWORD
+    valueFrom:
+      secretKeyRef: { name: my-secret, key: password }
+extraVolumes:
+  - name: db-ca
+    configMap: { name: db-ca }
+extraVolumeMounts:
+  - name: db-ca
+    mountPath: /etc/db-ca
+    readOnly: true
+networkPolicy:
+  enabled: true
