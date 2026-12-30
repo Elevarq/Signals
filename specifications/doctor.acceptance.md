@@ -325,3 +325,72 @@ operator directory — the JKL shared-storage write failure.
 
 **Expected Result:** Pass when every case produces the stated status
 and actionable, secret-free detail.
+
+---
+
+### TC-DOC-14: bare doctor discovers the shipped customer config (normal)
+
+**Rule:** C1 discovery (#1178), FC-DOC-09 absent
+
+**Given:** a standard installation layout — a valid facade `config.yaml` at a
+CCF-R001 discovery location — and no `--config` / `SIGNALS_CONFIG`.
+
+**When:** `doctor.Run` executes with an empty config path.
+
+**Then:** C1 is OK and its detail names the resolved file; no path argument
+was required. (The live shipped-layout leg runs in installer-e2e: a bare
+`signalsctl doctor --check C1` inside the installed stack resolves
+`/etc/signals/config.yaml`.)
+
+**Expected Result:** Pass — the documented customer validation loop works
+without manual path arguments.
+
+---
+
+### TC-DOC-15: no discoverable config fails loudly with the searched locations (failure)
+
+**Rule:** FC-DOC-09
+
+**Given:** no explicit path, no `SIGNALS_CONFIG`, and none of the CCF-R001
+locations exist.
+
+**When:** `doctor.Run` executes with an empty config path.
+
+**Then:** C1 FAILs; the detail names every searched location and the remedy
+(`--config <path>` or `SIGNALS_CONFIG`). Doctor never silently validates
+built-in defaults.
+
+**Expected Result:** Fail-loud with actionable diagnostics.
+
+---
+
+### TC-DOC-16: ambiguous discovery fails with the loader's ambiguity message (invalid)
+
+**Rule:** FC-DOC-10
+
+**Given:** both `config.yaml` and `signals.yaml` in the same discovery
+directory.
+
+**When:** `doctor.Run` executes with an empty config path.
+
+**Then:** C1 FAILs carrying the CCF-R001 ambiguity message ("keep exactly
+one, or select with --config").
+
+**Expected Result:** Fail — ambiguity is never resolved silently.
+
+---
+
+### TC-DOC-17: explicit --config and SIGNALS_CONFIG override discovery (boundary)
+
+**Rule:** C1 discovery precedence (#1178)
+
+**Given:** a discoverable `./config.yaml` AND an explicit path (flag or
+`SIGNALS_CONFIG`) naming a different file.
+
+**When:** `doctor.Run` executes with the explicit path.
+
+**Then:** the explicit file is used and named in C1's detail; discovery does
+not override an explicit choice. `--config` (flag) beats `SIGNALS_CONFIG`
+beats discovery.
+
+**Expected Result:** Pass — existing precedence preserved exactly.

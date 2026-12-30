@@ -955,6 +955,18 @@ tc_cim_01() {
   # each target.
   wait_distinct_ids 4 "TC-CIM-01"
   assert_collections_clean "TC-CIM-01"
+
+  # TC-DOC-14 (#1178): a BARE `signalsctl doctor --check C1` — no --config,
+  # no SIGNALS_CONFIG — must resolve the shipped facade config exactly as the
+  # daemon does (CCF-R001) and report the resolved path. This is the live
+  # shipped-layout pin for the discovery behavior; the unit tests cover the
+  # cwd leg of the same list.
+  local doctor_out
+  doctor_out="$(docker compose -f "${COMPOSE}" exec -T signals signalsctl doctor --check C1 2>&1)" \
+    || { printf '%s\n' "${doctor_out}" | sed 's/^/  | /'; die "TC-DOC-14: bare signalsctl doctor --check C1 failed in the installed stack"; }
+  printf '%s\n' "${doctor_out}" | grep -F "loaded /etc/signals/config.yaml" >/dev/null \
+    || { printf '%s\n' "${doctor_out}" | sed 's/^/  | /'; die "TC-DOC-14: doctor C1 did not resolve /etc/signals/config.yaml via discovery"; }
+  info "OK: TC-DOC-14: bare signalsctl doctor resolves the shipped config.yaml (#1178)"
 }
 
 tc_cim_02() {

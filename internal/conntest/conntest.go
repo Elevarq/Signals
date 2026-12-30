@@ -385,9 +385,21 @@ func Run(ctx context.Context, configPath, targetName string, adhoc map[string]st
 		return report, nil
 	}
 
-	cfg, err := config.Load(configPath)
+	// Resolve exactly as the daemon and doctor do (CCF-R001, #1178). No
+	// discoverable config is a loud usage error (FC-CONN-04): a connect test
+	// that attempts nothing must never report success.
+	resolved, err := config.ResolveConfigPath(configPath)
 	if err != nil {
-		return report, fmt.Errorf("load config %s: %w", configPath, err)
+		return report, err
+	}
+	if resolved == "" {
+		return report, fmt.Errorf(
+			"no configuration file found: looked for %s then %s in /etc/signals and the current directory; pass --config <path> or set SIGNALS_CONFIG",
+			config.CustomerConfigBasename, config.AdvancedConfigBasename)
+	}
+	cfg, err := config.Load(resolved)
+	if err != nil {
+		return report, fmt.Errorf("load config %s: %w", resolved, err)
 	}
 
 	// Filter targets per the inputs.

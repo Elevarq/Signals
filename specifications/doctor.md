@@ -24,7 +24,7 @@ findings is reported.
 
 | ID | Name | Description |
 |----|------|-------------|
-| C1 | config_valid | Config file present, parseable, and `ValidateStrict` returns no error. |
+| C1 | config_valid | Config file resolved (explicit `--config`/`SIGNALS_CONFIG`, else the daemon's CCF-R001 discovery: `config.yaml` then `signals.yaml` in `/etc/signals` then `.`), present, parseable, and `ValidateStrict` returns no error. |
 | C2 | store_writable | The configured SQLite store directory exists and is writable by the running user. |
 | C3 | target_reachable | For each enabled target, the configured `host:port` accepts a TCP connection within 3 seconds. |
 | C4 | role_safe | For each reachable target, `collector.ValidateRoleSafety` confirms the role does not hold superuser / replication / bypassrls (R013, R018–R020). |
@@ -39,7 +39,7 @@ writes; the only persistence is the doctor's own report (to stdout).
 
 | Flag / arg | Type | Default | Description |
 |------------|------|---------|-------------|
-| `--config` | path | inherits from `signalsctl` | Config file location. |
+| `--config` | path | discovered (CCF-R001) | Config file location. When omitted (and `SIGNALS_CONFIG` is unset) the doctor resolves the file exactly as the daemon does: `/etc/signals/config.yaml`, `./config.yaml`, then the advanced `/etc/signals/signals.yaml`, `./signals.yaml`. A bare `signalsctl doctor` therefore works against a standard installation with no path argument (#1178). |
 | `--json` | bool | `false` | Emit a single JSON object instead of human-readable text. |
 | `--check` | string (repeatable) | empty (all checks) | Run only the named checks (e.g. `--check=C1,C3`). Unknown names → exit 2 with diagnostic. |
 
@@ -54,7 +54,7 @@ summarises pass/fail counts.
 Example:
 
 ```
-OK   C1 config_valid              loaded /etc/signals/signals.yaml
+OK   C1 config_valid              loaded /etc/signals/config.yaml
 OK   C2 store_writable            /var/lib/signals
 FAIL C3 target_reachable prod-db  dial tcp 10.0.0.7:5432: connect: connection refused
 OK   C3 target_reachable staging  reached staging.example.com:5432 in 14ms
@@ -94,7 +94,7 @@ Summary: 3 OK, 1 WARN, 1 FAIL
 |------|---------|
 | 0 | All checks passed (no FAIL, no WARN). |
 | 1 | One or more checks emitted FAIL. |
-| 2 | Usage error (unknown `--check` name, missing config, etc.). |
+| 2 | Usage error (argument parsing only — e.g. an unknown `--check` name). An undiscoverable or invalid config is NOT a usage error: it is `C1=FAIL`, exit 1 (FC-DOC-09). |
 
 WARN does not by itself trigger non-zero exit; only FAIL does. A WARN
 exists for situations where a downstream check is unrunnable but the
@@ -138,6 +138,14 @@ without double-counting.
   emits WARN with detail "store unreadable: <cause>". This is
   informational, not a FAIL — pre-daemon doctor runs are a valid
   use case.
+- **FC-DOC-09**: No configuration file is discoverable (no explicit path,
+  no `SIGNALS_CONFIG`, and none of the CCF-R001 locations exist) →
+  `C1=FAIL` with a detail naming every searched location and the remedy
+  (`--config <path>` or `SIGNALS_CONFIG`). Never a silent fall-through to
+  built-in defaults: a doctor run that validates nothing must say so.
+- **FC-DOC-10**: Discovery is ambiguous (`config.yaml` and `signals.yaml`
+  in the same directory, CCF-R001) → `C1=FAIL` carrying the loader's own
+  ambiguity message ("keep exactly one, or select with --config").
 - **FC-DOC-08**: A configured local `export_dest` cannot be traversed,
   created, written, renamed, or cleaned up under the runtime identity →
   `C7=FAIL` with a backend-specific remedy (chown/group, NFS uid-mapping, SMB mount options, ACLs, or K8s `fsGroup`; never 0777). An
@@ -145,7 +153,13 @@ without double-counting.
 
 ## Configuration
 
-The doctor command consumes the same config file as the daemon. It
+The doctor command consumes the same config file as the daemon and
+locates it with the daemon's CCF-R001 discovery. signalsctl resolution
+order: an explicit `--config` wins, then the signalsctl-level
+`SIGNALS_CONFIG` environment variable (the daemon itself reads only its
+`--config` flag), then the shared discovery
+(`/etc/signals/config.yaml`, `./config.yaml`, `/etc/signals/signals.yaml`,
+`./signals.yaml`). The resolved path is reported in C1's detail. It
 does not introduce a new config surface. The doctor honors:
 
 - `database.path` (for C2)

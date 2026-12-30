@@ -211,3 +211,22 @@ to config.
 - The sentinel value does NOT appear in stdout.
 - The sentinel value does NOT appear in stderr.
 - The sentinel value does NOT appear in the `--json` output.
+
+---
+
+### TC-CONN-11: no discoverable config is a loud usage error (failure)
+
+**Rule:** FC-CONN-04 (#1178)
+
+**Given:** no `--dsn`, no explicit `--config`, no `SIGNALS_CONFIG`, and none of
+the CCF-R001 discovery locations exist.
+
+**When:** `conntest.Run` executes.
+
+**Then:** it returns an error naming every searched location and the
+`--config`/`SIGNALS_CONFIG` remedy — mapped to exit 2 by the CLI. It never
+returns a `Summary: 0 OK, 0 FAIL` success: a connect test that attempted
+nothing must not report green.
+
+**Expected Result:** Fail-loud usage error; zero-target silent success is
+impossible.
