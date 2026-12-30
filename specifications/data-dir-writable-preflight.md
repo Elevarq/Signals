@@ -115,7 +115,8 @@ is the expected convenience.
   destination — a directory it SELF-PROVISIONS is set to setgid
   group-writable `2770` (RID-R004; never `0755`, no world bits; a
   pre-existing operator directory keeps its mode) — then probes writability by
-  creating a private probe, applying the same protection as the finished\n  handoff and removing the probe. Failure to apply protection fails startup.
+  creating a private probe, applying the same protection as the finished
+  handoff and removing the probe. Failure to apply protection fails startup.
 - **RULE-EDW-02 (#882)** — The export-directory preflight MUST NOT run for an
   `s3://` destination (`ExportDestIsS3()`): there is no local directory to
   provision or probe.

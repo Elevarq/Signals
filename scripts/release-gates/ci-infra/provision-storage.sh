@@ -333,7 +333,7 @@ interrupt() {
     sleep 1
   done
   [[ $settled == yes && $(mount_id) == "$mounted" ]]
-  received=$(logs | consume /usr/bin/python3 -c "$checker" --recovery "$read_dir" "$pub" "$baseline" "$fault_snapshot" "$offline_snapshot")
+  received=$(logs | consume /usr/bin/python3 -c "$checker" --recovery "$read_dir" "$pub" "$baseline" "$active" "$fault_snapshot" "$offline_snapshot")
   actual=$(inventory | awk '{print $1, $2}' | sed "s|$root/||")
   [[ $actual == "$received" ]]
   actual=$(sudo timeout 20 find "$root" -maxdepth 1 -name '*.tmp' -print)
