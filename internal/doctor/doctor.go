@@ -50,12 +50,13 @@ const (
 // CheckResult is a single check's outcome. Target is empty when the
 // check is not per-target (C1, C2).
 type CheckResult struct {
-	ID       string
-	Name     string
-	Target   string
-	Status   Status
-	Detail   string
-	Duration time.Duration
+	ID             string
+	Name           string
+	Target         string
+	Status         Status
+	Detail         string
+	OperatorDetail string // Optional plain-language detail for the human report only.
+	Duration       time.Duration
 }
 
 // MarshalJSON honours the spec's wire shape: duration_ms instead of
@@ -555,8 +556,8 @@ func Run(ctx context.Context, configPath string, selectedIDs []string) (Report, 
 		c1 := CheckConfigValid(configPath)
 		report.Checks = append(report.Checks, c1)
 		if c1.Status == StatusOK {
-			cfg, _ = config.Load(configPath)
-			cfgLoaded = true
+			loaded, loadErr := config.Load(configPath)
+			cfg, cfgLoaded = loaded, loadErr == nil
 		}
 	}
 
@@ -589,11 +590,14 @@ func Run(ctx context.Context, configPath string, selectedIDs []string) (Report, 
 			if loaded, loadErr := config.Load(configPath); loadErr == nil {
 				cfg = loaded
 				cfgLoaded = true
-			} else {
-				cfg = config.DefaultConfig()
 			}
 		}
-		report.Checks = append(report.Checks, CheckExportDestWritable(cfg.Signals.ExportDest, cfg.Signals.ExportDestIsS3()))
+		if cfgLoaded {
+			report.Checks = append(report.Checks, CheckExportDestWritable(cfg.Signals.ExportDest, cfg.Signals.ExportDestIsS3()))
+		} else {
+			report.Checks = append(report.Checks, CheckResult{ID: "C7", Name: "export_dest_writable", Status: StatusFail,
+				Detail: "Cannot determine the export folder. Check the configuration with Doctor --check C1 and retry."})
+		}
 	}
 
 	// Per-target checks need a config. If C1 failed we still produce

@@ -173,8 +173,8 @@ their modes. Mode errors abort delivery before publication.
 - Standard Docker/OCI mechanisms only: `user:`, `group_add:`, named-volume
   ownership copy, setgid directories. No custom entrypoint logic, no
   capabilities, no init daemons.
-- POSIX group semantics are the contract; ACLs MAY additionally be granted by
-  an administrator but are never required by Signals.
+- Managed POSIX volumes use group permissions. On existing shares the
+  infrastructure may grant access through groups, ACLs or a mapped account.
 
 - **RID-R009** — Require actual candidate delivery to genuine NFS and SMB
   mounts. Use a current forced request and prove the exact archive, signature,
@@ -196,9 +196,8 @@ contract tests `TestStandaloneCompose*`). The cross-identity end-to-end
 matrix — wave 2 of epic #1014 (#1038/#1039) — is executed by
 `scripts/release-gates/ci-infra/installer-e2e.sh`: TC-RID-E2E-PlainCompose
 (RID-R008, shipped compose without the installer), TC-RID-E2E-CustomIdentity
-(custom uid:gid + custom share GID from UNPREPARED storage via the documented
-procedure only), TC-RID-E2E-ExistingDir (pre-existing customer storage via
-the documented zero-ownership-touch ACL grant; ownership unchanged), and
+(optional process and share overrides with prepared infrastructure), TC-RID-E2E-ExistingDir (pre-existing customer storage via
+an administrator-controlled ACL grant; ownership unchanged), and
 TC-RID-E2E-PersistenceCustom (container recreation + Docker engine restart
 under the custom identity).
 Related: `snapshot-at-rest-hardening.md` (SAR-R002 revised),

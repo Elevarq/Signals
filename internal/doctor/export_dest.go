@@ -37,12 +37,14 @@ func CheckExportDestWritable(dest string, isS3 bool) CheckResult {
 	switch {
 	case dest == "":
 		r.Status = StatusWarn
-		r.Detail = "no export_dest configured — pull-only delivery (" + ident + ")"
+		r.OperatorDetail = "No export folder configured. Delivery is pull-only."
+		r.Detail = r.OperatorDetail + " (" + ident + ")"
 		r.Duration = time.Since(start)
 		return r
 	case isS3:
 		r.Status = StatusWarn
-		r.Detail = "export_dest is an s3:// URI — object-store delivery; filesystem checks skipped (" + ident + ")"
+		r.OperatorDetail = "S3 (s3://) delivery configured. Filesystem checks skipped."
+		r.Detail = r.OperatorDetail + " (" + ident + ")"
 		r.Duration = time.Since(start)
 		return r
 	}
@@ -51,30 +53,31 @@ func CheckExportDestWritable(dest string, isS3 bool) CheckResult {
 
 	fail := func(format string, args ...any) CheckResult {
 		r.Status = StatusFail
-		r.Detail = fmt.Sprintf(format, args...) + ". " + remedy
+		r.OperatorDetail = fmt.Sprintf(format, args...) + ". " + remedy
+		r.Detail = r.OperatorDetail + " (" + ident + ")"
 		r.Duration = time.Since(start)
 		return r
 	}
 
 	// Traverse / self-provision.
 	if err := db.EnsureExportDir(dest); err != nil {
-		return fail("Signals could not open or create the export folder %s (%s): %v", dest, ident, err)
+		return fail("Signals could not open or create the export folder %s: %v", dest, err)
 	}
 
 	// Create + write a probe.
 	probe, err := os.CreateTemp(dest, ".signals-doctor-export-*")
 	if err != nil {
-		return fail("The export folder %s is not writable by Signals (%s): %v", dest, ident, err)
+		return fail("The export folder %s is not writable by Signals: %v", dest, err)
 	}
 	probePath := probe.Name()
 	if _, err := probe.WriteString("signals-doctor-probe"); err != nil {
 		_ = probe.Close()
 		_ = os.Remove(probePath)
-		return fail("export_dest %s: write probe failed (%s): %v", dest, ident, err)
+		return fail("export_dest %s: write probe failed: %v", dest, err)
 	}
 	if err := probe.Close(); err != nil {
 		_ = os.Remove(probePath)
-		return fail("export_dest %s: close probe failed (%s): %v", dest, ident, err)
+		return fail("export_dest %s: close probe failed: %v", dest, err)
 	}
 
 	// Rename — the scheduled exporter finalizes each handoff ZIP with an atomic
@@ -82,13 +85,13 @@ func CheckExportDestWritable(dest string, isS3 bool) CheckResult {
 	renamed := filepath.Join(dest, filepath.Base(probePath)+".final")
 	if err := os.Rename(probePath, renamed); err != nil {
 		_ = os.Remove(probePath)
-		return fail("export_dest %s: atomic rename failed (%s): %v — the scheduled handoff write "+
-			"would fail here (check the mount's rename support)", dest, ident, err)
+		return fail("export_dest %s: atomic rename failed: %v — the scheduled handoff write "+
+			"would fail here (check the mount's rename support)", dest, err)
 	}
 
 	// Remove.
 	if err := os.Remove(renamed); err != nil {
-		return fail("export_dest %s: remove probe %s failed (%s): %v", dest, renamed, ident, err)
+		return fail("export_dest %s: remove probe %s failed: %v", dest, renamed, err)
 	}
 
 	// Best-effort mount hint (cross-unix): the device id distinguishes a
@@ -101,6 +104,7 @@ func CheckExportDestWritable(dest string, isS3 bool) CheckResult {
 	}
 
 	r.Status = StatusOK
+	r.OperatorDetail = fmt.Sprintf("Signals can create, write, rename and remove files in %s.", dest)
 	r.Detail = fmt.Sprintf("%s writable (%s)%s — traverse/create/write/rename/remove OK", dest, ident, mount)
 	r.Duration = time.Since(start)
 	return r

@@ -113,3 +113,14 @@ func TestCheckExportDestWritable_NonWritableFailsWithRemedy(t *testing.T) {
 		}
 	}
 }
+
+func TestC7InvalidConfiguration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("targets: ["), 0600); err != nil {
+		t.Fatal(err)
+	}
+	report, err := Run(t.Context(), path, []string{"C7"})
+	if err != nil || report.Summary.Fail != 1 {
+		t.Fatalf("expected C7 failure: %+v %v", report, err)
+	}
+}

@@ -283,23 +283,22 @@ databases:
 
 ## Validating your configuration
 
-Run `signalsctl doctor` after every configuration change. Point it at your
-configuration file — it does not search for one:
+For the standalone kit, repeat step 4 in [INSTALL.md](INSTALL.md) after
+editing configuration or CA files. Run `exchange-init` first to refresh
+the private copy that Signals reads. Check the plan and run Doctor before
+recreating the service. For the complete report on a running installation use
 
 ```
-signalsctl doctor --config /etc/signals/config.yaml
+docker compose exec signals signalsctl doctor
 ```
 
-(or set the `SIGNALS_CONFIG` environment variable to the same path; how to
-reach `signalsctl` in your deployment is covered by INSTALL.md). It checks,
-in order: C1 the configuration parses and passes strict and production TLS
-validation, C2 the store is writable, C3 each target accepts connections,
-C4 each monitoring role is safe (not superuser), C5 collector prerequisites
-per target, C6 snapshot freshness. `--check C1,C3` runs a subset, `--json`
-emits machine-readable output; exit code 0 means all checks passed, 1 means
-at least one failed, 2 means the command itself was invoked incorrectly.
-`signalsctl doctor` names the failing target and check — fix, re-run, repeat
-until green.
+Doctor discovers the installed configuration automatically. C1 checks
+configuration and TLS settings, C2 checks storage for the database and C7
+checks the export folder. C3–C6 check connectivity, monitoring roles,
+collector prerequisites and snapshot freshness for each target.
+Use `--check C1,C7` to select checks or `--json` for a machine-readable report.
+Review warnings even when Doctor exits successfully. A failure returns 1
+and incorrect usage returns 2.
 
 <!-- ccr:advanced:start -->
 

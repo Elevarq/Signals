@@ -52,7 +52,7 @@ class G5(unittest.TestCase):
         records = []
         for i, case in enumerate(cases):
             fs = "nfs4" if case.startswith("nfs") else "cifs" if case.startswith("smb") else "local"
-            row = dict(case=case, fs=fs, writer=1001, reader=1002, request=str(i), snapshot=str(i),
+            row = dict(account=1003 if fs=="cifs" else 0, case=case, fs=fs, writer=1001, reader=1002, request=str(i), snapshot=str(i),
                        mode="640", group=20001, owner=23105 if case=="nfs-custom" else 1003 if fs=="cifs" else 1001,
                        presented=23105 if case.endswith("custom") else 1001,
                        sha256="%064x"%i, server_sha256="%064x"%i,
@@ -60,12 +60,13 @@ class G5(unittest.TestCase):
             if case.endswith("denial"):
                 row["checks"] += ["boot","denied_c7","revoked","absent"]
             if case.endswith("interrupt"):
+                row.update(offline_request="o"+str(i), offline_snapshot="z"+str(i))
                 row["checks"] += ["transfer","offline","alive","reconnected"]
             if case.endswith(("denial","interrupt")):
                 row.update(fault_request="f"+str(i), fault_snapshot="s"+str(i))
             records.append(row)
         verify(records)
-        for change in [dict(reader=1001), dict(snapshot="0"), dict(request="0"), dict(fs="local"),
+        for change in [dict(owner=1004), dict(offline_request=""), dict(offline_snapshot="0"), dict(reader=1001), dict(snapshot="0"), dict(request="0"), dict(fs="local"),
                        dict(server_sha256="0"*64), dict(checks=["c7"]), dict(fault_request="10"),dict(mode="644")]:
             bad = copy.deepcopy(records)
             bad[-1].update(change)
@@ -74,6 +75,21 @@ class G5(unittest.TestCase):
         for bad in [records[:-1], records+records[:1], [], None]:
             with self.assertRaises(ValueError):
                 verify(bad)
+
+    def test_recovery(self):
+        tally = check["outcomes"]
+        ok = dict(msg="scheduled export written", files=1, dest="/inbox")
+        fail = dict(msg="scheduled export failed; some databases may not have been written this delivery", written=0, dest="/inbox")
+        merged = dict(msg="scheduled export: delivery already in flight, coalescing this trigger", dest="/inbox")
+        def events(*rows):
+            return [json.dumps(r) for r in (ok, *rows)]
+        self.assertEqual(tally(events(merged, ok)), [0])
+        self.assertEqual(tally(events(fail, ok)), [1])
+        self.assertEqual(tally(events(merged, fail)), [])
+        for invalid in (events(), events(merged), events(ok), events(merged, ok, ok),
+                        events(merged, dict(ok, files=0)), events(merged, dict(ok, dest="/data"))):
+            with self.assertRaises(ValueError):
+                tally(invalid)
 
     def test_completion(self):
         complete = check["completion"]

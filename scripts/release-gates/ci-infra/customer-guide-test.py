@@ -35,7 +35,8 @@ start = time.monotonic()
 os.umask(0o077)
 guide = (source / "INSTALL.md").read_text()
 blocks = re.findall(r"^```(?:bash|sql)\n(.*?)^```$", guide, re.M | re.S)
-setup, pg_sql, mysql_sql, plan, passwords, launch, check = blocks
+setup, pg_sql, mysql_sql, passwords, launch, check = blocks
+init, plan, doctor, up, ps = launch.splitlines()
 # External fixtures are fresh. Use the actual grant statements. Pass psql
 # meta-commands separately so both password prompts have their own stdin.
 secrets = []
@@ -105,8 +106,9 @@ def exercise(uid, gid, share):
     require(project and json.loads(run("docker", "compose", "config", "--format", "json"))["name"] == project[1],
             "project isolation failed")
     require(not run("docker", "volume", "ls", "-q", "--filter", "name=" + project[1]), "pre-existing storage")
-    env.write_text(env.read_text().replace("UID=10001", "UID=" + uid)
-                   .replace("GID=10001", "GID=" + gid).replace("GID=2000", "GID=" + share))
+    if uid != "10001":
+        with env.open("a") as fp:
+            fp.write(f"\nSIGNALS_UID={uid}\nSIGNALS_GID={gid}\nELEVARQ_SHARE_GID={share}\n")
     cfg = Path("config.yaml")
     content = cfg.read_text().replace("# ca_file:", "ca_file:")
     require("collection_interval: 1h" in content and "collection_interval: 1h" in guide,
@@ -116,9 +118,13 @@ def exercise(uid, gid, share):
                          rf"\g<1>    host: {host}\n    port: {port}\n    database: {db}\n    username:", content, flags=re.S)
     cfg.write_text(content)
     shutil.copyfile(ca, "ca/db-ca.pem")
+    run("bash", "-ec", passwords, data="\n".join(secrets) + "\n")
+    require("EXCHANGE-READY" in run("bash", "-ec", init), "init did not finish")
     planned = json.loads(run("bash", "-ec", plan))
     require(set(planned["credential_refs"]) == set(inputs), "wrong credential plan")
-    run("bash", "-ec", passwords, data="\n".join(secrets) + "\n")
+    report = run("bash", "-ec", doctor)
+    require("2 OK, 0 WARN, 0 FAIL" in report and "OK   C1 " in report and "OK   C7 " in report,
+            "configuration and export checks must both pass")
     writer = ["docker", "compose", "exec", "-T", "signals"]
     seen = {}
     signer = set()
@@ -132,7 +138,7 @@ def exercise(uid, gid, share):
             time.sleep(max(0, newest_snapshot + 62 - time.time()))
         since = time.time()
         if phase == "install":
-            require("EXCHANGE-READY" in run("bash", "-ec", launch), "init did not finish")
+            run("bash", "-ec", up + "\n" + ps)
         elif phase == "restart":
             run("docker", "compose", "restart", "signals")
         else:

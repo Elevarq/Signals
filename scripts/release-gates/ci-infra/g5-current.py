@@ -83,7 +83,56 @@ def find_export(directory, snapshot):
     return None
 
 
+def outcomes(log):
+    # One startup export, then the interrupted and offline requests. The
+    # latter can be coalesced only while the first is still in flight.
+    events = [json.loads(line) for line in log if line.startswith("{")]
+    results = []
+    for row in events:
+        msg = row.get("msg", "")
+        if msg == "scheduled export written" and row.get("files") == 1:
+            value = "ok"
+        elif msg.startswith("scheduled export failed;") and row.get("written") == 0:
+            value = "failed"
+        elif msg.startswith("scheduled export: delivery already in flight"):
+            if not results:
+                continue  # Initial empty-store push can race startup.
+            value = "merged"
+        else:
+            continue
+        if row.get("dest") != "/inbox":
+            raise ValueError("wrong export destination")
+        results.append(value)
+    if (len(results) != 3 or results[0] != "ok" or results[2] == "merged"):
+        raise ValueError("missing or unexpected delivery outcomes: " + str(results))
+    if results[1] == "merged":
+        return [0] if results[2] == "ok" else []
+    return [i for i, value in enumerate(results[1:]) if value == "ok"]
+
+
+def recovery(log, folder, key, baseline, *snapshots):
+    directory = Path(folder)
+    expected = {Path(path).name: digest for digest, path in
+                (line.split(maxsplit=1) for line in baseline.splitlines())}
+    for name, digest in expected.items():
+        if hashlib.sha256((directory / name).read_bytes()).hexdigest() != digest:
+            raise ValueError("baseline changed")
+    for i in outcomes(log):
+        path = find_export(directory, snapshots[i])
+        if not path or path.name in expected:
+            raise ValueError("reported delivery missing after reconnect")
+        signed(path, key)
+        expected[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    if set(expected) != {p.name for p in directory.iterdir() if p.name.endswith(".zip")}:
+        raise ValueError("unexpected publication during recovery")
+    for name, digest in sorted(expected.items(), key=lambda item: item[1]):
+        print(digest, name)
+
+
 if __name__ == "__main__":
+    if sys.argv[1] == "--recovery":
+        recovery(sys.stdin, *sys.argv[2:])
+        sys.exit(0)
     if sys.argv[1] == "--doctor":
         doctor(json.load(sys.stdin), sys.argv[2], sys.argv[3], len(sys.argv) == 5)
         sys.exit(0)

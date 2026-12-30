@@ -43,15 +43,16 @@ func doctorCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "doctor",
 		Short: "Run pre-flight readiness checks against config and targets",
-		Long: "Runs read-only operator pre-flight checks (R095):\n" +
+		Long: "Runs operator pre-flight checks (R095):\n" +
 			"  C1 config_valid             - Config file parses + passes strict + production TLS validation\n" +
 			"  C2 store_writable           - SQLite store path is writable\n" +
+			"  C7 export_dest_writable     - Test creating, writing, renaming and removing a probe in the export folder\n" +
 			"  C3 target_reachable         - Each enabled target accepts TCP\n" +
 			"  C4 role_safe                - Each reachable target's role is not superuser/replication/bypassrls\n" +
 			"  C5 collector_prerequisites  - Each target's enabled collectors classified (available/missing/unsupported)\n" +
 			"  C6 snapshot_freshness       - Each target's latest snapshot is within 2x poll_interval\n" +
 			"\n" +
-			"Exits 0 when every check is OK, 1 when any check FAILs,\n" +
+			"Exits 0 for OK or WARN, 1 when any check FAILs,\n" +
 			"and 2 on usage errors (unknown --check name).",
 		// SilenceUsage prevents cobra from printing the long usage
 		// dump on every RunE-returned error. We surface errors
@@ -118,7 +119,11 @@ func writeTextReport(w io.Writer, report doctor.Report) error {
 		if c.Target != "" {
 			nameAndTarget = c.Name + " " + c.Target
 		}
-		if _, err := fmt.Fprintf(w, "%s %s %-30s %s\n", paddedStatus, c.ID, nameAndTarget, c.Detail); err != nil {
+		detail := c.Detail
+		if c.OperatorDetail != "" {
+			detail = c.OperatorDetail
+		}
+		if _, err := fmt.Fprintf(w, "%s %s %-30s %s\n", paddedStatus, c.ID, nameAndTarget, detail); err != nil {
 			return err
 		}
 	}

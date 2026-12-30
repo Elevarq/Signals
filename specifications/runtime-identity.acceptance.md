@@ -170,7 +170,8 @@ publication. Stop the server, confirm outage, resume the writer and check
 service health and collection. Monitor the server independently. No partial
 final, no publication during outage, no false success. A complete hidden temp
 is legal before rename. After reconnect, account for the interrupted operation
-and require a fresh forced delivery on the same mount with all default checks.
+including the outcome of the second offline request (coalescing is permitted),
+verify all new archives and preserve the baseline, then require a fresh forced delivery on the same mount with all default checks.
 Use bounded probes, a watchdog and guaranteed restore on failure. SE-R016
 allows kernel calls to outlive cancellation. Never count a timeout as success.
 

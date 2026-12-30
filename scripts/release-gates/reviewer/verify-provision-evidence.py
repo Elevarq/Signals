@@ -57,7 +57,12 @@ def storage(records):
             required.update(["transfer","offline","alive","reconnected"])
         if sorted(r["checks"]) != sorted(required):
             raise ValueError(case + ": missing or duplicate assertion")
-        for prefix in (["","fault_"] if case.endswith(("denial","interrupt")) else [""]):
+        prefixes = [""]
+        if case.endswith(("denial","interrupt")):
+            prefixes.append("fault_")
+        if case.endswith("interrupt"):
+            prefixes.append("offline_")
+        for prefix in prefixes:
             for key, used in (("request",requests),("snapshot",snapshots)):
                 val = r[prefix+key]
                 if not isinstance(val,str) or not val.strip() or val in used:
@@ -68,7 +73,7 @@ def storage(records):
                 r["writer"] == r["reader"] or r["mode"] != "640" or r["group"] != 20001 or
                 r["presented"] != (23105 if custom else r["writer"]) or
                 (fs != "cifs" and r["owner"] != r["presented"]) or
-                (fs == "cifs" and r["owner"] == r["reader"]) or
+                (fs == "cifs" and (r["owner"] == r["reader"] or r["owner"] != r["account"])) or
                 not re.fullmatch("[0-9a-f]{64}", r["sha256"]) or
                 r["sha256"] != r["server_sha256"] or r["sha256"] in hashes):
             raise ValueError(case + ": incorrect identity, mode or server receipt")

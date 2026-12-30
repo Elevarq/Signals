@@ -98,3 +98,20 @@ func TestDefaultConfigPath(t *testing.T) {
 		t.Errorf("default must be empty (= daemon discovery), got the hard-coded %q", got)
 	}
 }
+
+func TestDoctorExportDetails(t *testing.T) {
+	for _, dir := range []string{t.TempDir(), "", "/dev/null/destination"} {
+		r := doctor.Report{Checks: []doctor.CheckResult{doctor.CheckExportDestWritable(dir, false)}}
+		var text, machine bytes.Buffer
+		if err := writeTextReport(&text, r); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeJSONReport(&machine, r); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(text.String(), "uid=") || strings.Contains(text.String(), "gid=") ||
+			!strings.Contains(machine.String(), "uid=") || !strings.Contains(text.String(), dir) {
+			t.Errorf("unexpected details: %s / %s", text.String(), machine.String())
+		}
+	}
+}

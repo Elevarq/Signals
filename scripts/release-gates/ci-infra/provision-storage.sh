@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # RID-R009. Only on disposable hosted Linux. Never run on a customer or shared host.
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "G5 failure at ${BASH_SOURCE[0]}:$LINENO (exit $?)" >&2' ERR
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
 here=$(cd "$(dirname "$0")" && pwd)
 bash "$here/../validate-digest.sh" "$CANDIDATE_IMAGE_DIGEST" image
@@ -39,7 +40,7 @@ cleanup() {
   if [[ -n $volume ]]; then docker volume rm "$volume"; fi
   sudo rm -f "$work/seed"
 }
-on_exit() { local rc=$?; set +e; restore; capture_gate_diagnostics g5-storage; cleanup; exit "${rc}"; }
+on_exit() { local rc=$?; trap - ERR; set +e; restore; capture_gate_diagnostics g5-storage; cleanup; exit "${rc}"; }
 trap on_exit EXIT
 trap 'exit 124' TERM INT
 sudo apt-get update -qq
@@ -224,7 +225,7 @@ denial() {
   extra="boot denied_c7 revoked absent"
 }
 interrupt() {
-  local pid watcher baseline stop port active
+  local pid watcher baseline stop port active listeners received settled=no
   if [[ $fs == nfs4 ]]; then stop=nfs-kernel-server; port=2049; else stop=smbd; port=445; fi
   baseline=$(inventory)
   [[ -n $baseline ]]
@@ -250,7 +251,8 @@ interrupt() {
   service=$stop
   sudo timeout 60 systemctl stop "$stop"
   [[ $(systemctl is-active "$stop" || :) == inactive ]]
-  [[ -z $(ss -Hln "sport = :$port") ]]
+  listeners=$(ss -Hlnt "sport = :$port")
+  [[ -z $listeners ]]
   sudo kill -CONT "$pid"
   completed
   fault_request=$request
@@ -259,6 +261,8 @@ interrupt() {
   dispatch
   completed
   [[ $snapshot != "$fault_snapshot" && $request != "$fault_request" ]]
+  offline_request=$request
+  offline_snapshot=$snapshot
   for _ in {1..6}; do
     sleep 5
     docker exec "$cname" signalsctl status >/dev/null
@@ -270,16 +274,21 @@ interrupt() {
   # Reconnect on the original mount. Settle prior I/O before requiring a
   # distinct new delivery. The mount must remain present in both namespaces.
   for _ in {1..160}; do
-    if logs | grep -E '"msg":"scheduled export (written|failed)' | tail -n +2 | grep . >/dev/null &&
-       consume test -d "$read_dir" && docker exec "$cname" test -w /inbox; then break; fi
+    # Expect three observations: startup, interruption and offline request.
+    # A coalesced trigger precedes the interrupted operation's terminal log.
+    if logs | awk '/"msg":"scheduled export written"/ {start=1}
+        start && /"msg":"scheduled export (written|failed)/ {n++}
+        start && /"msg":"scheduled export: delivery already/ {n++}
+        END {exit n<3}' &&
+       consume test -d "$read_dir" && docker exec "$cname" test -w /inbox; then
+      settled=yes
+      break
+    fi
     sleep 1
   done
-  logs | grep -E '"msg":"scheduled export (written|failed)' | tail -n +2 | grep . >/dev/null
-  [[ $(mount_id) == "$mounted" ]]
-  # A transfer resumed after recovery may complete. No torn or stale final.
-  consume /usr/bin/python3 -c "${checker%%if __name__*}
-for path in Path(sys.argv[1]).glob('*.zip'):
-    signed(path,sys.argv[2])" "$read_dir" "$pub"
+  [[ $settled == yes && $(mount_id) == "$mounted" ]]
+  received=$(logs | consume /usr/bin/python3 -c "$checker" --recovery "$read_dir" "$pub" "$baseline" "$fault_snapshot" "$offline_snapshot")
+  [[ $(inventory | awk '{print $1, $2}' | sed "s|$root/||") == "$received" ]]
   sudo test ! -e "$root/$active"
   rm -f "$work/watch" "$work/temp"
   extra="transfer offline alive reconnected"
@@ -287,7 +296,7 @@ for path in Path(sys.argv[1]).glob('*.zip'):
 run_case() {
   local name=$1 mask=$2 root=$3 source_dir=$4 read_dir=$5 fs=$6 expected_owner=$7 expected_uid=$8
   local request snapshot sum server_sum presented mode group owner checks before mounted gid
-  local extra="" fault_request="" fault_snapshot=""
+  local extra="" fault_request="" fault_snapshot="" offline_request="" offline_snapshot=""
   cname=g5sig-$name
   echo "=== G5 $name ==="
   before=$(policy)
@@ -316,11 +325,14 @@ run_case() {
   esac
   g5_collect_assert
   python3 - "$name" "$fs" "$request" "$snapshot" "$sum" "$server_sum" "$mode" "$fault_request" "$fault_snapshot" \
-      "$SIGNALS_UID" "$reader" "$owner" "$presented" "$group" "$checks $extra" <<'PY' | tee -a "$out/receipts.jsonl"
+      "$SIGNALS_UID" "$reader" "$owner" "$presented" "$group" "$checks $extra" "$offline_request" "$offline_snapshot" "$smb_owner" <<'PY' | tee -a "$out/receipts.jsonl"
 import json,sys
 row=dict(zip("case fs request snapshot sha256 server_sha256 mode fault_request fault_snapshot".split(),sys.argv[1:10]))
 row.update(zip("writer reader owner presented group".split(),map(int,sys.argv[10:15])))
-print(json.dumps(dict(row,checks=sys.argv[15].split())))
+row.update(checks=sys.argv[15].split(), offline_request=sys.argv[16], offline_snapshot=sys.argv[17])
+if row["fs"] == "cifs":
+    row["account"] = int(sys.argv[18])
+print(json.dumps(row))
 PY
   docker rm -fv "$cname" >/dev/null
   cname=""
@@ -362,6 +374,9 @@ for leg in nfs nfs-custom nfs-denial nfs-interrupt; do
     mapping="all_squash,anonuid=$CUSTOM_UID,anongid=$SHARED_GID"
   fi
   if [[ $leg == nfs-interrupt ]]; then opts+=,soft,timeo=30,retrans=2; fi
+  # AUTH_SYS servers can resolve supplemental groups from their own
+  # user database. Grant the mapped writer explicitly on the fixture.
+  sudo setfacl -m "u:$expected:rwx" "$backing" || exit 1
   alias_dir=$(mktemp -d)
   sudo mount --bind "$backing" "$alias_dir"
   printf '%s localhost(rw,sync,no_subtree_check,fsid=51,%s)\n%s localhost(rw,sync,no_subtree_check,fsid=52,root_squash)\n' \
