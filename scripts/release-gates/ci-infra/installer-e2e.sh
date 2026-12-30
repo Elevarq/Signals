@@ -302,7 +302,7 @@ cleanup() {
   fi
   docker rm -f "${PG1_C}" "${PG2_C}" "${PGL_C}" "${MYSQL_C}" >/dev/null 2>&1 || true
   docker volume rm "${CRED_VOLUME}" "${DATA_VOLUME}" >/dev/null 2>&1 || true
-  docker volume rm "${PLAIN_PROJECT}_signals-data" "${PLAIN_PROJECT}_signals-exchange" >/dev/null 2>&1 || true
+  docker volume rm "${PLAIN_PROJECT}_signals-data" "${PLAIN_PROJECT}_signals-exchange" "${PLAIN_PROJECT}_signals-config" >/dev/null 2>&1 || true
   sudo rm -rf "${WORK:?}" >/dev/null 2>&1 || true
   if [ "${rc}" -ne 0 ]; then
     printf '\ninstaller-e2e.sh FAILED (rc=%s)\n' "${rc}" >&2
@@ -320,7 +320,7 @@ assert_pristine() {
   # containers and project labels so "down" cannot adopt unrelated projects.
   unset COMPOSE_PROJECT_NAME COMPOSE_FILE
   existing="$(docker volume ls -q)"
-  for v in "${CRED_VOLUME}" "${DATA_VOLUME}" "${PLAIN_PROJECT}_signals-data" "${PLAIN_PROJECT}_signals-exchange"; do
+  for v in "${CRED_VOLUME}" "${DATA_VOLUME}" "${PLAIN_PROJECT}_signals-data" "${PLAIN_PROJECT}_signals-exchange" "${PLAIN_PROJECT}_signals-config"; do
     if grep -Fxq -- "$v" <<<"$existing"; then
       die "pre-existing Docker volume $v — refusing to run on a non-pristine engine"
     fi

@@ -281,7 +281,7 @@ func TestInstallerPristineRefusal(t *testing.T) {
 	if !ok {
 		t.Fatal("no fixture entry point")
 	}
-	for _, fixture := range []string{"signals-data", "sie2e-plain_signals-exchange", "sie2e-db-mysql", "sie2e-plain", "signals"} {
+	for _, fixture := range []string{"signals-data", "sie2e-plain_signals-config", "sie2e-plain_signals-exchange", "sie2e-db-mysql", "sie2e-plain", "signals"} {
 		t.Run(fixture, func(t *testing.T) {
 			const mocks = `set -eu
 hostname() { echo 127.0.0.1; }

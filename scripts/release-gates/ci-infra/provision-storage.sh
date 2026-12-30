@@ -22,15 +22,14 @@ volume=""
 docker() { timeout -k 5 90 docker "$@"; }
 source "$here/capture-gate-diagnostics.sh"
 source "$here/jkl-db-readiness.sh"
-cleanup() {
-  local rc=$?
-  set +e
+restore() {
   if [[ -n $service ]]; then sudo timeout 90 systemctl start "$service"; fi
   if [[ -n $cname ]]; then
     docker kill -s CONT "$cname" >/dev/null 2>&1
     docker logs --tail 15 "$cname" 2>&1 | redact_secrets
   fi
-  capture_gate_diagnostics g5-storage
+}
+cleanup() {
   if [[ -n $cname ]]; then docker rm -fv "$cname"; fi
   docker rm -f g5-pg >/dev/null
   docker network rm "$net" >/dev/null
@@ -39,9 +38,9 @@ cleanup() {
   done
   if [[ -n $volume ]]; then docker volume rm "$volume"; fi
   sudo rm -f "$work/seed"
-  exit "$rc"
 }
-trap cleanup EXIT
+on_exit() { local rc=$?; set +e; restore; capture_gate_diagnostics g5-storage; cleanup; exit "${rc}"; }
+trap on_exit EXIT
 trap 'exit 124' TERM INT
 sudo apt-get update -qq
 sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nfs-common nfs-kernel-server cifs-utils acl samba python3-cryptography inotify-tools >/dev/null
@@ -56,7 +55,7 @@ docker network create "$net" >/dev/null
 docker run -d --name g5-pg --network "$net" -e POSTGRES_PASSWORD=pw postgres:17 >/dev/null
 pg_server_ready g5-pg postgres pw
 pg_provision_ro g5-pg postgres pw signals_ro pw
-pg_verify_ro g5-pg postgres pw signals_ro pw
+pg_verify_ro g5-pg signals_ro pw postgres
 # Pin a throwaway signing key outside the share. No release secrets.
 pub=$(/usr/bin/python3 - "$work/seed" <<'PY'
 import sys, os

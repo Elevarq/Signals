@@ -40,6 +40,7 @@ class G5(unittest.TestCase):
         script = Path(__file__).with_name("provision-storage.sh").read_text()
         self.assertIn("signalsctl doctor --check C7 --json", script)
         self.assertIn("docker volume create", script)
+        self.assertIn("pg_verify_ro g5-pg signals_ro pw postgres\n", script)
         self.assertNotIn('chown "${SIGNALS_UID}:${SHARED_GID}" "${dir}"', script)
         self.assertNotIn('umount -l', script)
         self.assertNotIn('username=root', script)
