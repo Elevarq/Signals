@@ -161,7 +161,7 @@ non-root SMB writer and reader sessions. For the mapped case, change the
 authenticated server writer, retain effective access to protect the file on
 the writer mount and independently check the reader mount's forced owner.
 On a CIFS client able to create but unable to protect new files, require
-specific rejection by Doctor and startup. Check backing file protection,
+specific rejection by Doctor and startup. Repeat with a fixed client\nmode allowing excessive group access. Check backing file protection,
 unauthorized denial, real consumer read and retirement. Never repair the mount.
 
 **Denial.** Verify C7 failure for the writer, path and permission cause.

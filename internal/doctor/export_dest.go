@@ -77,7 +77,7 @@ func CheckExportDestWritable(dest string, isS3 bool) CheckResult {
 	}
 	// Some mounts permit creation and rename but refuse the final
 	// protection applied by the scheduled exporter.
-	if err := probe.Chmod(0o640); err != nil {
+	if err := db.ProtectExportFile(probe); err != nil {
 		_ = probe.Close()
 		_ = os.Remove(probePath)
 		return fail("Signals cannot protect new files in %s. Check the writer account and file access policy on the mount", dest)

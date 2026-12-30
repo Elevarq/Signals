@@ -60,6 +60,10 @@ storage uses its own authorization policy. Verify effective access.
   files), which requires directory write, not file write.
 - **RID-R004** — Artifacts written into the exchange directory are mode
   `0640` with the group inherited from the setgid directory (SAR-R002).
+  After applying protection, the exporter, Doctor and preflight check the
+  open descriptor. Reject broader permissions than 0640, including mounts
+  that acknowledge but ignore the requested protection. A more restrictive
+  client presentation does not establish server or recipient access.
   Writers chmod the open temporary file EXPLICITLY before atomic rename, so a
   restrictive umask (022/077) can never strip the group-read bit; temp files
   are created inside the destination directory so setgid inheritance covers

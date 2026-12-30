@@ -52,7 +52,11 @@ set; otherwise it is a no-op (existing behaviour unchanged).
   and rename path. Remove the transfer on failure. If the server is
   unavailable, retry removal of only this operation's named file within
   a bounded window on the single delivery worker. Check file identity
-  before retrying. Report failed cleanup if access cannot be restored.
+  before retrying. Retry transient descriptor identification errors within
+  the same delivery deadline. Do not unlink by name if identification fails.
+  Use a dedicated exchange with trusted writers. The filesystem cannot
+  atomically compare and unlink a path against a concurrent hostile rename.
+  Report failed cleanup if access cannot be restored.
   Never sweep temporary names or remove a replacement file.
 - **SE-R013** — A failed export (build error, unwritable destination) is
   **logged and skipped**; it MUST NOT disrupt or fail the collection cycle.

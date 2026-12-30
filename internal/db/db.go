@@ -102,6 +102,23 @@ func EnsureExportDir(dest string) error {
 	return nil
 }
 
+// ProtectExportFile applies handoff permissions to the open file before
+// publication. Some mounts acknowledge Chmod but present a fixed mode.
+// This check cannot attest to server ACLs or the recipient's access.
+func ProtectExportFile(f *os.File) error {
+	if err := f.Chmod(0o640); err != nil {
+		return err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&^0o640 != 0 {
+		return errors.New("mount permits broader access than the export policy")
+	}
+	return nil
+}
+
 // PreflightExportDirWritable ensures the scheduled-export destination directory
 // exists and is writable by the current process user, returning an actionable
 // error if not (Elevarq/Signals#882).
@@ -140,8 +157,8 @@ func PreflightExportDirWritable(dest string) error {
 		return fmt.Errorf("export_dest directory %s is not writable. Check that the export folder is mounted read-write and allows Signals to create, rename and remove files (uid %d): %w", dest, os.Getuid(), err)
 	}
 	name := probe.Name()
-	if err := probe.Chmod(0o640); err != nil {
-		return errors.Join(fmt.Errorf("Signals cannot protect new files in %s. Check the writer account and file access policy on the mount: %w", dest, err), probe.Close(), os.Remove(name))
+	if err := ProtectExportFile(probe); err != nil {
+		return errors.Join(fmt.Errorf("export_dest: Signals cannot protect new files in %s. Check the writer account and file access policy on the mount: %w", dest, err), probe.Close(), os.Remove(name))
 	}
 	return errors.Join(probe.Close(), os.Remove(name))
 }

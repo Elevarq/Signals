@@ -413,9 +413,13 @@ func (e *ScheduledExporter) exportOne(ctx context.Context, targetID int64) (stri
 	}
 	var transfer os.FileInfo
 	if link == nil {
-		transfer, err = f.Stat()
+		err = retryTransfer(ctx, func() error {
+			var statErr error
+			transfer, statErr = f.Stat()
+			return statErr
+		})
 		if err != nil {
-			return "", errors.Join(fmt.Errorf("identify transfer: %w", err), f.Close(), os.Remove(f.Name()))
+			return "", errors.Join(fmt.Errorf("cannot identify transfer for cleanup %s: %w", f.Name(), err), f.Close())
 		}
 	}
 	var dest io.Writer = f
@@ -426,7 +430,7 @@ func (e *ScheduledExporter) exportOne(ctx context.Context, targetID int64) (stri
 	// SAR-R002. Set the cross-UID handoff mode only on the completed
 	// descriptor, before a consumer can move the published archive.
 	if werr == nil {
-		werr = f.Chmod(0o640)
+		werr = db.ProtectExportFile(f)
 	}
 	if link != nil {
 		// Linking needs the descriptor open. Flush outstanding writes
@@ -459,19 +463,28 @@ func (e *ScheduledExporter) exportOne(ctx context.Context, targetID int64) (stri
 // disconnected share may reject both Close and Remove until reconnect.
 // Stay on the delivery worker, never scan the exchange or queue cleanup.
 func removeTransfer(ctx context.Context, path string, original os.FileInfo) error {
-	for delay := time.Second; ; delay *= 2 {
+	return retryTransfer(ctx, func() error {
 		current, err := os.Lstat(path)
 		if err == nil {
 			if !os.SameFile(original, current) {
-				return fmt.Errorf("transfer replaced, refusing to remove %s", path)
+				return fmt.Errorf("transfer replaced, refusing to remove %s: %w", path, os.ErrPermission)
 			}
 			err = os.Remove(path)
 		}
-		if err == nil || os.IsNotExist(err) {
+		if os.IsNotExist(err) {
 			return nil
 		}
-		if os.IsPermission(err) || delay > 32*time.Second {
-			return fmt.Errorf("remove incomplete transfer: %w", err)
+		return err
+	})
+}
+
+// Bound retries even when the caller has no deadline. The single delivery
+// worker remains occupied until any blocked kernel operation returns.
+func retryTransfer(ctx context.Context, operation func() error) error {
+	for delay := time.Second; ; delay *= 2 {
+		err := operation()
+		if err == nil || errors.Is(err, os.ErrPermission) || delay > 32*time.Second {
+			return err
 		}
 		select {
 		case <-ctx.Done():

@@ -114,3 +114,24 @@ func TestPreflightNestedUmask(t *testing.T) {
 		t.Fatalf("existing parent changed: %v %v", info, err)
 	}
 }
+
+func TestExportProtection(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "probe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := ProtectExportFile(f); err != nil {
+		t.Fatal(err)
+	}
+	info, err := f.Stat()
+	if err != nil || info.Mode().Perm() != 0640 {
+		t.Fatalf("protection: %v %v", info, err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if ProtectExportFile(f) == nil {
+		t.Fatal("ignored descriptor failure")
+	}
+}

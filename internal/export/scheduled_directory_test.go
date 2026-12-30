@@ -290,3 +290,22 @@ func TestNamedTransferCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestTransferIdentificationRetries(t *testing.T) {
+	attempts := 0
+	err := retryTransfer(t.Context(), func() error {
+		attempts++
+		if attempts == 1 {
+			return io.ErrUnexpectedEOF
+		}
+		return nil
+	})
+	if err != nil || attempts != 2 {
+		t.Fatalf("attempts=%d err=%v", attempts, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if !errors.Is(retryTransfer(ctx, func() error { return io.ErrUnexpectedEOF }), context.Canceled) {
+		t.Fatal("ignored cancellation")
+	}
+}

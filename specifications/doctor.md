@@ -147,7 +147,7 @@ without double-counting.
   in the same directory, CCF-R001) → `C1=FAIL` carrying the loader's own
   ambiguity message ("keep exactly one, or select with --config").
 - **FC-DOC-08**: A configured local `export_dest` cannot be traversed,
-  created, written, renamed, or cleaned up under the runtime identity →
+  created, written, protected, renamed, or cleaned up under the runtime identity →
   `C7=FAIL` with actionable storage and access guidance (RID-R006). An
   unconfigured or `s3://` destination is WARN, not FAIL.
 

@@ -341,6 +341,19 @@ interrupt() {
   rm -f "$work/watch" "$work/temp"
   extra="transfer offline alive reconnected clean"
 }
+reject_unprotected() {
+  local rc action args
+  for action in doctor startup; do
+    rc=0
+    args=(signalsctl doctor --check C7)
+    if [[ $action == startup ]]; then args=(signals); fi
+    docker run --rm --network none --group-add "$SHARED_GID" \
+    -e SIGNALS_API_TOKEN="$TOKEN" -e SIGNALS_EXPORT_ON_COLLECT=true -e SIGNALS_EXPORT_DEST=/inbox \
+    -v "$1:/inbox" "$CANDIDATE_IMAGE_DIGEST" "${args[@]}" >"$out/smb-protect-$2-$action.log" 2>&1 || rc=$?
+    [[ $rc == 1 ]]
+    grep -F "Signals cannot protect new files in /inbox" "$out/smb-protect-$2-$action.log"
+  done
+}
 run_case() {
   local name=$1 mask=$2 root=$3 source_dir=$4 read_dir=$5 fs=$6 expected_owner=$7 expected_uid=$8
   local request snapshot sum server_sum presented reader_view mode group owner checks before mounted original_mounts gid
@@ -375,17 +388,13 @@ run_case() {
   if [[ $name == smb-interrupt ]]; then
     # On the recipient mount our process can create but is not the
     # presented owner. Both probes must catch the protection failure.
-    local rc action args
-    for action in doctor startup; do
-      rc=0
-      args=(signalsctl doctor --check C7)
-      if [[ $action == startup ]]; then args=(signals); fi
-      docker run --rm --network none --group-add "$SHARED_GID" \
-        -e SIGNALS_API_TOKEN="$TOKEN" -e SIGNALS_EXPORT_ON_COLLECT=true -e SIGNALS_EXPORT_DEST=/inbox \
-        -v "$read_dir:/inbox" "$CANDIDATE_IMAGE_DIGEST" "${args[@]}" >"$out/smb-protect-$action.log" 2>&1 || rc=$?
-      [[ $rc == 1 ]]
-      grep -F "Signals cannot protect new files in /inbox" "$out/smb-protect-$action.log"
-    done
+    reject_unprotected "$read_dir" owner
+    # A second client presents an excessively broad fixed file mode.
+    # Keep the server policy intact and the mount private to the writer.
+    sudo timeout 45 mount -t cifs //localhost/g5share /mnt/g5-volume \
+      -o "credentials=$work/$account,uid=$SIGNALS_UID,${opts/file_mode=0640,dir_mode=0770/file_mode=0660,dir_mode=0700}"
+    reject_unprotected /mnt/g5-volume mode
+    sudo timeout 45 umount /mnt/g5-volume
     extra+=" protect_denial"
   fi
   python3 - "$name" "$fs" "$request" "$snapshot" "$sum" "$server_sum" "$mode" "$fault_request" "$fault_snapshot" \
