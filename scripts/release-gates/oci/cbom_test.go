@@ -13,6 +13,33 @@ import (
 	"testing"
 )
 
+// Helm writes OCI manifests with an optional top-level media type.
+func chartManifest(chart []byte) []byte {
+	return []byte(fmt.Sprintf(`{"schemaVersion":2,"config":{"mediaType":"application/vnd.cncf.helm.config.v1+json","digest":"sha256:%s","size":2},"layers":[{"mediaType":"application/vnd.cncf.helm.chart.content.v1.tar+gzip","size":%d,"digest":"sha256:%s"}]}`, hexDigest([]byte("{}")), len(chart), hexDigest(chart)))
+}
+
+func TestHelmManifest(t *testing.T) {
+	chart := []byte("archive")
+	raw := string(chartManifest(chart))
+	withType := func(s string) string { return `{"mediaType":"` + s + `",` + raw[1:] }
+	for name, tc := range map[string]struct {
+		input string
+		want  bool
+	}{
+		"omitted":            {raw, true},
+		"explicit":           {withType("application/vnd.oci.image.manifest.v1+json"), true},
+		"wrong":              {withType("application/vnd.oci.image.index.v1+json"), false},
+		"wrong config":       {strings.Replace(raw, "helm.config", "other.config", 1), false},
+		"invalid descriptor": {strings.Replace(raw, `"size":2`, `"size":0`, 1), false},
+		"wrong layer":        {strings.Replace(raw, "helm.chart", "other.chart", 1), false},
+	} {
+		b := []byte(tc.input)
+		if got := checkChart(b, "sha256:"+hexDigest(b), chart) == nil; got != tc.want {
+			t.Errorf("%s: accepted=%t", name, got)
+		}
+	}
+}
+
 func TestCBOMInputs(t *testing.T) {
 	files := map[string][]byte{"config.yaml": []byte("test")}
 	good := hexDigest(files["config.yaml"]) + "  config.yaml\n"
@@ -143,7 +170,7 @@ func main(){fmt.Println(tls.CipherSuites(),ed25519.Sign(nil,nil),sha256.Sum256(n
 	}
 	put(t, dist, "SHA256SUMS", []byte(sums.String()))
 	put(t, dist, "sbom.spdx.json", []byte(validSPDX))
-	manifest := []byte(fmt.Sprintf(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[{"mediaType":"application/vnd.cncf.helm.chart.content.v1.tar+gzip","size":%d,"digest":"sha256:%s"}]}`, len(chart), hexDigest(chart)))
+	manifest := chartManifest(chart)
 	chartDigest := "sha256:" + hexDigest(manifest)
 	if checkChart(manifest, chartDigest, []byte("drift")) == nil {
 		t.Fatal("wrong chart payload")

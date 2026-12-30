@@ -58,6 +58,10 @@ func loopback(t *testing.T, dir, sum string) string {
 				t.Error(err)
 			}
 			media = m.MediaType
+			if media == "" {
+				// Helm can supply the type via HTTP only.
+				media = v1.MediaTypeImageManifest
+			}
 		}
 		w.Header().Set("Content-Type", media)
 		w.Header().Set("Docker-Content-Digest", key)

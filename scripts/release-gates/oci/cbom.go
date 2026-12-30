@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"encoding/json"
 	"fmt"
+	"github.com/opencontainers/image-spec/schema"
 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"io"
 	"maps"
@@ -39,7 +40,10 @@ func verifyChecksums(data []byte, files map[string][]byte, prefix string) error 
 
 func checkChart(manifest []byte, sum string, chart []byte) error {
 	var m v1.Manifest
-	if "sha256:"+hexDigest(manifest) != sum || json.Unmarshal(manifest, &m) != nil || m.SchemaVersion != 2 || m.MediaType != v1.MediaTypeImageManifest || len(m.Layers) != 1 {
+	if "sha256:"+hexDigest(manifest) != sum || decode(manifest, schema.ValidatorMediaTypeManifest, &m) != nil || m.SchemaVersion != 2 ||
+		(m.MediaType != "" && m.MediaType != v1.MediaTypeImageManifest) || len(m.Layers) != 1 ||
+		m.Config.MediaType != "application/vnd.cncf.helm.config.v1+json" ||
+		m.Config.Size <= 0 || !sha.MatchString(m.Config.Digest.String()) {
 		return fmt.Errorf("invalid Helm OCI manifest")
 	}
 	layer := m.Layers[0]
