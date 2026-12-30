@@ -146,7 +146,8 @@ spec:
     spec:
       automountServiceAccountToken: false
       # The pinned fixture runs as mysql throughout. The Secret is mounted
-      # as individual files, with no certificate symlinks or mode changes.
+      # as individual files under the server configuration tree. Hosted
+      # Linux can confine mysqld separately from the client shell.
       securityContext: { runAsNonRoot: true, runAsUser: 999, runAsGroup: 999, fsGroup: 999 }
       volumes:
         - name: tls
@@ -156,11 +157,11 @@ spec:
       containers:
         - name: mysql
           image: mysql@sha256:76f0358884cb92d9a086d24e5671c38048d3fef40f2588703d73eb55392d6b69
-          args: ["--ssl-ca=/tls/ca.crt", "--ssl-cert=/tls/server.crt", "--ssl-key=/tls/server.key", "--require-secure-transport=ON"]
+          args: ["--ssl-ca=/etc/mysql/tls/ca.crt", "--ssl-cert=/etc/mysql/tls/server.crt", "--ssl-key=/etc/mysql/tls/server.key", "--require-secure-transport=ON"]
           volumeMounts:
-            - { name: tls, subPath: ca.crt, mountPath: /tls/ca.crt, readOnly: true }
-            - { name: tls, subPath: server.crt, mountPath: /tls/server.crt, readOnly: true }
-            - { name: tls, subPath: server.key, mountPath: /tls/server.key, readOnly: true }
+            - { name: tls, subPath: ca.crt, mountPath: /etc/mysql/tls/ca.crt, readOnly: true }
+            - { name: tls, subPath: server.crt, mountPath: /etc/mysql/tls/server.crt, readOnly: true }
+            - { name: tls, subPath: server.key, mountPath: /etc/mysql/tls/server.key, readOnly: true }
             - { name: mysql-data, mountPath: /var/lib/mysql }
           env:
             - { name: MYSQL_ROOT_PASSWORD, valueFrom: { secretKeyRef: { name: fixture-admin, key: my } } }
@@ -208,22 +209,25 @@ mypod="$(kubectl -n "$ns" get pod -l app=mysql -o jsonpath='{.items[0].metadata.
 mysql_admin() {
   # shellcheck disable=SC2016
   kubectl -n "$ns" exec -i "$mypod" -c mysql -- sh -ec '
-    for file in /tls/server.crt /tls/ca.crt /tls/server.key; do
+    for file in /etc/mysql/tls/server.crt /etc/mysql/tls/ca.crt /etc/mysql/tls/server.key; do
       test -r "$file" || { echo "Unreadable fixture file $file" >&2; exit 1; }
     done
     MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot --protocol=TCP -h127.0.0.1 -P3306 \
-      --connect-timeout=3 --ssl-mode=VERIFY_CA --ssl-ca=/tls/ca.crt --batch --skip-column-names'
+      --connect-timeout=3 --ssl-mode=VERIFY_CA --ssl-ca=/etc/mysql/tls/ca.crt --batch --skip-column-names'
 }
 ready=0
 for _ in $(seq 1 40); do
   if [[ $(mysql_admin <<<"SELECT 1" 2>"$work/mysql-readiness") == 1 ]]; then
     ready=1; break
   fi
+  # A running TCP server without TLS cannot become a valid fixture.
+  if grep -Fq "server doesn't support it" "$work/mysql-readiness"; then break; fi
   sleep 5
 done
 if [[ $ready != 1 ]]; then
   echo "FAIL: authenticated MySQL TLS query did not succeed"
   tail -5 "$work/mysql-readiness"
+  kubectl -n "$ns" exec "$mypod" -c mysql -- cat /proc/1/attr/current || true
   kubectl -n "$ns" logs "$mypod" -c mysql --tail=40 || true
   exit 1
 fi
