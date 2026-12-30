@@ -1,0 +1,63 @@
+# Fail-against-historical demonstration (#897).
+#
+# The acceptance contract requires each reviewer test to demonstrate BOTH
+# halves: FAIL against the defective historical artifact, PASS against the
+# candidate. This dispatch runs the vendored reviewer scripts verbatim against
+# both images and records the demonstration (job summary + log artifact) for
+# reviewer/MATRIX.md. It is a demonstration recorder, not a merge or release
+# gate: qualification gating stays in qualify-candidate.yml, pre-merge gating
+# in ci.yml.
+#
+# Legs are limited to reviewer scripts runnable without external provisioning
+# (g1 today). Private candidate-registry refs are out of scope — pass
+# ghcr-pullable refs (the published historical betas are public).
+name: Acceptance regression (fail-against-historical)
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_image:
+        description: "Candidate image ref/digest (must PASS every leg)"
+        required: true
+        type: string
+      historical_image:
+        description: "Defective historical artifact (must FAIL every leg)"
+        required: false
+        default: "ghcr.io/elevarq/signals:2.0.0-beta.3"
+        type: string
+      legs:
+        description: "Comma-separated reviewer legs (supported: g1)"
+        required: false
+        default: "g1"
+        type: string
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  demonstrate:
+    name: FAIL(historical) -> PASS(candidate)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Authenticate GHCR (read)
+        run: echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Selftest the runner (stub-driven, fails closed)
+        run: bash scripts/release-gates/ci-infra/acceptance-regression-test.sh
+      - name: Run the demonstration
+        env:
+          HISTORICAL_IMAGE: ${{ inputs.historical_image }}
+          CANDIDATE_IMAGE: ${{ inputs.candidate_image }}
+          LEGS: ${{ inputs.legs }}
+          OUT_DIR: ${{ github.workspace }}/acceptance-regression-out
+        run: |
+          bash scripts/release-gates/ci-infra/acceptance-regression.sh
+          cat "${OUT_DIR}/summary.md" >> "${GITHUB_STEP_SUMMARY}"
+      - name: Upload demonstration record
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: acceptance-regression-${{ github.run_id }}
+          path: acceptance-regression-out/
+          if-no-files-found: error
