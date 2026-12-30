@@ -177,3 +177,27 @@ the daemon loader and the plan. Accept distinct sibling paths and the
 standard CA directory with an exchange under `/srv`.
 
 test: TestCustomerMountSeparation, TestInstallPlanCLI
+
+---
+
+### TC-CIM-12: the kit manifest is canonical, two-way, and integrity-covered (normal/invalid)
+
+**Rule:** CIM-R010
+
+**Given:** `deploy/standalone/MANIFEST` and the kit directory.
+
+**When:** the manifest guard runs in the ordinary test pyramid.
+
+**Then:** every MANIFEST entry exists in the kit directory; every
+customer-facing kit file (everything except `MANIFEST` itself and the
+allowlisted `signals-install.sh`) is a MANIFEST entry; the required customer
+documents (INSTALL.md, DATABASES.md, CONFIGURATION.md, STORAGE.md,
+config.yaml) are present; and the installer-e2e bundle assembly READS the
+MANIFEST (redirect construct, not a comment mention) with no restated file
+list anywhere — neither the copy step's brace enumeration nor the
+`sha256sum` argv, so `CHECKSUMS.txt` covers every MANIFEST member. A kit
+file missing from the MANIFEST — the beta.7 defect shape — reds CI naming
+the file.
+
+**Expected Result:** Pass on the committed tree; fail loudly on any one-way
+drift.

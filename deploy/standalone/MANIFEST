@@ -1,0 +1,14 @@
+# Canonical customer compose-kit inventory (CIM-R010, #1182).
+# Every kit bundle contains exactly these files plus a generated
+# CHECKSUMS.txt (SHA-256 per member). Assemblers READ this file — never
+# restate the list. Two-way enforced against this directory by
+# TestStandaloneKitManifest; signals-install.sh is the native-install
+# artifact (release-binaries path), deliberately not a member.
+INSTALL.md
+STORAGE.md
+DATABASES.md
+CONFIGURATION.md
+config.yaml
+compose.bind.yaml
+docker-compose.yml
+.env.example

@@ -141,6 +141,26 @@ in `.tmp`. Clean temporary files on failure.
   rule before returning the plan. Overlapping mount targets can replace
   private volumes in Compose. Validate raw names and references before
   path normalization per CCF-R004. A CA must be a readable regular file.
+- **CIM-R010** | The customer compose-kit inventory is canonical in ONE
+  place: `deploy/standalone/MANIFEST`. A kit bundle contains exactly the
+  MANIFEST members plus a generated `CHECKSUMS.txt` carrying a SHA-256 for
+  EVERY member (integrity coverage). The MANIFEST lists every
+  customer-facing file in `deploy/standalone/`, enforced two-way by the
+  test pyramid: a file added to the kit directory without a MANIFEST entry,
+  or an entry without a file, fails CI — a customer document can never
+  again be silently omitted from a bundle (#1182: v2.0.0-beta.7 shipped
+  without DATABASES.md and CONFIGURATION.md because each assembler
+  enumerated files ad hoc). `signals-install.sh` is the native-install
+  artifact distributed through the release-binaries path, not a compose-kit
+  member; it is the single allowlisted exception. Assemblers READ the
+  MANIFEST — they never restate the list, for the copy step or for
+  `CHECKSUMS.txt`. This repo's pyramid enforces the in-repo assembler
+  (installer-e2e); the published `signals-<version>.tar.gz` is assembled
+  outside this repo, where the obligation is enforced at the release
+  publication gate: the owner's bundle byte-parity verification and the
+  independent-operator checklist both compare the shipped tar's member list
+  against this MANIFEST (#1182 tracks the cross-repo assembly obligation
+  until the website repo carries its own manifest check).
 
 ## Invariants
 
