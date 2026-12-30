@@ -47,7 +47,7 @@ For each attempt the tool classifies the outcome into one of:
 | Flag / arg | Type | Default | Description |
 |------------|------|---------|-------------|
 | `<target-name>` | positional | empty (= all enabled) | Config target to test. |
-| `--config` | path | `$SIGNALS_CONFIG` or `/etc/signals/signals.yaml` | Config file location. Ignored when `--dsn` is supplied. |
+| `--config` | path | `$SIGNALS_CONFIG` or discovered (CCF-R001) | Config file location: explicit flag, else the signalsctl-level `SIGNALS_CONFIG` (the daemon reads only `--config`), else the shared CCF-R001 discovery — `/etc/signals/config.yaml`, `./config.yaml`, then the advanced `/etc/signals/signals.yaml`, `./signals.yaml` (#1178, shared `signalsctl` default). Ignored when `--dsn` is supplied. |
 | `--dsn` | string (repeatable `key=value`) | empty | Ad-hoc DSN as space-separated `host=X port=N dbname=D user=U sslmode=S [password_env=ENV \| password_file=PATH \| pgpass_file=PATH]`. Mutually exclusive with `<target-name>`. |
 | `--json` | bool | `false` | Emit a single JSON object instead of human-readable text. |
 | `--verbose` | bool | `false` | Per-phase timing (dns → tcp → tls → auth → role) and the underlying error chain. |
@@ -166,8 +166,11 @@ FAIL dev-broken   password_resolve   password_env "DEV_DB_PW" is not set
   field.
 - **FC-CONN-03**: Unknown `<target-name>` → exit 2 with a list of
   configured target names.
-- **FC-CONN-04**: Config file unreadable when no `--dsn` supplied →
-  exit 2 with the path and underlying error.
+- **FC-CONN-04**: Config file unreadable — or no config discoverable at all
+  (explicit path, `SIGNALS_CONFIG` and every CCF-R001 location empty) —
+  when no `--dsn` supplied → exit 2 with the path (or the searched
+  locations and the `--config`/`SIGNALS_CONFIG` remedy, #1178) and the
+  underlying error. A connect run that attempts nothing never exits 0.
 
 ## Configuration
 

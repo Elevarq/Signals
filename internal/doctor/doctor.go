@@ -109,6 +109,26 @@ func CheckConfigValid(configPath string) CheckResult {
 	start := time.Now()
 	result := CheckResult{ID: "C1", Name: "config_valid"}
 
+	// Resolve exactly as the daemon does (CCF-R001, #1178): an explicit path
+	// wins; otherwise discovery. Ambiguity and not-found are C1 FAILs with
+	// actionable detail (FC-DOC-09/10) — never a silent defaults-only pass.
+	resolved, resolveErr := config.ResolveConfigPath(configPath)
+	if resolveErr != nil {
+		result.Status = StatusFail
+		result.Detail = resolveErr.Error()
+		result.Duration = time.Since(start)
+		return result
+	}
+	if resolved == "" {
+		result.Status = StatusFail
+		result.Detail = fmt.Sprintf(
+			"no configuration file found: looked for %s then %s in /etc/signals and the current directory; pass --config <path> or set SIGNALS_CONFIG",
+			config.CustomerConfigBasename, config.AdvancedConfigBasename)
+		result.Duration = time.Since(start)
+		return result
+	}
+	configPath = resolved
+
 	if _, statErr := os.Stat(configPath); statErr != nil {
 		result.Status = StatusFail
 		result.Detail = fmt.Sprintf("config file not accessible at %s: %v", configPath, statErr)
@@ -518,6 +538,14 @@ func Run(ctx context.Context, configPath string, selectedIDs []string) (Report, 
 	report := Report{
 		SchemaVersion: SchemaVersion,
 		GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
+	}
+
+	// Resolve once (CCF-R001, #1178) so every check probes the same file the
+	// daemon would load. Resolution problems stay C1's to report: on
+	// ambiguity or not-found the raw path is kept and config.Load falls back
+	// identically for the other checks.
+	if resolved, resolveErr := config.ResolveConfigPath(configPath); resolveErr == nil && resolved != "" {
+		configPath = resolved
 	}
 
 	// C1: config_valid.

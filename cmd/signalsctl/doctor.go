@@ -83,17 +83,19 @@ func doctorCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVar(&configPath, "config", defaultConfigPath(), "Path to config file")
+	cmd.Flags().StringVar(&configPath, "config", defaultConfigPath(), "Path to config file (default: discovered — /etc/signals/config.yaml, ./config.yaml, then signals.yaml)")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "Emit a JSON report instead of human-readable text")
 	cmd.Flags().StringSliceVar(&checks, "check", nil, "Run only the named checks (e.g. --check=C1,C3)")
 	return cmd
 }
 
+// defaultConfigPath is the shared `--config` default for signalsctl
+// subcommands (doctor, connect). SIGNALS_CONFIG wins; the empty string
+// defers to the daemon's CCF-R001 discovery (config.ResolveConfigPath:
+// /etc/signals/config.yaml, ./config.yaml, then the advanced signals.yaml)
+// so a bare invocation works against a standard installation (#1178).
 func defaultConfigPath() string {
-	if v := os.Getenv("SIGNALS_CONFIG"); v != "" {
-		return v
-	}
-	return "/etc/signals/signals.yaml"
+	return os.Getenv("SIGNALS_CONFIG")
 }
 
 // writeJSONReport encodes the report to w. The fail-gate lives in

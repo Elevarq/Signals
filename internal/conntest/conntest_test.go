@@ -261,3 +261,19 @@ type okPasswordResolver struct{}
 func (okPasswordResolver) Resolve(context.Context, config.TargetConfig) (collector.Credential, error) {
 	return collector.Credential{Kind: collector.CredKindPassword, Password: "pw"}, nil
 }
+
+// FC-CONN-04 / TC-CONN-11 (#1178): with no --dsn and no discoverable config,
+// Run fails loudly naming the searched locations and the remedy — a connect
+// test that attempts nothing must never report success.
+func TestRun_NoDiscoverableConfigFailsLoudly(t *testing.T) {
+	t.Chdir(t.TempDir())
+	_, err := Run(context.Background(), "", "", nil, Options{})
+	if err == nil {
+		t.Fatal("Run succeeded with no configuration anywhere — must be a loud usage error, not a 0-target success")
+	}
+	for _, want := range []string{"config.yaml", "signals.yaml", "--config", "SIGNALS_CONFIG"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error must mention %q; got %q", want, err)
+		}
+	}
+}

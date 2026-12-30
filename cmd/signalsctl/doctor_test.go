@@ -84,3 +84,17 @@ func TestWriteTextReport_DoesNotExitOnFail(t *testing.T) {
 		t.Errorf("text output missing expected summary line:\n%s", out)
 	}
 }
+
+// #1178 / TC-DOC-17: the shared --config default honors SIGNALS_CONFIG and
+// otherwise defers to the daemon's discovery (empty path = discover), never
+// a hard-coded advanced-schema path.
+func TestDefaultConfigPath(t *testing.T) {
+	t.Setenv("SIGNALS_CONFIG", "/custom/path.yaml")
+	if got := defaultConfigPath(); got != "/custom/path.yaml" {
+		t.Errorf("SIGNALS_CONFIG override: got %q", got)
+	}
+	t.Setenv("SIGNALS_CONFIG", "")
+	if got := defaultConfigPath(); got != "" {
+		t.Errorf("default must be empty (= daemon discovery), got the hard-coded %q", got)
+	}
+}

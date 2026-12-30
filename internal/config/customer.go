@@ -138,6 +138,14 @@ func (d customerDatabase) hasAdvancedAuth() bool {
 		d.SSLCert != "" || d.SSLKey != ""
 }
 
+// ResolveConfigPath exposes the daemon's CCF-R001 discovery to CLI tooling
+// (signalsctl doctor/connect, #1178) so every consumer resolves the
+// configuration identically. An empty result with a nil error means no file
+// was found; a non-nil error means the discovery was ambiguous.
+func ResolveConfigPath(path string) (string, error) {
+	return resolveConfigPath(path)
+}
+
 // resolveConfigPath implements the deterministic discovery and precedence of
 // CCF-R001. An explicit path is used as-is. Otherwise discovery prefers
 // /etc/signals/config.yaml then ./config.yaml, falling back to the advanced
