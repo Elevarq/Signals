@@ -73,8 +73,8 @@ func TestPreflightExportDirWritable_NotWritable(t *testing.T) {
 	if !strings.Contains(msg, "uid") {
 		t.Fatalf("error should name the uid, got: %v", err)
 	}
-	if !strings.Contains(msg, "fsGroup") {
-		t.Fatalf("error should name the K8s fsGroup remedy, got: %v", err)
+	if !strings.Contains(msg, "read-write") || strings.Contains(msg, "chown") {
+		t.Fatalf("error should explain how to check the mount safely, got: %v", err)
 	}
 
 	// No leftover probe file must remain in the directory. The dir is mode

@@ -45,7 +45,7 @@ import sys
 # The decision cannot select its own minimum. The mandatory CI regression
 # checks these expectations against qualify-candidate.yml and the real CLI.
 MANDATORY = ("G1", "G2", "G3", "G4", "G5", "G6", "G6_PVC", "G_HELM_HET", "G_CLEANROOM")
-CONTRACT = "2"
+CONTRACT = "3"
 
 
 def _gate_problems(decision):

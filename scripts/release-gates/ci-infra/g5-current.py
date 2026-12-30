@@ -1,20 +1,40 @@
 """Match one explicitly requested G5 cycle to an archive as the consumer."""
 import argparse
 import json
+import re
+import hashlib
 from pathlib import Path
 import sys
 import zipfile
 
 
-def doctor(report, uid):
+def doctor(report, uid, gid, denied=False):
     checks = report.get("checks", [])
-    if not uid.isdecimal() or int(uid) == 0 or len(checks) != 1:
+    if not all(x.isdecimal() and int(x) > 0 for x in (uid, gid)) or len(checks) != 1:
         raise ValueError("G5 requires one non-root C7 result")
     result = checks[0]
+    detail = result.get("detail", "")
     if (result.get("id") != "C7" or result.get("name") != "export_dest_writable" or
-            result.get("status") != "ok" or
-            not result.get("detail", "").startswith(f"/inbox writable (uid={uid} gid={uid})")):
-        raise ValueError("G5 C7 failed or checked the wrong destination or identity")
+            result.get("status") != ("fail" if denied else "ok") or
+            not re.search(rf"\buid={uid} gid={gid}\b", detail) or
+            not re.search(r"(?<!\S)/inbox(?=\s)", detail) or
+            (denied and "permission denied" not in detail.lower()) or
+            (not denied and not detail.startswith("/inbox writable "))):
+        raise ValueError("G5 C7 has wrong status, cause, path or identity")
+
+
+def signed(path, expected):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    with zipfile.ZipFile(path) as z:
+        raw = z.read("manifest.json")
+        manifest = json.loads(raw)
+        sig = bytes.fromhex(z.read("manifest.json.sig").decode())
+        Ed25519PublicKey.from_public_bytes(bytes.fromhex(expected)).verify(sig, raw)
+        files = manifest["files"]
+        if (manifest["public_key"] != expected or manifest["signature_alg"] != "ed25519" or
+                sorted(z.namelist()) != sorted([*files, "manifest.json", "manifest.json.sig"]) or
+                any(hashlib.sha256(z.read(k)).hexdigest() != v for k, v in files.items())):
+            raise ValueError("invalid signed archive")
 
 
 def completion(log, request):
@@ -44,7 +64,7 @@ def find_export(directory, snapshot):
                 continue
             meta = json.loads(archive.read("metadata.json"))
             identity = dict(host="g5-pg", port=5432, dbname="postgres", username="signals_ro")
-            if (meta.get("collection_status") != "ok" or meta["target_name"] != "g5-target" or
+            if (meta.get("snapshot_count") != 1 or meta.get("collection_status") != "ok" or meta["target_name"] != "g5-target" or
                     meta["engine"] != "postgresql" or meta["target_identity"] != identity or
                     snap["target_identity"] != identity):
                 raise ValueError("G5 archive has wrong target, engine or collection status")
@@ -64,15 +84,19 @@ def find_export(directory, snapshot):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--doctor":
-        doctor(json.load(sys.stdin), sys.argv[2])
+    if sys.argv[1] == "--doctor":
+        doctor(json.load(sys.stdin), sys.argv[2], sys.argv[3], len(sys.argv) == 5)
         sys.exit(0)
     parser = argparse.ArgumentParser()
     parser.add_argument("request")
-    parser.add_argument("directory", type=Path)
+    parser.add_argument("directory", type=Path, nargs="?")
+    parser.add_argument("key", nargs="?")
     args = parser.parse_args()
     sid = completion(sys.stdin, args.request)
-    if sid:
+    if sid and not args.directory:
+        print(sid)
+    elif sid:
         found = find_export(args.directory, sid)
         if found:
-            print(found)
+            signed(found, args.key)
+            print(sid, found.name)

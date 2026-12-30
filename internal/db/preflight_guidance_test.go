@@ -46,9 +46,9 @@ func TestPreflightGuidance_NamesRuntimeIdentityAndShareGroup(t *testing.T) {
 		if !strings.Contains(msg, uidToken) {
 			t.Errorf("%s guidance must name the ACTUAL runtime identity (%q), got: %s", name, uidToken, msg)
 		}
-		// The share-group remedy is the primary fix of the #1014 contract.
-		if !strings.Contains(msg, "group") {
-			t.Errorf("%s guidance must offer the share-group remedy, got: %s", name, msg)
+		// Keep operator guidance independent of numeric settings.
+		if !strings.Contains(msg, "read-write") || strings.Contains(msg, "chown") || strings.Contains(msg, "chmod") {
+			t.Errorf("%s guidance must offer safe access guidance, got: %s", name, msg)
 		}
 		// Never a literal default uid: the guidance must be derived from the
 		// process identity, so "10001" may appear only when that IS the

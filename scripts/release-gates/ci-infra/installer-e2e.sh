@@ -52,7 +52,7 @@
 #     clean collections for all 4 targets, ZIP 0640 group 2000, cross-uid
 #     consumer read via group_add only.
 #   TC-RID-E2E-CustomIdentity — the WHOLE install flow at CUSTOM knobs
-#     (SIGNALS_UID=4242 SIGNALS_GID=4242 ELEVARQ_SHARE_GID=7700, RID-R002/
+#     (SIGNALS_UID=4242 SIGNALS_GID=4250 ELEVARQ_SHARE_GID=7700, RID-R002/
 #     R005/R007). Storage starts UNPREPARED; the ONLY preparation is the
 #     DOCUMENTED new-directory procedure (install -d -m 2770 -g <share-gid>).
 #     No [TEST-INFRA] chown/chmod of the exchange — the docs are the literal
@@ -166,7 +166,7 @@ readonly SHARE_GID="2000"
 # that exist NOWHERE in the image or defaults — proving RID-R002/R007 at
 # non-default values. The consumer uid is a third, unrelated identity.
 readonly CUSTOM_UID="4242"
-readonly CUSTOM_GID="4242"
+readonly CUSTOM_GID="4250"
 readonly CUSTOM_SHARE_GID="7700"
 readonly CONSUMER_UID="12345"
 # The fixture "customer service account" that owns the PRE-EXISTING storage
@@ -1342,10 +1342,15 @@ EOF
   plain_provision_credential mysql-reporting "${PW_MYSQL}"
   plain_provision_credential pg-legacy "${PW_PGL}"
 
+  # Test private source modes without letting init modify them.
+  chmod 600 "${PLAIN_DIR}/config.yaml" "${PLAIN_DIR}/ca/db-ca.pem"
+  chmod 700 "${PLAIN_DIR}/ca"
   # The DOCUMENTED administrative init one-shot IS the storage setup.
   local t="${TSCRIPT_DIR}/tc-rid-plain-init.log"
   plain_compose --profile init run --rm exchange-init >"${t}" 2>&1 \
     || { sed 's/^/  | /' "${t}"; die "TC-RID-PLAIN: exchange-init one-shot failed"; }
+  assert_eq "$(stat -c %a "${PLAIN_DIR}/config.yaml")" "600" "config source unchanged"
+  assert_eq "$(stat -c %a "${PLAIN_DIR}/ca/db-ca.pem")" "600" "CA source unchanged"
   assert_grep "BIND-UNCHANGED" "${t}" "TC-RID-PLAIN: exchange-init reports BIND-UNCHANGED"
   assert_eq "$(stat -c '%u:%g:%a' "${PLAIN_EXCHANGE}")" "${bind_before}" "TC-RID-PLAIN: init preserved bind ownership and mode"
   assert_eq "$(stat -c '%g:%a' "${PLAIN_EXCHANGE}")" "${SHARE_GID}:2770" \
@@ -1364,6 +1369,7 @@ EOF
     "TC-RID-PLAIN: re-run touched NO existing data (test-before-set is idempotent)"
   rm -f "${PLAIN_EXCHANGE}/marker.txt"
 
+  plain_compose run --rm --no-deps signals signalsctl doctor --check C1,C7
   # Expand in the selected runtime container.
   # shellcheck disable=SC2016
   plain_compose run --rm --no-deps signals sh -ec 'f=$(mktemp /srv/signals/exchange/.probe.XXXXXX); rm "$f"'

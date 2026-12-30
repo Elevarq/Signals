@@ -104,99 +104,17 @@ else
   bad "G5 hard-depends on setfacl (should detect capability + assert the access outcome)"
 fi
 
-# RID-R009 (#1039): remote-storage identity / denial / interruption legs.
-# Behavioral verdicts run in the qualification G5 job; these guards pin the
-# legs' presence, their helper bodies' load-bearing assertions, and the
-# bounded-execution contract — leg-scoped and body-scoped so a no-op helper
-# or stray string elsewhere in the file cannot satisfy them.
-fn_body() { awk "/^$1\(\)/,/^}/" "$ps"; }
-
-# Custom identity: the FULL real-export assertion path runs under a remapped
-# NON-default uid on both backends (exact invocations, not substrings).
-if grep -q 'signals_export_onto /mnt/g5-nfs nfs-custom 077' "$ps" \
-   && grep -q 'signals_export_onto /mnt/g5-smb smb-custom 077' "$ps"; then
-  ok "G5 custom-identity legs run the full real-export path on NFS+SMB (RID-R009)"
-else
-  bad "G5 custom-identity legs missing or not using signals_export_onto (RID-R009)"
+# RID-R009. The mandatory job also executes the complete script against a
+# locally built digest on disposable Linux. Offline controls test rejection.
+for required in nfs-custom smb-custom nfs-denial smb-denial nfs-interrupt smb-interrupt; do
+  if grep -qw "$required" <<<"$code"; then ok "$required wired"; else bad "$required missing"; fi
+done
+if grep -q 'umount -l' <<<"$code" || grep -q 'username=root' <<<"$code"; then
+  bad "unsafe reconnect or privileged storage account"
 fi
-# The candidate always runs as its IMAGE identity (candidate-runtime
-# invariant: no --user); the SELECTED identity is exercised through the
-# backend mapping, and the delivered artifact's ownership must prove it.
-rbody="$(fn_body nfs_remap)"
-if grep -q 'nfs_remap "${CUSTOM_UID}"' "$ps" && grep -q 'anonuid=${anonuid}' <<< "$rbody" \
-   && grep -qE 'uid=\$\{CUSTOM_UID\},' "$ps" \
-   && grep -qc "stat -c '%u'" "$ps" >/dev/null && [ "$(grep -c 'CUSTOM_UID' "$ps")" -ge 6 ] \
-   && grep -q 'not owned by the selected identity' "$ps"; then
-  ok "G5 custom legs remap the backend (NFS squash + CIFS uid=) and assert mapped artifact ownership == selected identity (RID-R009)"
-else
-  bad "G5 custom legs do not remap + assert the mapped identity outcome (RID-R009)"
-fi
-
-# Denial: exact invocations on both backends; helper body must run the real
-# container as the selected identity, assert C7 reports the denial, and
-# assert NO ZIP publishes on the backend.
-if grep -q 'signals_export_denied /mnt/g5-nfs nfs-denial' "$ps" \
-   && grep -q 'signals_export_denied /mnt/g5-smb smb-denial' "$ps"; then
-  ok "G5 denial legs invoked on NFS+SMB (RID-R009)"
-else
-  bad "G5 denial legs missing (RID-R009)"
-fi
-dbody="$(fn_body signals_export_denied)"
-if grep -q 'doctor --check C7' <<< "$dbody" && grep -q 'SIGNALS_UID' <<< "$dbody" \
-   && grep -qE "name ['\"]?[*]\.zip" <<< "$dbody" && grep -qi 'publish' <<< "$dbody" \
-   && grep -q 'docker run' <<< "$dbody"; then
-  ok "G5 denial helper asserts C7-for-the-identity + no published ZIP via a real container (RID-R009)"
-else
-  bad "G5 denial helper body lacks the C7/identity/no-ZIP/container assertions (RID-R009)"
-fi
-
-# Interruption: exact invocations; body must bound every probe with timeout,
-# assert on the SERVER-SIDE export root, check daemon liveness, forbid a new
-# valid ZIP during the outage, and re-run the FULL collect assertions after
-# the server returns.
-if grep -q 'signals_export_interrupted' "$ps" \
-   && grep -qE 'signals_export_interrupted .*nfs-interrupt' "$ps" \
-   && grep -qE 'signals_export_interrupted .*smb-interrupt' "$ps"; then
-  ok "G5 interruption legs invoked on NFS+SMB (RID-R009)"
-else
-  bad "G5 interruption legs missing (RID-R009)"
-fi
-ibody="$(fn_body signals_export_interrupted)"
-if grep -qE 'timeout [0-9]+' <<< "$ibody" && grep -q 'srv_root' <<< "$ibody" \
-   && grep -qE "name ['\"]?[*]\.zip" <<< "$ibody" && grep -q 'State.Running' <<< "$ibody" \
-   && grep -q 'g5_collect_assert' <<< "$ibody"; then
-  ok "G5 interruption helper: bounded probes, server-side outage assertions, liveness, full recovery assertions (RID-R009)"
-else
-  bad "G5 interruption helper body lacks bounded/server-side/liveness/recovery assertions (RID-R009)"
-fi
-# The interruption mounts themselves must be bounded (no hard-mount D-state).
-if grep -qE 'nfs_remap [^|]*soft,timeo' "$ps" && grep -qE ',soft,echo_interval' "$ps"; then
-  ok "G5 interruption legs use soft/timeout mount options (bounded; no hard-mount hang) (RID-R009)"
-else
-  bad "G5 interruption legs lack soft/timeout mount options (hard-mount D-state hang risk) (RID-R009)"
-fi
-# The shared full-assertion helper must exist and be used by the DEFAULT path
-# too (recovery runs the same assertions, not a weaker copy).
-obody="$(fn_body signals_export_onto)"
-if grep -q 'g5_collect_assert' <<< "$obody" && [ -n "$(fn_body g5_collect_assert)" ]; then
-  ok "G5 recovery reuses the default legs' full collect assertions (g5_collect_assert) (RID-R009)"
-else
-  bad "G5 recovery does not share the default full-assertion path (RID-R009)"
-fi
-
-# Evidence must record the extended backend list.
-if grep -q 'nfs-custom,nfs-denial,nfs-interrupt,smb-custom,smb-denial,smb-interrupt' "$ps"; then
-  ok "G5 evidence records the remote identity/denial/interruption backends (RID-R009)"
-else
-  bad "G5 evidence does not record the new remote legs (RID-R009)"
-fi
-# Never weaken: the original default legs must remain intact.
-if grep -q 'signals_export_onto /mnt/g5-nfs nfs 077' "$ps" && grep -q 'signals_export_onto /mnt/g5-smb smb 077' "$ps"; then
-  ok "G5 default NFS/SMB export legs unchanged (no weakening)"
-else
-  bad "G5 default NFS/SMB export legs were altered (RID-R009 forbids weakening)"
-fi
-
+for command in 'docker volume create' 'findmnt' 'g5_collect_assert' 'timeout' 'sha256sum' 'doctor --check C7'; do
+  if grep -q "$command" <<<"$code"; then ok "$command present"; else bad "missing $command"; fi
+done
 bash "$here/candidate-runtime-test.sh" || bad "private candidate runtime checks failed"
 python3 "$here/g5-current-test.py" || bad "G5 request-to-ZIP rejection checks failed"
 

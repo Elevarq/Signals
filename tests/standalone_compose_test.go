@@ -100,6 +100,11 @@ func TestStandaloneComposeInitIsProfileGatedOneShot(t *testing.T) {
 	if svc.Restart != "no" {
 		t.Errorf("exchange-init MUST be one-shot (restart: \"no\"), got %q", svc.Restart)
 	}
+	for _, src := range []string{"./config.yaml:/input/config.yaml:ro", "./ca:/input/ca:ro", "signals-config:/provision/config"} {
+		if !strings.Contains(strings.Join(svc.Volumes, " "), src) {
+			t.Errorf("init missing %s", src)
+		}
+	}
 	sig := cf.Services["signals"]
 	if svc.Image != sig.Image {
 		t.Errorf("exchange-init MUST run the SAME pinned image as the signals service (got %q vs %q)", svc.Image, sig.Image)
@@ -129,8 +134,7 @@ func TestStandaloneComposeMountsAndPorts(t *testing.T) {
 	cf := loadStandaloneCompose(t)
 	svc := cf.Services["signals"]
 	wantRO := []string{
-		"./config.yaml:/etc/signals/config.yaml:ro",
-		"./ca:/etc/signals/ca:ro",
+		"signals-config:/etc/signals:ro",
 		"./credentials:/run/signals/credentials:ro",
 	}
 	for _, want := range wantRO {
@@ -211,6 +215,14 @@ func TestStandaloneInstallInputs(t *testing.T) {
 		return string(data)
 	}
 	guide := read("INSTALL.md")
+	for _, bad := range []string{"UID", "GID", "10001", "23001", "chown", "chmod", "chgrp", "setfacl"} {
+		if strings.Contains(guide+read(".env.example"), bad) {
+			t.Errorf("standard path requires identity knowledge: %s", bad)
+		}
+	}
+	if !strings.Contains(guide, "signalsctl doctor") {
+		t.Error("missing preflight")
+	}
 	if lines := strings.Count(guide, "\n"); lines > 100 {
 		t.Errorf("standard installation has %d lines", lines)
 	}

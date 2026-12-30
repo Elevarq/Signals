@@ -102,12 +102,14 @@ func TestCheckExportDestWritable_NonWritableFailsWithRemedy(t *testing.T) {
 	}
 	// Remediation must cover the real shared-storage backends, not only
 	// chown/fsGroup: local group, NFS, SMB/CIFS, and ACLs.
-	for _, want := range []string{"chown", "fsGroup", "NFS", "SMB", "setfacl", "group"} {
+	for _, want := range []string{dest, "storage", "NFS", "SMB", "read-write", "rename", "uid=", "gid="} {
 		if !strings.Contains(r.Detail, want) {
 			t.Errorf("FAIL remedy missing %q: %q", want, r.Detail)
 		}
 	}
-	if strings.Contains(r.Detail, "0777") && !strings.Contains(r.Detail, "Never use 0777") {
-		t.Errorf("remedy must not suggest 0777: %q", r.Detail)
+	for _, cmd := range []string{"chmod", "chown", "chgrp", "setfacl", "0777", "anonuid"} {
+		if strings.Contains(r.Detail, cmd) {
+			t.Errorf("unexpected permission prescription %s", cmd)
+		}
 	}
 }

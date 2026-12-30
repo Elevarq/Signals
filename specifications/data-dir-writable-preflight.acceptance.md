@@ -122,8 +122,8 @@ current uid (the shipped non-root posture over a root-owned bind mount).
 
 **Then:**
 - It returns a non-nil error.
-- The message contains "not writable", names the "uid", and names the K8s
-  "fsGroup" remedy.
+- The message contains "not writable", names the "uid", and describes the storage access
+  check without permission commands.
 - No `.signals-export-writecheck-*` probe file is left behind.
 
 **Test:** `TestPreflightExportDirWritable_NotWritable`

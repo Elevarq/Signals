@@ -47,37 +47,24 @@ func CheckExportDestWritable(dest string, isS3 bool) CheckResult {
 		return r
 	}
 
+	const remedy = "Check that the intended storage is mounted read-write. Ask the storage administrator to verify Signals can create, rename and remove files and the recipient can read them. For NFS check server access rules. For SMB check the account used to connect. Run Doctor again."
+
 	fail := func(format string, args ...any) CheckResult {
 		r.Status = StatusFail
-		r.Detail = fmt.Sprintf(format, args...)
+		r.Detail = fmt.Sprintf(format, args...) + ". " + remedy
 		r.Duration = time.Since(start)
 		return r
 	}
 
-	// Backend-specific remediation — not only chown/fsGroup. The export
-	// destination is commonly a shared mount with its own ownership semantics.
-	// RID-R006 (#1036): the primary fix is the share-group model (one
-	// configurable group, setgid 2770 exchange dir, membership via group_add);
-	// every value below is the ACTUAL runtime identity, never a literal uid.
-	remedy := fmt.Sprintf("make %s writable by the Signals runtime identity (%s) — "+
-		"share group (preferred): `chgrp <share-gid> %s && chmod 2770 %s` and run Signals "+
-		"and consumers with that supplementary group (group_add); local/bind alternative: `chown %d %s`; "+
-		"NFS: export with a matching uid or `all_squash,anonuid=%d,anongid=%d` (no_root_squash is NOT required); "+
-		"SMB/CIFS: mount with `uid=%d,gid=<share-gid>,file_mode=0640,dir_mode=0770`; "+
-		"ACLs: `setfacl -m u:%d:rwx %s` (and a default ACL for new files); "+
-		"Kubernetes: set `securityContext.fsGroup`. Never use 0777.",
-		dest, ident, dest, dest, os.Getuid(), dest,
-		os.Getuid(), os.Getgid(), os.Getuid(), os.Getuid(), dest)
-
 	// Traverse / self-provision.
 	if err := db.EnsureExportDir(dest); err != nil {
-		return fail("export_dest %s could not be created by %s: %v — %s", dest, ident, err, remedy)
+		return fail("Signals could not open or create the export folder %s (%s): %v", dest, ident, err)
 	}
 
 	// Create + write a probe.
 	probe, err := os.CreateTemp(dest, ".signals-doctor-export-*")
 	if err != nil {
-		return fail("export_dest %s is not writable by %s: %v — %s", dest, ident, err, remedy)
+		return fail("The export folder %s is not writable by Signals (%s): %v", dest, ident, err)
 	}
 	probePath := probe.Name()
 	if _, err := probe.WriteString("signals-doctor-probe"); err != nil {

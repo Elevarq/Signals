@@ -19,23 +19,60 @@ class G5(unittest.TestCase):
         validate = check["doctor"]
         c7 = dict(id="C7", name="export_dest_writable", status="ok",
                   detail="/inbox writable (uid=10001 gid=10001) dev=9 — traverse/create/write/rename/remove OK")
-        validate({"checks": [c7]}, "10001")
+        validate({"checks": [c7]}, "10001", "10001")
+        denied = dict(c7, status="fail", detail="export_dest /inbox is not writable by uid=10001 gid=47: permission denied")
+        validate({"checks":[denied]}, "10001", "47", denied=True)
+        for bad in [c7, dict(denied, status="warn"), dict(denied, detail="uid=10001"),
+                    dict(denied, detail=denied["detail"].replace("/inbox","/data")),
+                    dict(denied, detail=denied["detail"].replace("gid=47","gid=470"))]:
+            with self.assertRaises(ValueError):
+                validate({"checks":[bad]}, "10001", "47", denied=True)
         for changes in (dict(id="C2"), dict(name="store_writable"), dict(status="warn"),
                         dict(status="fail"), dict(detail="other destination"),
                         dict(detail=c7["detail"].replace("10001", "0"))):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
-                validate({"checks": [{**c7, **changes}]}, "10001")
+                validate({"checks": [{**c7, **changes}]}, "10001", "10001")
         for entries in ([], [c7, c7]):
             with self.assertRaises(ValueError):
-                validate({"checks": entries}, "10001")
+                validate({"checks": entries}, "10001", "10001")
 
     def test_storage_legs(self):
         script = Path(__file__).with_name("provision-storage.sh").read_text()
         self.assertIn("signalsctl doctor --check C7 --json", script)
         self.assertIn("docker volume create", script)
-        self.assertIn('signals_export_onto "$volume_view" volume 077 "$volume_name"', script)
-        self.assertIn("--backends bind-022,bind-077,volume,nfs,smb", script)
-        self.assertIn("doctor_c7_ok", script)
+        self.assertNotIn('chown "${SIGNALS_UID}:${SHARED_GID}" "${dir}"', script)
+        self.assertNotIn('umount -l', script)
+        self.assertNotIn('username=root', script)
+
+    def test_receipts(self):
+        import copy
+        verify = runpy.run_path(str(Path(__file__).parent.parent / "reviewer/verify-provision-evidence.py"))["storage"]
+        cases = "bind-022 bind-077 volume nfs smb nfs-custom smb-custom nfs-denial smb-denial nfs-interrupt smb-interrupt".split()
+        records = []
+        for i, case in enumerate(cases):
+            fs = "nfs4" if case.startswith("nfs") else "cifs" if case.startswith("smb") else "local"
+            row = dict(case=case, fs=fs, writer=1001, reader=1002, request=str(i), snapshot=str(i),
+                       mode="640", group=20001, owner=23105 if case=="nfs-custom" else 1003 if fs=="cifs" else 1001,
+                       presented=23105 if case.endswith("custom") else 1001,
+                       sha256="%064x"%i, server_sha256="%064x"%i,
+                       checks=["c7","signature","read","retire","excluded","policy"])
+            if case.endswith("denial"):
+                row["checks"] += ["boot","denied_c7","revoked","absent"]
+            if case.endswith("interrupt"):
+                row["checks"] += ["transfer","offline","alive","reconnected"]
+            if case.endswith(("denial","interrupt")):
+                row.update(fault_request="f"+str(i), fault_snapshot="s"+str(i))
+            records.append(row)
+        verify(records)
+        for change in [dict(reader=1001), dict(snapshot="0"), dict(request="0"), dict(fs="local"),
+                       dict(server_sha256="0"*64), dict(checks=["c7"]), dict(fault_request="10"),dict(mode="644")]:
+            bad = copy.deepcopy(records)
+            bad[-1].update(change)
+            with self.assertRaises(ValueError):
+                verify(bad)
+        for bad in [records[:-1], records+records[:1], [], None]:
+            with self.assertRaises(ValueError):
+                verify(bad)
 
     def test_completion(self):
         complete = check["completion"]
@@ -54,7 +91,7 @@ class G5(unittest.TestCase):
                 with zipfile.ZipFile(path, "w") as z:
                     z.writestr("snapshots.ndjson", json.dumps(dict(id="snap", target_id=1, collected_at="now", target_identity=source)))
                     z.writestr("metadata.json", json.dumps(dict(target_identity=source, engine="postgresql",
-                                target_name="g5-target", collection_status="ok")))
+                                target_name="g5-target", snapshot_count=1, collection_status="ok")))
                     line = json.dumps(dict(id="r", snapshot_id="snap", status="success",
                                            target_id=target, collected_at=collected))
                     z.writestr("query_runs.ndjson", line + ("\n"+line if duplicate else ""))

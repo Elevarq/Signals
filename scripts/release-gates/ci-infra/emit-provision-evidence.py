@@ -38,6 +38,10 @@ def main(argv=None):
         "candidate_image_digest": args.digest,
         "assertions": {k: True for k in _split(args.assertions)},
     }
+    if args.gate == "G5.storage":
+        with open(os.path.join(os.path.dirname(args.out), "receipts.jsonl"), encoding="utf-8") as f:
+            doc.update(records=[json.loads(line) for line in f], contract=3,
+                       harness=os.environ["HARNESS_SHA"], run=os.environ["RUN_ID"])
     if args.backends:
         doc["backends"] = _split(args.backends)
     if args.targets:

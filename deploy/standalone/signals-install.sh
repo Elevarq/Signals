@@ -143,17 +143,17 @@ preflight_probes() {
 			-v "${ca}:${ca}:ro" "${IMAGE}" \
 			-c 'test -f "$1" && test -r "$1"' _ "${ca}" >/dev/null 2>&1; then
 			die "CA file ${ca} is not readable by the Signals runtime identity (uid ${SIGNALS_UID}).
-Fix (an administrator adjusts YOUR file; Signals never changes it): grant read, e.g. chmod o+r '${ca}'.
+Check the certificate path and ask the administrator to grant Signals read access to the public CA certificate.
 Nothing was started."
 		fi
 	done
 	ed="${SIGNALS_PLAN_EXPORT_DIRECTORY}"
-	[ -d "${ed}" ] || die "export_directory ${ed} does not exist on this host. Create it and grant the Signals runtime identity (uid ${SIGNALS_UID}, share group ${ELEVARQ_SHARE_GID}) write access, then re-run. Nothing was started."
+	[ -d "${ed}" ] || die "export_directory ${ed} does not exist on this host. Check the mount and folder path, then try again. Nothing was started."
 	if ! docker run --rm --entrypoint sh -u "${SIGNALS_UID}:${SIGNALS_GID}" --group-add "${ELEVARQ_SHARE_GID}" \
 		-v "${ed}:${ed}" "${IMAGE}" \
 		-c 'f=$(mktemp "$1/.signals-write-probe.XXXXXX") && rm -f "$f"' _ "${ed}" >/dev/null 2>&1; then
 		die "export_directory ${ed} is not writable by the Signals runtime identity (uid ${SIGNALS_UID}, share group ${ELEVARQ_SHARE_GID}).
-Fix (an administrator adjusts YOUR directory; Signals never changes it): share-group model, e.g. chgrp ${ELEVARQ_SHARE_GID} '${ed}' && chmod 2770 '${ed}' (consumers join the group too), or chown ${SIGNALS_UID} '${ed}', or grant an ACL write.
+Check the read-write mount and ask the administrator to verify Signals can create, rename and remove files here.
 Nothing was started."
 	fi
 	log "preflight OK: CA file(s) readable and ${ed} writable as uid ${SIGNALS_UID} (share group ${ELEVARQ_SHARE_GID})"

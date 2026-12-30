@@ -70,12 +70,12 @@ cat > "${EV}" <<JSON
  "assertions":{"real_export_written":true,"mode_0640":true,"consumer_read_ok":true,"no_root_no_0777":true},
  "backends":["bind-022","bind-077","nfs","smb"]}
 JSON
-expect "full g5 evidence (incl. nfs+smb) accepted" 0 --require-assertions real_export_written,mode_0640,consumer_read_ok --require-backends bind-022,nfs,smb
+expect "old four-backend G5 evidence rejected" 1 --storage --require-assertions real_export_written,mode_0640,consumer_read_ok --require-backends bind-022,nfs,smb
 # nfs/smb backend missing -> reject (the exact thing G5_NFS_SMB_WIRED used to assert)
 cat > "${EV}" <<JSON
 {"candidate_image_digest":"${DIG}","assertions":{"real_export_written":true,"mode_0640":true,"consumer_read_ok":true,"no_root_no_0777":true},"backends":["bind-022"]}
 JSON
-expect "missing nfs/smb backend REJECTED" 1 --require-assertions real_export_written --require-backends nfs,smb
+expect "missing nfs/smb backend REJECTED" 1 --storage --require-assertions real_export_written --require-backends nfs,smb
 
 # --- structural failures -----------------------------------------------------
 EV="${tmp}/absent.json"   # never created

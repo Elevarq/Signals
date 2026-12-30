@@ -1,224 +1,76 @@
 #!/usr/bin/env bash
-#
-# G5 shared-storage provisioning + ACTUAL Signals export operations (#2/#3/#4).
-#
-# For each backend (local bind, NFS, SMB/CIFS) this stands up a REAL server,
-# mounts it, then runs the CANDIDATE Signals image (as the runtime uid, against a
-# live PostgreSQL target) to perform an ACTUAL scheduled export onto the backend
-# — not a generic `printf`. It asserts: Signals wrote a snapshot ZIP as the
-# runtime uid under a hostile umask, the ZIP is group-read mode 0640 (revised
-# SAR-R002 / RID-R003, #1036), and a DIFFERENT-uid
-# consumer reads it (shared group + POSIX ACL). G5_NFS_SMB_WIRED is set by the
-# caller ONLY after the NFS and SMB real-export assertions pass here.
-#
-# #4: if kernel nfsd is unavailable on the hosted runner, falls back to userspace
-# nfs-ganesha. NFS is never silently skipped — if neither works it fails loud.
-#
-# Env: CANDIDATE_IMAGE_DIGEST (required), SHARED_GID (20001).
-# Exit 0 = bind + named volume + NFS + SMB all exercised a real Signals export with passing
-#          assertions; non-zero otherwise.
-
+# RID-R009. Only on disposable hosted Linux. Never run on a customer or shared host.
 set -euo pipefail
-
-: "${CANDIDATE_IMAGE_DIGEST:?G5 requires CANDIDATE_IMAGE_DIGEST}"
-bash "$(dirname "$0")/../validate-digest.sh" "${CANDIDATE_IMAGE_DIGEST}" image
-SIGNALS_UID="$(bash "$(dirname "$0")/candidate-runtime.sh" uid)"
-SHARED_GID="${SHARED_GID:-20001}"
-TOKEN="g5-local-only-token-abcdefghijklmnopqrstuv"
-net="g5net"
-
+[[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
+here=$(cd "$(dirname "$0")" && pwd)
+bash "$here/../validate-digest.sh" "$CANDIDATE_IMAGE_DIGEST" image
+SIGNALS_UID=$(bash "$here/candidate-runtime.sh" uid)
+SHARED_GID=20001
+CUSTOM_UID=23105
+net=g5net
+TOKEN=g5-local-only-token-abcdefghijklmnopqrstuv
+out="$GATE_DIAG_DIR/g5-storage"
+mkdir -p "$out"
+[[ ! -e "$out/receipts.jsonl" && ! -e "$out/g5-storage-evidence.json" ]]
+work=$(mktemp -d)
+CFG="$work/config"
+cname=""
+service=""
+volume=""
+# Limit every potentially blocking Docker call and restore the server before
+# diagnostics. The workflow also bounds the whole process and its teardown.
+docker() { timeout -k 5 90 docker "$@"; }
+source "$here/capture-gate-diagnostics.sh"
+source "$here/jkl-db-readiness.sh"
+cleanup() {
+  local rc=$?
+  set +e
+  if [[ -n $service ]]; then sudo timeout 90 systemctl start "$service"; fi
+  if [[ -n $cname ]]; then
+    docker kill -s CONT "$cname" >/dev/null 2>&1
+    docker logs --tail 15 "$cname" 2>&1 | redact_secrets
+  fi
+  capture_gate_diagnostics g5-storage
+  if [[ -n $cname ]]; then docker rm -fv "$cname"; fi
+  docker rm -f g5-pg >/dev/null
+  docker network rm "$net" >/dev/null
+  for d in /mnt/g5-{reader,nfs,smb,volume}; do
+    mountpoint -q "$d" && sudo timeout 30 umount "$d"
+  done
+  if [[ -n $volume ]]; then docker volume rm "$volume"; fi
+  sudo rm -f "$work/seed"
+  exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 124' TERM INT
 sudo apt-get update -qq
-sudo apt-get install -y -qq nfs-common cifs-utils acl samba >/dev/null
-
-# #942: reuse the #934 shared DB-fixture readiness/provisioning helpers so the G5
-# target is an authenticated, least-privilege role — never the postgres superuser
-# (Signals hard-refuses rolsuper). pg_isready alone does not prove the role can
-# log in, and the old target DSN used the superuser, which Signals rejects.
-# shellcheck source=scripts/release-gates/ci-infra/jkl-db-readiness.sh
-. "$(dirname "$0")/jkl-db-readiness.sh"
-
-docker network create "${net}" >/dev/null 2>&1 || true
-docker run -d --name g5-pg --network "${net}" -e POSTGRES_PASSWORD=pw postgres:17 >/dev/null
-# Prove the real server is serving (authenticated TCP), provision the least-priv
-# signals_ro monitoring role FAIL-LOUD, and prove it authenticates — BEFORE any
-# add-target. Each fails closed (set -e).
+sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nfs-common nfs-kernel-server cifs-utils acl samba python3-cryptography inotify-tools >/dev/null
+sudo groupadd -g "$SHARED_GID" signalsshare
+sudo useradd -M -N -g "$SHARED_GID" g5consumer
+sudo useradd -M -N -g "$SHARED_GID" g5writer
+reader=$(id -u g5consumer)
+smb_owner=$(id -u g5writer)
+[[ $reader != "$SIGNALS_UID" && $reader != "$CUSTOM_UID" ]]
+sudo mkdir -p /mnt/g5-{reader,nfs,smb,volume}
+docker network create "$net" >/dev/null
+docker run -d --name g5-pg --network "$net" -e POSTGRES_PASSWORD=pw postgres:17 >/dev/null
 pg_server_ready g5-pg postgres pw
 pg_provision_ro g5-pg postgres pw signals_ro pw
-pg_verify_ro    g5-pg signals_ro pw postgres
-
-sudo groupadd -g "${SHARED_GID}" signalsshare 2>/dev/null || true
-# #950: a REAL different-uid consumer that is a MEMBER of the shared group, so the
-# mandatory cross-uid read is verified via the contract's "shared group" mechanism
-# on EVERY backend regardless of whether that particular mount supports POSIX ACLs.
-# POSIX-ACL support depends on the server/protocol/filesystem/mount (NOT a blanket
-# property of NFS or CIFS): this runner's NFS mount returned setfacl "Operation not
-# supported" (run 48845963412 G5[nfs]), but another server/mount may support it —
-# so the harness DETECTS ACL capability at runtime and asserts the access OUTCOME.
-# Let the system assign a FREE uid (forcing uid 1001 collided with an existing
-# runner account -> useradd failed); FAIL LOUD if the consumer cannot be created
-# (no silent swallow), then use its real uid for the ACL grant.
-if ! id g5consumer >/dev/null 2>&1; then
-  sudo useradd -M -N -g "${SHARED_GID}" g5consumer \
-    || { echo "G5: FAIL — cannot create the cross-uid consumer account g5consumer" >&2; exit 1; }
-fi
-CONSUMER_UID="$(id -u g5consumer)"
-[ "${CONSUMER_UID}" != "${SIGNALS_UID}" ] \
-  || { echo "G5: FAIL — consumer uid ${CONSUMER_UID} equals the signals uid; not a cross-uid test" >&2; exit 1; }
-echo "G5: cross-uid consumer g5consumer uid=${CONSUMER_UID} primary-group=signalsshare(${SHARED_GID})"
-
-volume_name=""
-volume_view=""
-cleanup() {
-  if [ -n "$volume_name" ]; then
-    docker rm -f g5sig-volume >/dev/null 2>&1 || true
-    if mountpoint -q "$volume_view"; then sudo umount "$volume_view"; fi
-    docker volume rm "$volume_name" >/dev/null
-  fi
-  docker rm -f g5-pg >/dev/null 2>&1 || true
-  docker rm -f g5-ganesha >/dev/null 2>&1 || true
-  sudo umount /mnt/g5-nfs /mnt/g5-smb 2>/dev/null || true
-  if [ -n "${nfs_root:-}" ]; then sudo exportfs -u "localhost:${nfs_root}" 2>/dev/null || true; fi
-  docker network rm "${net}" >/dev/null 2>&1 || true
-  rm -f "${CFG:-}" 2>/dev/null || true
-}
-# shellcheck source=scripts/release-gates/ci-infra/capture-gate-diagnostics.sh
-. "$(dirname "$0")/capture-gate-diagnostics.sh"
-# Capture diagnostics (container logs/state, mounts, df) BEFORE teardown,
-# preserving the original exit code (#923).
-on_exit() { local rc=$?; capture_gate_diagnostics g5-storage || true; cleanup; exit "${rc}"; }
-trap on_exit EXIT
-
-# signals_export_onto: run the candidate Signals as the runtime uid, exporting a
-# REAL snapshot onto $1 (a mounted backend dir), then assert a Signals-written
-# ZIP appears (0640, share-group read) and the consumer uid can read it via
-# shared-group membership. $2 = backend name,
-# $3 = umask to impose.
-# Shared full collect-and-assert path (RID-R009): forced collect -> requested-
-# cycle ZIP on the backend -> mode 0640 + share group -> different-uid consumer
-# reads a VALID ZIP. Used by every default leg and by interruption recovery, so
-# recovery can never assert less than a normal leg.
-g5_collect_assert() {
-  local cname="$1" dir="$2" name="$3"
-  # #950: the LEAST-PRIV signals_ro target is declared in the MOUNTED config with
-  # password_env=PGPW — the product-supported credential source. candidate
-  # add-target REJECTS a DSN-embedded password (CONNECT-FC006), so registration is
-  # config-driven (the daemon registers the config target on collect), matching
-  # provision-jkl.sh and the G3 producer. Trigger a collect FAIL-LOUD so Signals
-  # produces a real export.
-  if ! docker exec "${cname}" signalsctl collect now --force >/tmp/g5-collect.log 2>&1; then
-    echo "G5[${name}]: FAIL — signalsctl collect failed:" >&2
-    sed 's/^/  collect: /' /tmp/g5-collect.log >&2 || true
-    docker rm -f "${cname}" >/dev/null 2>&1 || true
-    return 1
-  fi
-  local request checker
-  request="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["request_id"])' </tmp/g5-collect.log)"
-  [ -n "$request" ] && [ "$request" != None ] || { echo "G5: missing collect request ID" >&2; return 1; }
-  checker="$(cat "$(dirname "$0")/g5-current.py")"
-  # Verify the config-declared target actually registered (collection ran as it).
-  if ! docker exec "${cname}" signalsctl status 2>/dev/null | grep -qiE 'g5-target|signals_ro|g5-pg'; then
-    echo "G5[${name}]: FAIL — config target not registered after collect (signalsctl status)" >&2
-    docker exec "${cname}" signalsctl status >&2 2>&1 || true
-    docker rm -f "${cname}" >/dev/null 2>&1 || true
-    return 1
-  fi
-  # A startup ZIP may appear first. Only the requested cycle counts.
-  # Pass the checker over argv because g5consumer cannot traverse the CI
-  # checkout. No database credentials or logs are command arguments.
-  local zip=""
-  for _ in $(seq 1 20); do
-    zip="$(docker logs "${cname}" 2>&1 | sudo -u g5consumer python3 -c "$checker" "$request" "$dir")" ||
-      { echo "G5[$name]: invalid requested collection or unreadable archive" >&2; return 1; }
-    [ -n "$zip" ] && break
-    sleep 2
-  done
-  if [ -z "$zip" ]; then
-    echo "G5[$name]: no usable archive for collect request $request" >&2
-    return 1
-  fi
-  local mode; mode="$(sudo stat -c '%a' "${zip}")"
-  [ "${mode}" = "640" ] || { echo "G5[${name}]: FAIL — Signals export mode ${mode}, want 640 (revised SAR-R002: group-read, never world-read)" >&2; return 1; }
-  # Read the unmodified artifact as the consumer. A post-export ACL
-  # grant on the ZIP would hide a broken writer or mount.
-  [ "$(sudo stat -c '%g' "${zip}")" = "${SHARED_GID}" ] || { echo "G5[$name]: wrong handoff group" >&2; return 1; }
-  sudo -u g5consumer unzip -tq "${zip}" || { echo "G5[$name]: consumer could not read a valid ZIP" >&2; return 1; }
-  return 0
-}
-
-signals_export_onto() {
-  local dir="$1" name="$2" umsk="$3" cname="g5sig-${2}"
-  local source="${4:-$dir}"
-  sudo chown "${SIGNALS_UID}:${SHARED_GID}" "${dir}"
-  sudo chmod 2770 "${dir}"                     # pre-existing, NOT world-writable, not 777
-  docker rm -f "${cname}" >/dev/null 2>&1 || true
-  echo "G5[${name}]: candidate Signals exports a REAL snapshot onto ${name} (uid ${SIGNALS_UID}, umask ${umsk})"
-  # FAIL LOUD on container start (#942 class): the suppressed `|| true` hid an
-  # image-pull / invalid-flag start failure and left only an opaque readiness
-  # timeout. Surface the docker error instead of swallowing it.
-  if ! docker run -d --name "${cname}" --network "${net}" --group-add "${SHARED_GID}" \
-      -e SIGNALS_API_TOKEN="${TOKEN}" -e SIGNALS_LISTEN_ADDR="0.0.0.0:8081" \
-      -e SIGNALS_ENV=dev -e SIGNALS_LOG_JSON=true -e SIGNALS_ALLOW_INSECURE_PG_TLS=true \
-      -e SIGNALS_EXPORT_DEST="/inbox" -e SIGNALS_EXPORT_ON_COLLECT=true \
-      -e PGPW=pw \
-      -v "${CFG}:/etc/signals/signals.yaml:ro" \
-      -v "${source}:/inbox" "${CANDIDATE_IMAGE_DIGEST}" \
-      sh -ec 'umask "$1"; exec signals' _ "${umsk}" >/tmp/g5-run.log 2>&1; then
-    echo "G5[${name}]: FAIL — candidate container did not start:" >&2
-    sed 's/^/  docker-run: /' /tmp/g5-run.log >&2 || true
-    return 1
-  fi
-  # Wait for the candidate API to be ready (no blind sleep). A crash-looped
-  # container never becomes ready — detect it (running=false) and surface its
-  # logs + exit code loud rather than waiting out the full timeout silently.
-  local ready=""
-  for _ in $(seq 1 20); do
-    if docker exec "${cname}" signalsctl status >/dev/null 2>&1; then ready=1; break; fi
-    [ "$(docker inspect -f '{{.State.Running}}' "${cname}" 2>/dev/null)" = "true" ] || break
-    sleep 2
-  done
-  if [ -z "${ready}" ]; then
-    echo "G5[${name}]: FAIL — candidate API never became ready (running=$(docker inspect -f '{{.State.Running}}' "${cname}" 2>/dev/null) exit=$(docker inspect -f '{{.State.ExitCode}}' "${cname}" 2>/dev/null)):" >&2
-    docker logs --tail 40 "${cname}" 2>&1 | sed 's/^/  signals: /' >&2 || true
-    docker rm -f "${cname}" >/dev/null 2>&1 || true
-    return 1
-  fi
-  # A zero CLI exit can also mean WARN (e.g. no destination). Require C7
-  # to report OK for the actual runtime identity and exchange on each leg.
-  if ! docker exec "$cname" sh -ec 'umask "$1"; exec signalsctl doctor --check C7 --json' _ "$umsk" |
-       python3 "$(dirname "$0")/g5-current.py" --doctor "$SIGNALS_UID"; then
-    echo "G5[$name]: export_dest_writable failed" >&2
-    return 1
-  fi
-  echo "G5[$name]: C7 PASS /inbox uid=$SIGNALS_UID umask=$umsk"
-  # API readiness can precede initial delivery. Wait for its completion
-  # callback before forcing another cycle. In-flight deliveries coalesce.
-  local baseline=""
-  for _ in $(seq 1 20); do
-    if docker logs "${cname}" 2>&1 | grep -F '"msg":"scheduled export written"' >/dev/null &&
-       sudo -u g5consumer sh -ec 'set -- "$1"/*.zip; test -r "$1"' _ "$dir"; then
-      baseline=1
-      break
-    fi
-    sleep 2
-  done
-  [ -n "$baseline" ] || { echo "G5[$name]: no completed initial delivery" >&2; return 1; }
-  g5_collect_assert "${cname}" "${dir}" "${name}" || return 1
-  # Probe ACL capability separately on disposable test data only.
-  local acl_supported=yes probe
-  probe="$(sudo mktemp "${dir}/.acl-probe.XXXXXX")"
-  sudo setfacl -m "u:${CONSUMER_UID}:r--" "$probe" 2>/dev/null || acl_supported=no
-  sudo rm -- "$probe"
-  echo "G5[${name}]: POSIX ACL support on this mount = ${acl_supported}"
-  docker rm -f "${cname}" >/dev/null 2>&1 || true
-  echo "G5[${name}]: PASS — real Signals export written + consumer-read (uid ${SIGNALS_UID} umask ${umsk})"
-}
-
-# #950: config-declared least-priv target with password_env=PGPW (the product-
-# supported credential source; `engine:` omitted -> defaults to postgresql). The
-# daemon registers + collects this target — candidate add-target rejects a DSN
-# password (CONNECT-FC006). export_dest/on_collect drive the real export to /inbox.
-CFG="$(mktemp)"
-cat > "${CFG}" <<'YAML'
+pg_verify_ro g5-pg postgres pw signals_ro pw
+# Pin a throwaway signing key outside the share. No release secrets.
+pub=$(/usr/bin/python3 - "$work/seed" <<'PY'
+import sys, os
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding,PrivateFormat,PublicFormat,NoEncryption
+key = Ed25519PrivateKey.generate()
+os.umask(0o077)
+with open(sys.argv[1],"x") as f:
+    f.write(key.private_bytes(Encoding.Raw,PrivateFormat.Raw,NoEncryption()).hex())
+print(key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw).hex())
+PY
+)
+sudo chown "$SIGNALS_UID" "$work/seed"
+cat > "$CFG" <<'YAML'
 env: dev
 database:
   path: /data/signals.db
@@ -238,281 +90,328 @@ targets:
     password_env: PGPW
     enabled: true
 YAML
-# mktemp creates the file mode 0600 (owner-only); the candidate runs as its image user
-# and must READ the mounted config, so make it world-readable. No secret lives in
-# it — the credential is supplied via the PGPW env (password_env), never the file.
-chmod 0644 "${CFG}"
-
-
-# ===== RID-R009 (#1039) remote-storage helpers ==============================
-
-# Re-export + remount the NFS backend with a different squash identity.
-# Handles both server modes. extra_opts appends client mount options
-# (e.g. soft,timeo for the bounded interruption leg).
-nfs_remap() {
-  local anonuid="$1" anongid="$2" extra_opts="${3:-}"
-  sudo umount -l /mnt/g5-nfs 2>/dev/null || true
-  if [ "${nfs_mode}" = kernel ]; then
-    echo "${nfs_root} localhost(rw,sync,no_subtree_check,all_squash,anonuid=${anonuid},anongid=${anongid})" | sudo tee /etc/exports.d/g5.exports >/dev/null
-    sudo exportfs -ra
-    sudo mount -t nfs -o "vers=4${extra_opts:+,${extra_opts}}" localhost:"${nfs_root}" /mnt/g5-nfs
-  else
-    sudo sed -i -e "s/Anonymous_Uid = .*/Anonymous_Uid = ${anonuid};/" -e "s/Anonymous_Gid = .*/Anonymous_Gid = ${anongid};/" /etc/ganesha/ganesha.conf
-    sudo pkill ganesha.nfsd 2>/dev/null || true; sleep 2
-    sudo ganesha.nfsd -f /etc/ganesha/ganesha.conf -L /tmp/ganesha.log 2>/dev/null || true; sleep 5
-    sudo mount -t nfs -o "vers=4,port=2049${extra_opts:+,${extra_opts}}" 127.0.0.1:/export /mnt/g5-nfs
-  fi
+chmod 0644 "$CFG"
+checker=$(cat "$here/g5-current.py")
+consume() { sudo -u g5consumer timeout -k 5 30 "$@"; }
+logs() { docker logs "$cname" 2>&1; }
+# Candidate default identity on fresh /data. No ownership changes in launch.
+start() {
+  docker run -d --name "$cname" --network "$net" --group-add "$SHARED_GID" \
+    -e SIGNALS_API_TOKEN="$TOKEN" -e SIGNALS_LISTEN_ADDR=0.0.0.0:8081 \
+    -e SIGNALS_ENV=dev -e SIGNALS_LOG_JSON=true -e SIGNALS_ALLOW_INSECURE_PG_TLS=true \
+    -e SIGNALS_EXPORT_DEST=/inbox -e SIGNALS_EXPORT_ON_COLLECT=true -e PGPW=pw \
+    -e SIGNALS_EXPORT_SIGNING_KEY=/test-seed -v "$work/seed:/test-seed:ro" \
+    -v "$CFG:/etc/signals/signals.yaml:ro" -v "$source_dir:/inbox" \
+    "$CANDIDATE_IMAGE_DIGEST" sh -ec 'umask "$1"; exec signals' _ "$mask" >/dev/null
 }
-nfs_server_stop() {
-  if [ "${nfs_mode}" = kernel ]; then sudo systemctl stop nfs-kernel-server; else sudo pkill ganesha.nfsd || true; fi
-}
-nfs_server_start() {
-  if [ "${nfs_mode}" = kernel ]; then sudo systemctl start nfs-kernel-server && sudo exportfs -ra; else sudo ganesha.nfsd -f /etc/ganesha/ganesha.conf -L /tmp/ganesha.log 2>/dev/null || true; sleep 5; fi
-}
-
-# RID-R009 denial: the backend mapping/permissions exclude the selected
-# runtime identity. The REAL candidate runs AS that identity; C7 must report
-# the denial for it, a forced collect must not surface a success, and NO
-# requested ZIP may be published on the backend. The fixture's hostile
-# permissions are the test — this helper never chowns the target.
-signals_export_denied() {
-  local dir="$1" name="$2" cname="g5sig-${2}"
-  docker rm -f "${cname}" >/dev/null 2>&1 || true
-  echo "G5[${name}]: candidate AS uid ${SIGNALS_UID} against a backend that denies it (RID-R009)"
-  docker run -d --name "${cname}" --network "${net}" --group-add "${SHARED_GID}" \
-      -e SIGNALS_API_TOKEN="${TOKEN}" -e SIGNALS_LISTEN_ADDR="0.0.0.0:8081" \
-      -e SIGNALS_ENV=dev -e SIGNALS_LOG_JSON=true -e SIGNALS_ALLOW_INSECURE_PG_TLS=true \
-      -e SIGNALS_EXPORT_DEST="/inbox" -e SIGNALS_EXPORT_ON_COLLECT=true \
-      -e PGPW=pw \
-      -v "${CFG}:/etc/signals/signals.yaml:ro" \
-      -v "${dir}:/inbox" "${CANDIDATE_IMAGE_DIGEST}" >/dev/null
-  local ready=""
-  for _ in $(seq 1 20); do
-    if timeout 10 docker exec "${cname}" signalsctl status >/dev/null 2>&1; then ready=1; break; fi
-    [ "$(docker inspect -f '{{.State.Running}}' "${cname}" 2>/dev/null)" = "true" ] || break
-    sleep 2
+ready() {
+  for _ in {1..40}; do
+    [[ $(docker inspect -f '{{.State.Running}}' "$cname") == true ]] || return 1
+    if docker exec "$cname" signalsctl status 2>/dev/null | grep -E 'g5-target|signals_ro|g5-pg' >/dev/null &&
+        logs | grep -F '"msg":"scheduled export written"' >/dev/null; then return; fi
+    sleep 1
   done
-  [ -n "${ready}" ] || { echo "G5[${name}]: FAIL — candidate never became ready on the denial leg (it must run and REPORT the denial, not crash)" >&2; return 1; }
-  # C7 must FAIL and name the actual selected identity — the documented loud
-  # outcome (RID-R006), never a silent pass.
-  local c7out
-  c7out="$(timeout 30 docker exec "${cname}" signalsctl doctor --check C7 --json 2>&1)" && {
-    if printf '%s' "${c7out}" | python3 "$(dirname "$0")/g5-current.py" --doctor "${SIGNALS_UID}" >/dev/null 2>&1; then
-      echo "G5[${name}]: FAIL — C7 reported the denied backend as writable" >&2; return 1
-    fi
-  }
-  printf '%s' "${c7out}" | grep -q "${SIGNALS_UID}" || { echo "G5[${name}]: FAIL — C7 denial output does not reference the selected identity ${SIGNALS_UID}" >&2; return 1; }
-  # Forced collect: allowed to error; what matters is NO ZIP publishes.
-  if ! timeout 60 docker exec "${cname}" signalsctl collect now --force >/tmp/g5-denied-collect.log 2>&1; then :; fi
-  sleep 10
-  local published
-  published="$(sudo find "${dir}" -maxdepth 1 -name '*.zip' 2>/dev/null | head -1)"
-  if [ -n "${published}" ]; then
-    echo "G5[${name}]: FAIL — a ZIP was published on a backend that denies the runtime identity: ${published}" >&2; return 1
-  fi
-  [ "$(docker inspect -f '{{.State.Running}}' "${cname}" 2>/dev/null)" = "true" ] || { echo "G5[${name}]: FAIL — daemon died on denial (must stay up and report)" >&2; return 1; }
-  docker rm -f "${cname}" >/dev/null 2>&1 || true
-  echo "G5[${name}]: PASS — denial reported for uid ${SIGNALS_UID}, nothing published, daemon alive (RID-R009)"
+  return 1
 }
-
-# RID-R009 interruption: server stopped mid-operation. BOUNDED throughout
-# (soft/timeo mounts + every probe under timeout); outage assertions read the
-# SERVER-SIDE export root srv_root (always reachable), never the possibly
-# blocked client mount. After the server returns, the FULL default assertion
-# path (g5_collect_assert) must pass for a NEW request.
-signals_export_interrupted() {
-  local dir="$1" name="$2" srv_root="$3" stop_cmd="$4" start_cmd="$5" remount_cmd="$6"
-  local cname="g5sig-${2}"
-  docker rm -f "${cname}" >/dev/null 2>&1 || true
-  sudo chown "${SIGNALS_UID}:${SHARED_GID}" "${dir}" 2>/dev/null || true
-  sudo chmod 2770 "${dir}" 2>/dev/null || true
-  docker run -d --name "${cname}" --network "${net}" --group-add "${SHARED_GID}" \
-      -e SIGNALS_API_TOKEN="${TOKEN}" -e SIGNALS_LISTEN_ADDR="0.0.0.0:8081" \
-      -e SIGNALS_ENV=dev -e SIGNALS_LOG_JSON=true -e SIGNALS_ALLOW_INSECURE_PG_TLS=true \
-      -e SIGNALS_EXPORT_DEST="/inbox" -e SIGNALS_EXPORT_ON_COLLECT=true \
-      -e PGPW=pw \
-      -v "${CFG}:/etc/signals/signals.yaml:ro" \
-      -v "${dir}:/inbox" "${CANDIDATE_IMAGE_DIGEST}" >/dev/null
-  local ready=""
-  for _ in $(seq 1 20); do
-    if timeout 10 docker exec "${cname}" signalsctl status >/dev/null 2>&1; then ready=1; break; fi
-    [ "$(docker inspect -f '{{.State.Running}}' "${cname}" 2>/dev/null)" = "true" ] || break
-    sleep 2
+c7() {
+  local rc=0
+  docker exec "$cname" sh -ec 'umask "$1"; exec signalsctl doctor --check C7 --json' _ "$mask" >"$out/$name-c7${1:-}.json" || rc=$?
+  if [[ $# == 0 ]]; then [[ $rc == 0 ]]; else [[ $rc == 1 ]]; fi
+  python3 "$here/g5-current.py" --doctor "$SIGNALS_UID" "$gid" "$@" <"$out/$name-c7${1:-}.json"
+}
+dispatch() {
+  request=$(docker exec "$cname" signalsctl collect now --force | python3 -c '
+import json,sys
+r=json.load(sys.stdin)["request_id"]
+if not isinstance(r,str) or not r.strip(): raise ValueError("missing request")
+print(r)')
+}
+completed() {
+  for _ in {1..45}; do
+    snapshot=$(logs | python3 "$here/g5-current.py" "$request")
+    if [[ -n $snapshot ]]; then return; fi
+    sleep 1
   done
-  [ -n "${ready}" ] || { echo "G5[${name}]: FAIL — candidate never became ready before the interruption" >&2; return 1; }
-  # Healthy baseline delivery first (server-side view).
-  local baseline=""
-  for _ in $(seq 1 20); do
-    [ -n "$(sudo find "${srv_root}" -maxdepth 1 -name '*.zip' 2>/dev/null | head -1)" ] && { baseline=1; break; }
-    sleep 2
+  return 1
+}
+policy() { sudo timeout 15 getfacl -np "$root"; }
+mount_id() {
+  local pid
+  pid=$(docker inspect -f '{{.State.Pid}}' "$cname")
+  sudo awk -v fs="$fs" '$5=="/inbox" && index($0," - "fs" ") {print; ok=1} END {exit !ok}' "/proc/$pid/mountinfo"
+}
+# Verify as the intended recipient via its own mount, then examine that exact
+# server file. No post-publication grants, timestamp selection or fallback ZIP.
+g5_collect_assert() {
+  local result="" file path actual
+  c7
+  dispatch
+  for _ in {1..50}; do
+    result=$(logs | consume /usr/bin/python3 -c "$checker" "$request" "$read_dir" "$pub")
+    [[ -n $result ]] && break
+    sleep 1
   done
-  [ -n "${baseline}" ] || { echo "G5[${name}]: FAIL — no healthy baseline delivery before interruption" >&2; return 1; }
-  local zips_before; zips_before="$(sudo find "${srv_root}" -maxdepth 1 -name '*.zip' | sort)"
-  echo "G5[${name}]: stopping the storage server mid-operation (RID-R009)"
-  eval "${stop_cmd}"
-  # Forced collect during the outage — may error; must never hang the harness.
-  if ! timeout 60 docker exec "${cname}" signalsctl collect now --force >/tmp/g5-interrupt-collect.log 2>&1; then :; fi
-  # Bounded outage window: NO new valid *.zip may appear on the server root
-  # (the exporter's temp-file + atomic-rename contract: a .zip name exists
-  # only after a complete write; with the server down the rename cannot land).
-  local t zips_now new_zip=""
-  for t in 1 2 3 4 5 6; do
+  [[ -n $result ]]
+  read -r snapshot file <<<"$result"
+  [[ $file == *.zip && $file != */* ]]
+  path="$read_dir/$file"
+  consume unzip -tq "$path"
+  sum=$(consume sha256sum "$path" | cut -d' ' -f1)
+  server_sum=$(sudo timeout 20 sha256sum "$root/$file" | cut -d' ' -f1)
+  [[ $sum == "$server_sum" ]]
+  actual=$(sudo stat -c '%u %g %a' "$root/$file")
+  read -r owner group mode <<<"$actual"
+  [[ $mode == 640 && $group == "$SHARED_GID" && $owner == "$expected_owner" ]]
+  presented=$(docker exec "$cname" stat -c %u "/inbox/$file")
+  [[ $presented == "$expected_uid" ]]
+  [[ $(docker exec "$cname" stat -c %a:%g "/inbox/$file") == "640:$SHARED_GID" ]]
+  [[ $(consume stat -c %a:%g "$path") == "640:$SHARED_GID" ]]
+  # Reject observer failure as well as unauthorized success.
+  sudo -u nobody timeout 20 python3 - "$root/$file" "$path" <<'PY'
+import sys
+for p in sys.argv[1:]:
+    try:
+        open(p,"rb").close()
+    except PermissionError:
+        continue
+    raise SystemExit("unrelated account could read evidence")
+PY
+  consume python3 - "$path" <<'PY'
+import os,sys
+p=sys.argv[1]
+try:
+    os.close(os.open(p,os.O_WRONLY))
+except PermissionError:
+    pass
+else:
+    raise SystemExit("consumer can overwrite evidence")
+os.rename(p,p+".processed")
+os.rename(p+".processed",p)
+PY
+  [[ $(policy) == "$before" ]]
+  if [[ $fs != local ]]; then [[ $(mount_id) == "$mounted" ]]; fi
+  checks="c7 signature read retire excluded policy"
+}
+# Snapshot server-side names and hashes. A read error must propagate.
+inventory() { sudo timeout 20 find "$root" -maxdepth 1 -type f -name '*.zip' -exec sha256sum {} + | sort; }
+denial() {
+  local baseline rc
+  baseline=$(inventory)
+  [[ -n $baseline ]]
+  sudo chmod 0500 "$root"
+  c7 denied
+  dispatch
+  completed
+  fault_request=$request
+  fault_snapshot=$snapshot
+  for _ in {1..30}; do
+    if logs | grep 'scheduled export failed.*permission denied' >/dev/null; then break; fi
+    sleep 1
+  done
+  logs | grep 'scheduled export failed.*permission denied' >/dev/null
+  [[ $(logs | grep -c '"msg":"scheduled export written"') == 1 ]]
+  docker exec "$cname" signalsctl status >/dev/null
+  [[ $(inventory) == "$baseline" ]]
+  docker rm -fv "$cname" >/dev/null
+  start
+  rc=$(timeout 40 docker wait "$cname")
+  [[ $rc == 1 ]]
+  logs | grep 'export_dest directory /inbox is not writable' >/dev/null
+  [[ $(inventory) == "$baseline" ]]
+  docker rm -fv "$cname" >/dev/null
+  sudo chmod 2770 "$root"
+  start
+  ready
+  extra="boot denied_c7 revoked absent"
+}
+interrupt() {
+  local pid watcher baseline stop port active
+  if [[ $fs == nfs4 ]]; then stop=nfs-kernel-server; port=2049; else stop=smbd; port=445; fi
+  baseline=$(inventory)
+  [[ -n $baseline ]]
+  pid=$(docker top "$cname" -eo pid,comm | awk '$2=="signals"{print $1}')
+  [[ $pid =~ ^[0-9]+$ ]]
+  # Freeze at temp creation, before publication. Synchronize with the event,
+  # never infer an interrupted transfer from a preexisting ZIP.
+  sudo timeout 60 bash -ec '
+    inotifywait -e create --include "\.tmp$" --format "%f" "$1" > "$3/temp" 2>"$3/watch"
+    kill -STOP "$2"
+    test -f "$1/$(cat "$3/temp")"
+  ' _ "$root" "$pid" "$work" &
+  watcher=$!
+  for _ in {1..50}; do
+    if grep -q 'Watches established' "$work/watch" 2>/dev/null; then break; fi
+    sleep .1
+  done
+  grep -q 'Watches established' "$work/watch"
+  dispatch
+  wait "$watcher"
+  active=$(cat "$work/temp")
+  [[ $active == .*.tmp && $(inventory) == "$baseline" ]]
+  service=$stop
+  sudo timeout 60 systemctl stop "$stop"
+  [[ $(systemctl is-active "$stop" || :) == inactive ]]
+  [[ -z $(ss -Hln "sport = :$port") ]]
+  sudo kill -CONT "$pid"
+  completed
+  fault_request=$request
+  fault_snapshot=$snapshot
+  # A second actual collection must complete while the storage is offline.
+  dispatch
+  completed
+  [[ $snapshot != "$fault_snapshot" && $request != "$fault_request" ]]
+  for _ in {1..6}; do
     sleep 5
-    zips_now="$(sudo timeout 10 find "${srv_root}" -maxdepth 1 -name '*.zip' | sort)"
-    if [ "${zips_now}" != "${zips_before}" ]; then
-      new_zip="$(comm -13 <(printf '%s\n' "${zips_before}") <(printf '%s\n' "${zips_now}") | head -1)"
-      echo "G5[${name}]: FAIL — new ZIP published while the storage server was DOWN: ${new_zip}" >&2
-      eval "${start_cmd}" || true
-      return 1
-    fi
+    docker exec "$cname" signalsctl status >/dev/null
+    [[ $(inventory) == "$baseline" ]]
+    [[ $(logs | grep -c '"msg":"scheduled export written"') == 1 ]]
   done
-  # The daemon must survive the outage.
-  [ "$(docker inspect -f '{{.State.Running}}' "${cname}" 2>/dev/null)" = "true" ] || { echo "G5[${name}]: FAIL — daemon died during the storage outage" >&2; eval "${start_cmd}" || true; return 1; }
-  echo "G5[${name}]: storage server returning (RID-R009 recovery)"
-  eval "${start_cmd}"
-  eval "${remount_cmd}" || true
-  timeout 30 ls "${dir}" >/dev/null 2>&1 || { echo "G5[${name}]: FAIL — client mount did not recover after server restart" >&2; return 1; }
-  # Recovery: a SUBSEQUENT forced cycle must pass the FULL default assertions.
-  g5_collect_assert "${cname}" "${dir}" "${name}-recovery" || return 1
-  docker rm -f "${cname}" >/dev/null 2>&1 || true
-  echo "G5[${name}]: PASS — bounded outage, nothing published while down, daemon survived, full recovery export (RID-R009)"
+  sudo timeout 90 systemctl start "$stop"
+  service=""
+  # Reconnect on the original mount. Settle prior I/O before requiring a
+  # distinct new delivery. The mount must remain present in both namespaces.
+  for _ in {1..160}; do
+    if logs | grep -E '"msg":"scheduled export (written|failed)' | tail -n +2 | grep . >/dev/null &&
+       consume test -d "$read_dir" && docker exec "$cname" test -w /inbox; then break; fi
+    sleep 1
+  done
+  logs | grep -E '"msg":"scheduled export (written|failed)' | tail -n +2 | grep . >/dev/null
+  [[ $(mount_id) == "$mounted" ]]
+  # A transfer resumed after recovery may complete. No torn or stale final.
+  consume /usr/bin/python3 -c "${checker%%if __name__*}
+for path in Path(sys.argv[1]).glob('*.zip'):
+    signed(path,sys.argv[2])" "$read_dir" "$pub"
+  sudo test ! -e "$root/$active"
+  rm -f "$work/watch" "$work/temp"
+  extra="transfer offline alive reconnected"
 }
-
-echo "=== G5.bind (umask 022 and 077) ==="
-b="$(mktemp -d)"; signals_export_onto "${b}" bind 022
-b2="$(mktemp -d)"; signals_export_onto "${b2}" bind 077
-
-# The writer uses a real Docker-managed local volume. Project its mount
-# onto a disposable host path for the same non-root consumer and ACL checks.
-# Only this isolated Linux runner provisions mounts. Signals stays non-root.
-volume_view="$(mktemp -d)"
-volume_name="$(docker volume create "signals-g5-$(cat /proc/sys/kernel/random/uuid)")"
-volume_dir="$(docker volume inspect --format '{{.Mountpoint}}' "$volume_name")"
-sudo mount --bind "$volume_dir" "$volume_view"
-signals_export_onto "$volume_view" volume 077 "$volume_name"
-sudo umount "$volume_view"
-docker volume rm "$volume_name" >/dev/null
-volume_name=""
-rmdir "$volume_view"
-
-echo "=== G5.nfs (kernel nfsd, else userspace nfs-ganesha; #4) ==="
-sudo apt-get install -y -qq nfs-kernel-server >/dev/null || true
-nfs_root="$(mktemp -d)"; sudo chown "${SIGNALS_UID}:${SHARED_GID}" "${nfs_root}"; sudo mkdir -p /mnt/g5-nfs
-nfs_ok=0
-if sudo modprobe nfsd 2>/dev/null && sudo systemctl start nfs-kernel-server 2>/dev/null; then
-  # /etc/exports.d is not guaranteed to exist on the runner (tee failed: "No such
-  # file or directory"); create it before writing the export fragment.
-  sudo mkdir -p /etc/exports.d
-  echo "${nfs_root} localhost(rw,sync,no_subtree_check,all_squash,anonuid=${SIGNALS_UID},anongid=${SHARED_GID})" | sudo tee /etc/exports.d/g5.exports >/dev/null
-  sudo exportfs -ra && sudo mount -t nfs -o vers=4 localhost:"${nfs_root}" /mnt/g5-nfs && nfs_ok=1 && nfs_mode=kernel
-fi
-if [ "${nfs_ok}" = 0 ]; then
-  echo "G5: kernel nfsd unavailable on this runner — falling back to userspace nfs-ganesha (#4)"
-  # nfs-ganesha is a USERSPACE NFS server (no kernel nfsd module), installed from
-  # the distro package — so it works where kernel nfsd cannot load. VFS FSAL
-  # exports the local dir; the client mounts localhost:2049.
-  if sudo apt-get install -y -qq nfs-ganesha nfs-ganesha-vfs >/dev/null 2>&1; then
-    sudo mkdir -p /etc/ganesha
-    sudo tee /etc/ganesha/ganesha.conf >/dev/null <<GANESHA
-NFS_CORE_PARAM { Protocols = 4; }
-EXPORT {
-  Export_Id = 1;
-  Path = ${nfs_root};
-  Pseudo = /export;
-  Access_Type = RW;
-  Squash = All_Squash;
-  Anonymous_Uid = ${SIGNALS_UID};
-  Anonymous_Gid = ${SHARED_GID};
-  FSAL { Name = VFS; }
-}
-GANESHA
-    sudo ganesha.nfsd -f /etc/ganesha/ganesha.conf -L /tmp/ganesha.log 2>/dev/null || true
-    sleep 5
-    sudo mount -t nfs -o vers=4,port=2049 127.0.0.1:/export /mnt/g5-nfs && nfs_ok=1 && nfs_mode=ganesha || true
+run_case() {
+  local name=$1 mask=$2 root=$3 source_dir=$4 read_dir=$5 fs=$6 expected_owner=$7 expected_uid=$8
+  local request snapshot sum server_sum presented mode group owner checks before mounted gid
+  local extra="" fault_request="" fault_snapshot=""
+  cname=g5sig-$name
+  echo "=== G5 $name ==="
+  before=$(policy)
+  start
+  ready
+  gid=$(docker exec "$cname" id -g)
+  [[ $(docker exec "$cname" id -u) == "$SIGNALS_UID" ]]
+  docker exec "$cname" id -G | tr ' ' '\n' | grep -Fx "$SHARED_GID" >/dev/null
+  docker exec "$cname" sh -c 'grep "^Umask:" /proc/$(pidof signals)/status' | grep '0077' >/dev/null
+  if [[ $fs != local ]]; then
+    [[ $(findmnt -n -M "$source_dir" -o FSTYPE) == "$fs" ]]
+    [[ $(findmnt -n -M "$read_dir" -o FSTYPE) == "$fs" ]]
+    mounted=$(mount_id)
+    printf '%s\n' "$mounted" > "$out/$name.mount"
   fi
-fi
-[ "${nfs_ok}" = 1 ] || { echo "G5: FAIL — neither kernel NFS nor nfs-ganesha could serve NFS on this runner; a self-hosted runner / external NFS is required. NFS is NOT skipped." >&2; exit 3; }
-signals_export_onto /mnt/g5-nfs nfs 077
-
-echo "=== G5.smb (Samba) ==="
-smb_root="$(mktemp -d)"; sudo chown "${SIGNALS_UID}:${SHARED_GID}" "${smb_root}"; sudo mkdir -p /mnt/g5-smb
-(echo "smbpass"; echo "smbpass") | sudo smbpasswd -s -a root >/dev/null 2>&1 || true
-sudo tee -a /etc/samba/smb.conf >/dev/null <<SMB
+  c7
+  # Probe capabilities only on disposable data. Check actual access separately.
+  local acl_supported=yes probe
+  probe=$(docker exec "$cname" mktemp /inbox/.acl.XXXXXX)
+  sudo setfacl -m "u:$reader:r--" "$root/${probe##*/}" || acl_supported=no
+  docker exec "$cname" rm "$probe"
+  echo "server ACL capability $acl_supported"
+  case "$name" in
+    *-denial) denial ;;
+    *-interrupt) interrupt ;;
+  esac
+  g5_collect_assert
+  python3 - "$name" "$fs" "$request" "$snapshot" "$sum" "$server_sum" "$mode" "$fault_request" "$fault_snapshot" \
+      "$SIGNALS_UID" "$reader" "$owner" "$presented" "$group" "$checks $extra" <<'PY' | tee -a "$out/receipts.jsonl"
+import json,sys
+row=dict(zip("case fs request snapshot sha256 server_sha256 mode fault_request fault_snapshot".split(),sys.argv[1:10]))
+row.update(zip("writer reader owner presented group".split(),map(int,sys.argv[10:15])))
+print(json.dumps(dict(row,checks=sys.argv[15].split())))
+PY
+  docker rm -fv "$cname" >/dev/null
+  cname=""
+  echo "G5[$name] PASS"
+}
+# Only provision disposable backing directories. The writer never owns the
+# existing directory. One bind uses an actual named ACL under a restrictive mask.
+for mask in 022 077; do
+  b=$(mktemp -d)
+  sudo chown root:"$SHARED_GID" "$b"
+  sudo chmod 2770 "$b"
+  if [[ $mask == 077 ]]; then
+    sudo setfacl -m "g::---,g:$SHARED_GID:rwx,d:g:$SHARED_GID:rwx" "$b" || exit 1
+  fi
+  run_case "bind-$mask" "$mask" "$b" "$b" "$b" local "$SIGNALS_UID" "$SIGNALS_UID"
+done
+volume=$(docker volume create "signals-g5-$(cat /proc/sys/kernel/random/uuid)")
+sudo mount --bind "$(docker volume inspect --format '{{.Mountpoint}}' "$volume")" /mnt/g5-volume
+sudo chgrp "$SHARED_GID" /mnt/g5-volume
+sudo chmod 2770 /mnt/g5-volume
+run_case volume 077 /mnt/g5-volume "$volume" /mnt/g5-volume local "$SIGNALS_UID" "$SIGNALS_UID"
+sudo umount /mnt/g5-volume
+docker volume rm "$volume" >/dev/null
+volume=""
+# Native AUTH_SYS reader, independent of the custom writer squash. The
+# secondary export of the same data has its own FSID and no client aliasing.
+sudo modprobe nfsd
+sudo mkdir -p /etc/exports.d
+sudo systemctl start nfs-kernel-server
+for leg in nfs nfs-custom nfs-denial nfs-interrupt; do
+  backing=$(mktemp -d)
+  sudo chown root:"$SHARED_GID" "$backing"
+  sudo chmod 2770 "$backing"
+  expected=$SIGNALS_UID
+  mapping=root_squash
+  opts=vers=4,actimeo=0
+  if [[ $leg == nfs-custom ]]; then
+    expected=$CUSTOM_UID
+    mapping="all_squash,anonuid=$CUSTOM_UID,anongid=$SHARED_GID"
+  fi
+  if [[ $leg == nfs-interrupt ]]; then opts+=,soft,timeo=30,retrans=2; fi
+  alias_dir=$(mktemp -d)
+  sudo mount --bind "$backing" "$alias_dir"
+  printf '%s localhost(rw,sync,no_subtree_check,fsid=51,%s)\n%s localhost(rw,sync,no_subtree_check,fsid=52,root_squash)\n' \
+    "$backing" "$mapping" "$alias_dir" | sudo tee /etc/exports.d/g5.exports >/dev/null
+  sudo timeout 30 exportfs -ra
+  sudo exportfs -v
+  sudo timeout 60 mount -t nfs -o "$opts" "localhost:$backing" /mnt/g5-nfs
+  sudo timeout 60 mount -t nfs -o "$opts" "localhost:$alias_dir" /mnt/g5-reader
+  run_case "$leg" 077 "$backing" /mnt/g5-nfs /mnt/g5-reader nfs4 "$expected" "$expected"
+  sudo timeout 45 umount /mnt/g5-nfs /mnt/g5-reader
+  sudo rm /etc/exports.d/g5.exports
+  sudo timeout 30 exportfs -ra
+  sudo umount "$alias_dir"
+done
+# Distinct local Samba accounts. Never authenticate as root or permit guests.
+for account in g5writer g5consumer; do
+  password=$(openssl rand -hex 24)
+  printf '%s\n%s\n' "$password" "$password" | sudo smbpasswd -s -a "$account" >/dev/null
+  (umask 077; printf 'username=%s\npassword=%s\n' "$account" "$password" >"$work/$account")
+done
+for leg in smb smb-custom smb-denial smb-interrupt; do
+  backing=$(mktemp -d)
+  sudo chown root:"$SHARED_GID" "$backing"
+  sudo chmod 2770 "$backing"
+  sudo tee /etc/samba/smb.conf >/dev/null <<EOF
+[global]
+   interfaces = lo
+   bind interfaces only = yes
+   map to guest = Never
 [g5share]
-   path = ${smb_root}
+   path = $backing
    writable = yes
    guest ok = no
-SMB
-sudo systemctl restart smbd
-sudo mount -t cifs //localhost/g5share /mnt/g5-smb \
-  -o "username=root,password=smbpass,uid=${SIGNALS_UID},gid=${SHARED_GID},file_mode=0640,dir_mode=0770"
-signals_export_onto /mnt/g5-smb smb 077
-
-
-# ===== RID-R009 (#1039): remote identity / denial / interruption legs =======
-CUSTOM_UID="${CUSTOM_UID:-23105}"
-
-echo "=== G5.nfs-custom (selected identity ${CUSTOM_UID} through NFS squash) ==="
-nfs_remap "${CUSTOM_UID}" "${SHARED_GID}"
-sudo chown "${CUSTOM_UID}:${SHARED_GID}" "${nfs_root}"
-signals_export_onto /mnt/g5-nfs nfs-custom 077
-# The candidate ran as its image identity; the BACKEND mapping (squash) must
-# have landed the artifact as the selected custom identity (RID-R009).
-newest_zip="$(sudo find "${nfs_root}" -maxdepth 1 -name '*.zip' -newer /etc/exports.d 2>/dev/null | head -1 || true)"
-[ -n "${newest_zip}" ] || newest_zip="$(sudo find "${nfs_root}" -maxdepth 1 -name '*.zip' | head -1)"
-[ "$(sudo stat -c '%u' "${newest_zip}")" = "${CUSTOM_UID}" ] \
-  || { echo "G5[nfs-custom]: FAIL — delivered ZIP not owned by the selected identity ${CUSTOM_UID} (squash mapping broken)" >&2; exit 1; }
-echo "G5[nfs-custom]: mapped artifact ownership = selected identity ${CUSTOM_UID} (RID-R009)"
-
-echo "=== G5.smb-custom (selected identity ${CUSTOM_UID} through CIFS uid mapping) ==="
-sudo umount -l /mnt/g5-smb
-sudo mount -t cifs //localhost/g5share /mnt/g5-smb \
-  -o "username=root,password=smbpass,uid=${CUSTOM_UID},gid=${SHARED_GID},file_mode=0640,dir_mode=0770"
-signals_export_onto /mnt/g5-smb smb-custom 077
-# CIFS forced-uid mapping: every artifact presents as the selected identity.
-smb_zip="$(sudo find /mnt/g5-smb -maxdepth 1 -name '*.zip' | head -1)"
-[ "$(sudo stat -c '%u' "${smb_zip}")" = "${CUSTOM_UID}" ] \
-  || { echo "G5[smb-custom]: FAIL — CIFS uid mapping did not present the artifact as ${CUSTOM_UID}" >&2; exit 1; }
-echo "G5[smb-custom]: mapped artifact ownership = selected identity ${CUSTOM_UID} (RID-R009)"
-
-echo "=== G5.nfs-denial (squash target excluded by server-side ownership) ==="
-# Squash to an identity the server-side root does NOT admit: root-owned 0700.
-nfs_remap 24999 24999
-sudo chown 0:0 "${nfs_root}"; sudo chmod 0700 "${nfs_root}"
-signals_export_denied /mnt/g5-nfs nfs-denial
-
-echo "=== G5.smb-denial (CIFS forced mapping excludes the runtime identity) ==="
-sudo umount -l /mnt/g5-smb
-sudo chown "${SIGNALS_UID}:${SHARED_GID}" "${smb_root}"
-sudo mount -t cifs //localhost/g5share /mnt/g5-smb \
-  -o "username=root,password=smbpass,uid=0,gid=0,file_mode=0600,dir_mode=0700"
-signals_export_denied /mnt/g5-smb smb-denial
-
-echo "=== G5.nfs-interrupt (server stopped mid-operation; bounded soft mount) ==="
-sudo chown "${SIGNALS_UID}:${SHARED_GID}" "${nfs_root}"; sudo chmod 2770 "${nfs_root}"
-nfs_remap "${SIGNALS_UID}" "${SHARED_GID}" "soft,timeo=30,retrans=2"
-signals_export_interrupted /mnt/g5-nfs nfs-interrupt "${nfs_root}" \
-  "nfs_server_stop" "nfs_server_start" \
-  "sudo umount -l /mnt/g5-nfs 2>/dev/null; nfs_remap \"${SIGNALS_UID}\" \"${SHARED_GID}\" soft,timeo=30,retrans=2"
-
-echo "=== G5.smb-interrupt (smbd stopped mid-operation; bounded soft mount) ==="
-sudo umount -l /mnt/g5-smb
-sudo mount -t cifs //localhost/g5share /mnt/g5-smb \
-  -o "username=root,password=smbpass,uid=${SIGNALS_UID},gid=${SHARED_GID},file_mode=0640,dir_mode=0770,soft,echo_interval=5"
-signals_export_interrupted /mnt/g5-smb smb-interrupt "${smb_root}" \
-  "sudo systemctl stop smbd" "sudo systemctl start smbd; sleep 3" \
-  "sudo umount -l /mnt/g5-smb 2>/dev/null; sudo mount -t cifs //localhost/g5share /mnt/g5-smb -o username=root,password=smbpass,uid=${SIGNALS_UID},gid=${SHARED_GID},file_mode=0640,dir_mode=0770,soft,echo_interval=5"
-
-echo "G5: PASS — real Signals exports on bind + named volume + NFS + SMB (+ custom-identity, denial, bounded-interruption remote legs, RID-R009/#1039), umask 022/077, different local UID read via the share group (server identity isolation untested), no 0777/root/privileged-container-for-signals"
-
-# #944: record REAL-execution evidence (digest-bound), replacing the bare
-# G5_NFS_SMB_WIRED env flag. Reaching this line means signals_export_onto
-# succeeded fail-loud for EVERY backend (bind umask 022/077 + named volume + NFS + SMB), each
-# with a real Signals export (0640, share-group read — revised SAR-R002) read
-# by a different consumer uid in the shared group. The
-# reviewer entrypoint verifies this file (digest + nfs/smb backends present).
-python3 "$(dirname "$0")/emit-provision-evidence.py" \
-  --out "${GATE_DIAG_DIR:-$(pwd)/gate-diagnostics}/g5-storage/g5-storage-evidence.json" \
-  --digest "${CANDIDATE_IMAGE_DIGEST}" --gate G5.storage \
+   valid users = g5writer g5consumer
+   create mask = 0640
+   force create mode = 0640
+   store dos attributes = yes
+EOF
+  sudo timeout 60 systemctl restart smbd
+  expected=$SIGNALS_UID
+  if [[ $leg == smb-custom ]]; then expected=$CUSTOM_UID; fi
+  opts="vers=3.1.1,gid=$SHARED_GID,forceuid,forcegid,file_mode=0640,dir_mode=0770,nounix,nosharesock,actimeo=0,soft,echo_interval=5"
+  sudo timeout 45 mount -t cifs //localhost/g5share /mnt/g5-smb -o "credentials=$work/g5writer,uid=$expected,$opts"
+  sudo timeout 45 mount -t cifs //localhost/g5share /mnt/g5-reader -o "credentials=$work/g5consumer,uid=$reader,$opts"
+  run_case "$leg" 077 "$backing" /mnt/g5-smb /mnt/g5-reader cifs "$smb_owner" "$expected"
+  sudo timeout 45 umount /mnt/g5-smb /mnt/g5-reader
+done
+python3 "$here/emit-provision-evidence.py" \
+  --out "$out/g5-storage-evidence.json" --digest "$CANDIDATE_IMAGE_DIGEST" --gate G5.storage \
   --assertions real_export_written,mode_0640,consumer_read_ok,no_root_no_0777,doctor_c7_ok \
   --backends bind-022,bind-077,volume,nfs,smb,nfs-custom,nfs-denial,nfs-interrupt,smb-custom,smb-denial,smb-interrupt
+echo "G5 provision PASS"

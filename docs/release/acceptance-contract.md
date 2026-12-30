@@ -188,7 +188,10 @@ the Signals runtime identity, and final snapshot readability by the intended
 consumer under ITS own identity. No root, no privileged container, no
 world-writable (0777) workaround. Collected metadata confidentiality preserved
 (the handoff carries no secrets; authenticity is the signed manifest). The
-`doctor` C7 `export_dest_writable` diagnostic is exercised per backend.
+`doctor` C7 `export_dest_writable` diagnostic is exercised per backend. Contract 3 requires observed case records
+as specified by RID-R009 and TC-RID-G5-Remote. Test policy-specific ownership
+and actual server access separately. Preserve customer storage policy.
+Standard setup requires no identity inputs or permission commands.
 
 ### G6 — Upgrade & data preservation (populated persistent volumes)
 

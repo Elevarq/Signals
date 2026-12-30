@@ -320,8 +320,8 @@ operator directory — the JKL shared-storage write failure.
 - D → OK, the directory is created setgid group-writable `2770` (share
   group access, no world bits — RID-R004, #1036) even under a
   restrictive umask.
-- E → FAIL, detail names the runtime uid and the chown / `fsGroup`
-  remedy; no PostgreSQL write; no secret in output.
+- E → FAIL, detail names the runtime uid and safe mount and access
+  guidance without permission commands; no PostgreSQL write; no secret in output.
 
 **Expected Result:** Pass when every case produces the stated status
 and actionable, secret-free detail.

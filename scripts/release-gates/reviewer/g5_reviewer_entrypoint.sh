@@ -37,8 +37,7 @@ fi
 if ! python3 "$here/verify-provision-evidence.py" --label "G5.storage(NFS+SMB)" \
       --expect-digest "$DIGEST" \
       --evidence "${DIAG}/g5-storage/g5-storage-evidence.json" \
-      --require-assertions real_export_written,mode_0640,consumer_read_ok,no_root_no_0777 \
-      --require-backends bind-022,bind-077,nfs,smb; then
+      --storage; then
   echo "G5: REJECT — NFS and SMB/CIFS backends not verified against the digest (mandatory per contract)." >&2
   rc=1
 fi

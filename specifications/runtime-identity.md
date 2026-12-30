@@ -12,26 +12,12 @@ ACTIVE
 
 ## Purpose
 
-Define how a Signals deployment selects its runtime identity and how shared
-storage is granted to that identity — replacing every mechanism that assumed
-the literal uid 10001 or world-readable handoff artifacts.
-
-Two principles, approved on epic #1014:
-
-1. **The runtime identity is CUSTOMER-SELECTED.** uid/gid `10001:10001`
-   remains the image DEFAULT, never a requirement. Any non-root `uid:gid`
-   selected via the standard container `user:` mechanism must be fully
-   functional.
-2. **Shared-storage access rides on ONE configurable share group** (default
-   GID 2000), carried as a supplementary group (`group_add`) — never on uid
-   matching, never on world-read/world-write, never on chowning customer
-   storage, and never via a root daemon or root entrypoint.
-
-This specification governs the image, the daemon's filesystem behaviour, and
-the identity knobs the installer exposes. The handoff artifact mode itself is
-SAR-R002 (`snapshot-at-rest-hardening.md`, revised by this change); the
-installer verbs are `customer-install-mechanism.md` (CIM), which inherits the
-identity model defined here.
+Standard installation supplies the identity automatically. Customers specify
+connections and a destination without computing IDs or changing permissions.
+Only infrastructure administrators may need overrides. The POSIX managed
+volume profile uses a supplementary group. A private integrated deployment
+can use a private exchange between compatible service accounts. Existing
+storage uses its own authorization policy. Verify effective access.
 
 ## Interfaces
 
@@ -39,10 +25,10 @@ identity model defined here.
 
 | Input | Type | Constraints |
 |---|---|---|
-| selected runtime identity | container `user: <uid>:<gid>` | any NON-root uid (uid != 0); default `10001:10001` from the image `USER`. |
+| selected runtime identity | container `user: <uid>:<gid>` | any NON-root uid (uid != 0); image `signals` (1001:1001), standalone Compose and Helm default 10001:10001. |
 | share group | supplementary GID via `group_add` | ONE group carries shared-storage access; default GID 2000 (`ELEVARQ_SHARE_GID` installer knob). Configurable — the default is a convenience, never load-bearing. |
-| exchange directory | admin-provisioned path | setgid group-writable `2770`, group = the share group. Provisioned by an administrator / the install-time one-shot init — never by the daemon, never by chowning a customer path. |
-| internal store (`/data`) | named volume / mount | usable under ANY selected identity via the same share-group model (RID-R005). |
+| exchange directory | admin-provisioned path | Managed POSIX exchange uses `2770` and the share group. Existing grants must permit the documented operations. Provisioned by an administrator / the install-time one-shot init — never by the daemon, never by chowning a customer path. |
+| internal store (`/data`) | named volume / mount | usable under ANY selected identity with appropriate initialization (RID-R005). |
 
 ### Outputs
 
@@ -50,23 +36,23 @@ identity model defined here.
 |---|---|
 | handoff ZIPs | mode `0640`, group inherited from the setgid exchange dir (SAR-R002). |
 | self-provisioned export dir | mode `2770` (setgid, group-writable, no world access). |
-| probe/diagnostic errors | name the ACTUAL runtime identity (`os.Getuid()`/`os.Getgid()`) and the share-group remedy — never a literal uid. |
+| probe/diagnostic errors | name the ACTUAL runtime identity (`os.Getuid()`/`os.Getgid()`) and safe access guidance — never a literal uid. |
 
 ## Rules
 
 - **RID-R001** — The image declares a DEFAULT non-root identity, uid/gid
-  `10001:10001` (`USER signals`). The default is a convenience, never
+  `1001:1001` (`USER signals`). The default is a convenience, never
   mandatory: no runtime behaviour, check, error message, or artifact may
   depend on the literal uid 10001. Runtime code derives identity from the
   process (`os.Getuid()` / `os.Getgid()`), never from a constant.
-- **RID-R002** — Any customer-selected non-root `uid:gid`, set via the
+- **RID-R002** — Given accessible inputs and initialized private storage, any infrastructure-selected non-root `uid:gid`, set via the
   standard container `user:` mechanism, MUST be fully functional — collect,
   store under `/data`, scheduled export — with no image modification, no
   chown of customer storage, and no root assistance at runtime.
-- **RID-R003** — Shared-storage (exchange-directory) access rides on exactly
+- **RID-R003** — Managed standalone POSIX exchange uses exactly
   ONE configurable share group (default GID 2000; installer knob
   `ELEVARQ_SHARE_GID`). The exchange directory is setgid group-writable mode
-  `2770`, group = the share group. Participants (the Signals runtime identity
+  `2770`, group = the share group. In this profile participants (the Signals runtime identity
   and consumers such as the Analyzer) join via supplementary group membership
   (`group_add`), never by uid matching and never via world-read/world-write.
   Group WRITE on the directory is part of the contract: the Analyzer
@@ -80,24 +66,13 @@ identity model defined here.
   the temp→rename path. A directory the exporter must self-provision
   (destination missing at delivery) is created `2770` setgid — never `0755`,
   never world-anything.
-- **RID-R005** — *(DECISION — `/data` joins the share-group model; see
-  Decision record below)* The internal store directory is group-usable under
-  the SAME single share group: the image ships `/data` owned
-  `10001:<default share GID 2000>`, mode `2770` (setgid), and the default
-  `signals` user is a member of the share group. A fresh named volume copies
-  that image ownership, so the default identity works with zero
-  configuration; ANY selected identity works by joining the share group
-  (`group_add`). When a non-default share GID or identity is selected, the
-  SAME one-shot admin init that provisions the exchange directory
-  re-provisions the data volume (`chgrp <share-gid>` + `chmod 2770`) — one
-  mechanism for both. There is NO root entrypoint and NO runtime self-heal:
-  wrong provisioning fails loud at the data-dir writability preflight
-  (RULE-DDW-*, `data-dir-writable-preflight.md`).
-- **RID-R006** — Every permission/writability check, probe, and diagnostic
-  runs AS the actual selected runtime identity and reports THAT identity;
-  remediation guidance references the selected identity and the share-group
-  fix (`chgrp` + `chmod 2770` setgid / `group_add` / K8s `fsGroup`), never a
-  literal uid and never a blanket `chown 10001`.
+- **RID-R005** — Fresh image-populated private data is owned by the non-root
+  image account, mode 0700. Standalone uses explicit one-shot initialization
+  and disables copy-up for initialized data. Private storage is never mounted
+  into the consumer. Preserve the installed identity for existing private data.
+- **RID-R006** — Probe using the real process identity. Explain the operation,
+  path and safe recovery in ordinary language. Keep actual IDs as diagnostic
+  detail only. Never prescribe changing ownership or broadening permissions.
 - **RID-R007** — Installer binding (`customer-install-mechanism.md`): the
   installer exposes `SIGNALS_UID` / `SIGNALS_GID` (default `10001:10001`) and
   `ELEVARQ_SHARE_GID` (default `2000`). These flow into the generated Compose
@@ -109,9 +84,10 @@ identity model defined here.
 - **RID-R008** — *(wave 2, #1038)* No-installer path: the kit ships a
   standard Docker Compose deployment (`deploy/standalone/docker-compose.yml`
   + `.env.example`) with the SAME identity model and no installer. The same
-  three knobs flow from `.env` into `user:` + `group_add:`; customer inputs
-  (`config.yaml`, CA, the per-database credential files) are mounted
-  read-only; the exchange mounts at the `config.yaml` `export_directory`
+  optional overrides flow into `user:` and `group_add:`. The one-shot
+  reads config and CA inputs read-only and stages private copies so restrictive
+  host defaults work. Re-run it on edits. The daemon mounts staged inputs
+  and per-database credential files read-only; the exchange mounts at the `config.yaml` `export_directory`
   path (host bind directory and named volume are both supported). Storage
   provisioning is an EXPLICITLY ADMINISTRATIVE one-shot `exchange-init`
   service: profile-gated (never started by a plain `up`), pinned to the SAME
@@ -181,14 +157,14 @@ their modes. Mode errors abort delivery before publication.
   rename-retire `0640` handoff ZIPs.
 - **Given** an exchange or data directory NOT writable by the selected
   identity, **when** the daemon preflights, **then** startup fails loud
-  naming the actual uid/gid and the share-group remedy; nothing is chowned
+  naming the actual uid/gid and safe access guidance; nothing is chowned
   and nothing self-heals as root.
 
 ## Failure conditions
 
 | Trigger | Response |
 |---|---|
-| `/data` not writable by the selected identity | startup aborts at the DDW preflight with the actual uid/gid + share-group remedy (never a silent chown, never a root fixup). |
+| `/data` not writable by the selected identity | startup aborts at the DDW preflight with the actual identity and access guidance (never a silent chown, never a root fixup). |
 | exchange dir not writable by the selected identity | startup aborts at the EDW preflight (or the installer stops pre-start, CIM-R005) with the same identity-aware remedy. |
 | container started as uid 0 | the daemon refuses effective uid 0 before loading configuration or opening storage. Only the explicit administrative init runs as root. |
 
@@ -200,72 +176,17 @@ their modes. Mode errors abort delivery before publication.
 - POSIX group semantics are the contract; ACLs MAY additionally be granted by
   an administrator but are never required by Signals.
 
-- **RID-R009** — *(#1039, remote shared storage)* The G5 storage
-  qualification exercises the ACTUAL candidate export path (real daemon,
-  live target, forced collect, requested-cycle ZIP validation — never a
-  bare filesystem write probe) on NFS and SMB/CIFS in three leg classes
-  beyond the default-identity export:
-  - **Identity:** a CUSTOM selected `uid:gid` (non-default, with the share
-    group) is exercised through the backend's identity mapping — NFS squash
-    (`anonuid`/`anongid`) and the CIFS forced `uid=`/`gid=` mount mapping —
-    while the candidate runs as its image identity (the harness never
-    overrides it); the same 0640/share-group/consumer-read assertions as
-    the default legs must pass and the delivered artifact must be OWNED by
-    the selected identity (the mapping proven end to end).
-  - **Denial:** when the backend's mapping/permissions exclude the selected
-    runtime identity, the C7 diagnostic reports the denial FOR THAT
-    identity (RID-R006) and NO requested-cycle ZIP is published; the
-    failure is the documented loud outcome, never a silent skip or a
-    false success.
-  - **Interruption:** with the storage server stopped mid-operation, no new
-    valid `*.zip` for the in-flight/forced request may appear (enforced by
-    the exporter's temp-file + atomic-rename contract,
-    `internal/export/scheduled.go` — a `*.zip` name exists only after a
-    complete write); the daemon survives; after the server returns, a
-    SUBSEQUENT forced cycle publishes a valid ZIP passing the full
-    default-leg assertions. Harness execution is BOUNDED: interruption
-    legs mount NFS/CIFS with soft/timeout options and wrap every probe in
-    `timeout`, so NFS hard-mount D-state blocking and CIFS reconnection
-    stalls can never hang the gate; outage-window assertions read the
-    SERVER-SIDE export root (always reachable) rather than the possibly
-    blocked client mount.
-  The existing default-identity legs and their assertions are unchanged;
-  new legs extend, never replace, the recorded G5 evidence backends.
-
-## Decision record — the `/data` mechanism (RID-R005)
-
-**Chosen:** `/data` joins the share-group model — image default
-`10001:2000 2770` (setgid) + the same one-shot admin init as the exchange
-directory for non-default identities (option (i) of #1036).
-
-Inventory facts the decision rests on:
-
-1. The installer already uses root ONE-SHOT provisioning containers for its
-   own storage (`signals-install.sh provision_credential` runs `-u 0` against
-   the credentials volume) — the mechanism exists; no new machinery and no
-   root daemon.
-2. The data-dir writability preflight (`db.PreflightWritable`) already fails
-   loud at the config-validate phase with an actionable, identity-aware error
-   — wrong provisioning surfaces at boot, so no silent self-heal is needed
-   (self-heal via a root entrypoint is FORBIDDEN).
-3. `db.Open` chmods the SQLite db + WAL/SHM sidecars to `0600` (SAR-R001) and
-   the signing key is `0600` (SAR-R006) — share-group members can traverse
-   `/data` but can never READ store contents or secrets, so group access to
-   the directory does not widen data exposure.
-4. Docker copies image ownership into a FRESH named volume on first use — the
-   `10001:2000 2770` image default makes the zero-config default deployment
-   work with no init step at all.
-
-Rejected alternatives:
-
-- **root-group (gid-0) pattern** (`chown 10001:0` + `g=u`): forces customer
-  workloads to carry supplementary gid 0, conflates the admin group with data
-  access, and creates a SECOND access mechanism beside the share group — the
-  contract is ONE group.
-- **root entrypoint self-heal**: FORBIDDEN (INV-RID-03); a root entrypoint is
-  exactly the posture #1014 rules out.
-- **world-read/world-write modes**: violate INV-RID-02 and the revised
-  SAR-R002.
+- **RID-R009** — Require actual candidate delivery to genuine NFS and SMB
+  mounts. Use a current forced request and prove the exact archive, signature,
+  server receipt, intended reader access and unrelated-account denial.
+  Exercise identity translation separately from process overrides. Preserve
+  0640 and inherited group on POSIX and the configured CIFS presentation.
+  Assert server ownership where promised by policy. A displayed client ID
+  cannot establish authentication or server rights. Preserve existing policy.
+  Test boot denial separately from revocation during operation. Interrupt a
+  real transfer, prove server unavailability, and require recovery on the
+  original mount. Apply independent time limits and fail on missing evidence.
+  The candidate runs non-root without elevated capabilities. See TC-RID-G5-Remote.
 
 ## Traceability
 

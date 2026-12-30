@@ -39,11 +39,7 @@ func PreflightWritable(path string) error {
 	info, err := os.Stat(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return fmt.Errorf("data directory %s does not exist (from database.path %q) — "+
-				"mount a writable volume at it and grant the Signals runtime identity "+
-				"(uid %d) access: share-group model `chgrp <share-gid> %s && chmod 2770 %s` "+
-				"+ run Signals with that group (group_add), or chown it to uid %d; "+
-				"K8s: persistence + securityContext.fsGroup", dir, path, os.Getuid(), dir, dir, os.Getuid())
+			return fmt.Errorf("data directory %s does not exist (from database.path %q). Check that the private volume is mounted read-write for Signals (uid %d)", dir, path, os.Getuid())
 		}
 		return fmt.Errorf("data directory %s is not accessible (from database.path %q): %w", dir, path, err)
 	}
@@ -53,18 +49,10 @@ func PreflightWritable(path string) error {
 
 	probe, err := os.CreateTemp(dir, ".signals-writecheck-*")
 	if err != nil {
-		// RID-R006 (#1036): name the ACTUAL runtime identity and lead with the
-		// share-group remedy — never a literal uid, never a blanket chown.
-		return fmt.Errorf("data directory %s is not writable by the Signals runtime identity "+
-			"(uid %d, from database.path %q) — grant access via the share group "+
-			"(`chgrp <share-gid> %s && chmod 2770 %s` + run Signals with group_add <share-gid>), "+
-			"or chown it to uid %d, or use a named volume; K8s: persistence + "+
-			"securityContext.fsGroup", dir, os.Getuid(), path, dir, dir, os.Getuid())
+		return fmt.Errorf("data directory %s is not writable. Check that the private volume is mounted read-write and accessible to Signals (uid %d, from database.path %q): %w", dir, os.Getuid(), path, err)
 	}
 	name := probe.Name()
-	_ = probe.Close()
-	_ = os.Remove(name)
-	return nil
+	return errors.Join(probe.Close(), os.Remove(name))
 }
 
 // EnsureExportDir creates only missing path components. Existing customer
@@ -137,10 +125,7 @@ func EnsureExportDir(dest string) error {
 // removing a temp file (mode-bit inspection is unreliable under mounts/ACLs).
 func PreflightExportDirWritable(dest string) error {
 	if err := EnsureExportDir(dest); err != nil {
-		return fmt.Errorf("export_dest directory %s could not be created by the Signals runtime "+
-			"identity (uid %d): %w — grant access via the share group (`chgrp <share-gid> %s && "+
-			"chmod 2770 %s` + run Signals with group_add <share-gid>), or chown it to uid %d, or "+
-			"use a named volume; K8s: securityContext.fsGroup", dest, os.Getuid(), err, dest, dest, os.Getuid())
+		return fmt.Errorf("export_dest directory %s could not be created. Check the read-write mount and folder access for Signals (uid %d): %w", dest, os.Getuid(), err)
 	}
 
 	info, err := os.Stat(dest)
@@ -153,17 +138,10 @@ func PreflightExportDirWritable(dest string) error {
 
 	probe, err := os.CreateTemp(dest, ".signals-export-writecheck-*")
 	if err != nil {
-		// RID-R006 (#1036): name the ACTUAL runtime identity; lead with the
-		// share-group remedy (the #1014 shared-storage contract).
-		return fmt.Errorf("export_dest directory %s is not writable by the Signals runtime "+
-			"identity (uid %d) — grant access via the share group (`chgrp <share-gid> %s && "+
-			"chmod 2770 %s` + run Signals with group_add <share-gid>), or chown it to uid %d, or "+
-			"use a named volume; K8s: securityContext.fsGroup", dest, os.Getuid(), dest, dest, os.Getuid())
+		return fmt.Errorf("export_dest directory %s is not writable. Check that the export folder is mounted read-write and allows Signals to create, rename and remove files (uid %d): %w", dest, os.Getuid(), err)
 	}
 	name := probe.Name()
-	_ = probe.Close()
-	_ = os.Remove(name)
-	return nil
+	return errors.Join(probe.Close(), os.Remove(name))
 }
 
 // DB wraps a sql.DB with Elevarq Signals-specific operations.
@@ -227,9 +205,7 @@ func Open(path string, wal bool) (*DB, error) {
 			sqlDB.Close()
 			if strings.Contains(err.Error(), "unable to open database file") {
 				return nil, fmt.Errorf("cannot open database at %s (uid %d) — the data "+
-					"directory %s is not writable; mount a writable volume (chart: "+
-					"persistence + fsGroup; docker: grant the runtime identity access via the share "+
-					"group or chown the mount to it): %w", path, os.Getuid(), filepath.Dir(path), err)
+					"directory %s is not writable. Check the private volume is mounted read-write for Signals: %w", path, os.Getuid(), filepath.Dir(path), err)
 			}
 			return nil, fmt.Errorf("enable WAL at %s: %w", path, err)
 		}
@@ -242,9 +218,7 @@ func Open(path string, wal bool) (*DB, error) {
 			sqlDB.Close()
 			if strings.Contains(err.Error(), "unable to open database file") {
 				return nil, fmt.Errorf("cannot open database at %s (uid %d) — the data "+
-					"directory %s is not writable; mount a writable volume (chart: "+
-					"persistence + fsGroup; docker: grant the runtime identity access via the share "+
-					"group or chown the mount to it): %w", path, os.Getuid(), filepath.Dir(path), err)
+					"directory %s is not writable. Check the private volume is mounted read-write for Signals: %w", path, os.Getuid(), filepath.Dir(path), err)
 			}
 			return nil, fmt.Errorf("initialize database at %s: %w", path, err)
 		}

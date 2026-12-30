@@ -21,6 +21,8 @@ assertions, so the evidence is bound to real execution — not a claim flag.
 """
 import argparse
 import json
+import re
+import os
 import sys
 
 
@@ -34,7 +36,46 @@ def _sha(digest):
     return ""
 
 
-def verify(path, expect_digest, require_assertions, require_backends, require_targets):
+CASES = "bind-022 bind-077 volume nfs smb nfs-custom smb-custom nfs-denial smb-denial nfs-interrupt smb-interrupt".split()
+
+
+def storage(records):
+    """Validate measured values for every leg, including each fault and recovery."""
+    if not isinstance(records, list) or len(records) != len(CASES):
+        raise ValueError("incomplete G5 receipts")
+    requests, snapshots, hashes, cases = set(), set(), set(), set()
+    for r in records:
+        case = r["case"]
+        fs = "nfs4" if case.startswith("nfs") else "cifs" if case.startswith("smb") else "local"
+        if case not in CASES or case in cases or r["fs"] != fs:
+            raise ValueError("wrong or repeated backend")
+        cases.add(case)
+        required = {"c7","signature","read","retire","excluded","policy"}
+        if case.endswith("denial"):
+            required.update(["boot","denied_c7","revoked","absent"])
+        if case.endswith("interrupt"):
+            required.update(["transfer","offline","alive","reconnected"])
+        if sorted(r["checks"]) != sorted(required):
+            raise ValueError(case + ": missing or duplicate assertion")
+        for prefix in (["","fault_"] if case.endswith(("denial","interrupt")) else [""]):
+            for key, used in (("request",requests),("snapshot",snapshots)):
+                val = r[prefix+key]
+                if not isinstance(val,str) or not val.strip() or val in used:
+                    raise ValueError(case + ": stale or missing " + key)
+                used.add(val)
+        custom = case.endswith("custom")
+        if (any(type(r[k]) is not int or r[k] <= 0 for k in ("writer","reader","owner","presented","group")) or
+                r["writer"] == r["reader"] or r["mode"] != "640" or r["group"] != 20001 or
+                r["presented"] != (23105 if custom else r["writer"]) or
+                (fs != "cifs" and r["owner"] != r["presented"]) or
+                (fs == "cifs" and r["owner"] == r["reader"]) or
+                not re.fullmatch("[0-9a-f]{64}", r["sha256"]) or
+                r["sha256"] != r["server_sha256"] or r["sha256"] in hashes):
+            raise ValueError(case + ": incorrect identity, mode or server receipt")
+        hashes.add(r["sha256"])
+
+
+def verify(path, expect_digest, require_assertions, require_backends, require_targets, require_storage=False):
     reasons = []
     try:
         with open(path, "r", encoding="utf-8") as fh:
@@ -47,6 +88,18 @@ def verify(path, expect_digest, require_assertions, require_backends, require_ta
     if not isinstance(ev, dict):
         return ["evidence is not a JSON object"]
 
+    if require_storage or ev.get("gate") == "G5.storage" or require_backends:
+        if (ev.get("gate") != "G5.storage" or ev.get("candidate_image_digest") != expect_digest or
+                not re.fullmatch(r"[^@ ]+@sha256:[0-9a-f]{64}", expect_digest) or
+                ev.get("contract") != 3 or ev.get("backends") != CASES or
+                not os.getenv("HARNESS_SHA") or not os.getenv("RUN_ID") or
+                ev.get("harness") != os.environ["HARNESS_SHA"] or ev.get("run") != os.environ["RUN_ID"]):
+            return ["wrong G5 gate, inventory, harness, execution or backend set"]
+        try:
+            storage(ev.get("records"))
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            return ["invalid G5 receipt: " + str(exc)]
+        require_assertions = ["real_export_written","mode_0640","consumer_read_ok","no_root_no_0777","doctor_c7_ok"]
     want = _sha(expect_digest)
     got = _sha(ev.get("candidate_image_digest", ""))
     if not want:
@@ -90,6 +143,7 @@ def main(argv=None):
     ap.add_argument("--require-backends", default="", help="comma list of backends that must be present")
     ap.add_argument("--require-targets", default="", help="comma list of targets that must be present")
     ap.add_argument("--label", default="provisioning", help="human label for messages")
+    ap.add_argument("--storage", action="store_true")
     args = ap.parse_args(argv)
 
     def _split(s):
@@ -97,7 +151,7 @@ def main(argv=None):
 
     reasons = verify(
         args.evidence, args.expect_digest,
-        _split(args.require_assertions), _split(args.require_backends), _split(args.require_targets),
+        _split(args.require_assertions), _split(args.require_backends), _split(args.require_targets), args.storage,
     )
     if reasons:
         for r in reasons:
