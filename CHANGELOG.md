@@ -6,6 +6,11 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.0.0-rc.3.1]
+
+- Verify BuildKit OCI attestations against their platform image during staging.
+  The application and customer installation instructions are unchanged from RC3.
+
 ## [2.0.0-rc.3]
 
 - Install the packaged Helm application version by default and apply database

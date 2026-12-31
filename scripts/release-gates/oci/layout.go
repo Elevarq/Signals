@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 
@@ -102,13 +103,57 @@ func checkLabels(labels map[string]string, version, revision string) error {
 	return nil
 }
 
+// BuildKit's OCI artifact encoding uses the inline empty JSON descriptor
+// instead of an image config with diff IDs. Its subject is also required to
+// match a runnable child of this index by checkLayout.
+func (dir layout) buildKitArtifact(m v1.Manifest, link string) error {
+	if m.ArtifactType != "application/vnd.docker.attestation.manifest.v1+json" ||
+		m.Subject == nil || m.Subject.Digest.String() != link ||
+		!reflect.DeepEqual(m.Config, v1.DescriptorEmptyJSON) {
+		return fmt.Errorf("invalid BuildKit artifact type, subject or empty config")
+	}
+	subject, err := dir.blob(*m.Subject, v1.MediaTypeImageManifest)
+	if err != nil {
+		return err
+	}
+	subject.Close()
+	for _, layer := range m.Layers {
+		f, err := dir.blob(layer, "application/vnd.in-toto+json")
+		if err != nil {
+			return err
+		}
+		var statement struct {
+			Type          string `json:"_type"`
+			PredicateType string `json:"predicateType"`
+			Predicate     map[string]json.RawMessage
+			Subject       []struct{ Digest map[string]string }
+		}
+		dec := json.NewDecoder(f)
+		valid := dec.Decode(&statement) == nil && dec.Decode(new(any)) == io.EOF
+		f.Close()
+		if !valid || statement.Type != "https://in-toto.io/Statement/v1" ||
+			statement.PredicateType == "" || statement.PredicateType != layer.Annotations["in-toto.io/predicate-type"] ||
+			statement.Predicate == nil || len(statement.Subject) != 1 ||
+			statement.Subject[0].Digest["sha256"] != m.Subject.Digest.Encoded() {
+			return fmt.Errorf("invalid BuildKit statement %s", layer.Digest)
+		}
+	}
+	return nil
+}
+
 func (dir layout) manifest(d v1.Descriptor, version, revision string, attestation bool) (image, error) {
 	var m v1.Manifest
 	if err := dir.document(d, schema.ValidatorMediaTypeManifest, &m); err != nil {
 		return image{}, err
 	}
-	if m.MediaType != v1.MediaTypeImageManifest || len(m.Layers) == 0 || m.Subject != nil || m.ArtifactType != "" {
-		return image{}, fmt.Errorf("unexpected manifest type, subject or empty layer set")
+	if m.MediaType != v1.MediaTypeImageManifest || len(m.Layers) == 0 {
+		return image{}, fmt.Errorf("unexpected manifest type or empty layer set")
+	}
+	if m.Subject != nil || m.ArtifactType != "" {
+		if !attestation {
+			return image{}, fmt.Errorf("unexpected artifact fields on runnable manifest")
+		}
+		return image{}, dir.buildKitArtifact(m, d.Annotations["vnd.docker.reference.digest"])
 	}
 	var cfg v1.Image
 	if err := dir.document(m.Config, schema.ValidatorMediaTypeImageConfig, &cfg); err != nil {
