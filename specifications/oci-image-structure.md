@@ -27,6 +27,12 @@ vulnerability scans, release authorization or the immutable inventory.
   on both, including the approved version and build revision. Distinguish
   BuildKit attestation manifests by their explicit type, unknown platform,
   in-toto layers and link to an actual image. Validate all of their bytes.
+  For legacy attestations require the matching image config and diff IDs.
+  For BuildKit OCI artifacts require the Docker attestation artifact type,
+  a canonical inline OCI empty JSON config and a subject matching the linked
+  runnable manifest by media type, digest and size. Each in-toto statement
+  must name that subject digest and match its predicate annotation.
+  Reject mixed encodings and artifact fields on runnable manifests.
   This structural check makes no statement about attestation authenticity.
 - OCI-R004. Reject unsupported certification claims in release copy. A
   successful result records the repository, digest, version, revision, tag

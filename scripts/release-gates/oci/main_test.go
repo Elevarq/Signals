@@ -144,6 +144,9 @@ func fixtureWithBinaries(t *testing.T, defect string, bins map[string][]byte, re
 			cd["mediaType"] = "application/vnd.docker.container.image.v1+json"
 		}
 		manifest := object{"mediaType": v1.MediaTypeImageManifest, "schemaVersion": 2, "config": cd, "layers": []object{layer}}
+		if defect == "artifact runnable" {
+			manifest["artifactType"] = "application/vnd.docker.attestation.manifest.v1+json"
+		}
 		b := encode(manifest)
 		if defect == "malformed" {
 			b = []byte("{")
@@ -184,9 +187,67 @@ func fixtureWithBinaries(t *testing.T, defect string, bins map[string][]byte, re
 		if defect == "wrong attestation layer" {
 			att["mediaType"] = v1.MediaTypeImageLayerGzip
 		}
-		a := blob(v1.MediaTypeImageManifest, encode(object{"mediaType": v1.MediaTypeImageManifest, "schemaVersion": 2, "config": cfg, "layers": []object{att}}))
+		envelope := object{"mediaType": v1.MediaTypeImageManifest, "schemaVersion": 2, "config": cfg, "layers": []object{att}}
+		if strings.HasPrefix(defect, "artifact") {
+			subj := object{"mediaType": m["mediaType"], "size": m["size"], "digest": ref}
+			empty := v1.DescriptorEmptyJSON
+			envelope["artifactType"] = "application/vnd.docker.attestation.manifest.v1+json"
+			envelope["subject"] = subj
+			switch defect {
+			case "artifact type":
+				envelope["artifactType"] = "other"
+			case "artifact missing type":
+				delete(envelope, "artifactType")
+			case "artifact missing subject":
+				delete(envelope, "subject")
+			case "artifact subject size":
+				subj["size"] = m["size"].(int) + 1
+			case "artifact subject digest":
+				subj["digest"] = digest.FromString("different").String()
+			case "artifact subject media":
+				subj["mediaType"] = v1.MediaTypeImageIndex
+			case "artifact config bytes":
+				empty.Data = []byte("[]")
+			case "artifact config size":
+				empty.Size++
+			case "artifact config digest":
+				empty.Digest = digest.FromString("wrong")
+			case "artifact config type":
+				empty.MediaType = v1.MediaTypeImageConfig
+			}
+			envelope["config"] = empty
+			var layers []object
+			for _, typ := range []string{"https://spdx.dev/Document", "https://slsa.dev/provenance/v1"} {
+				hash := strings.TrimPrefix(ref.(string), "sha256:")
+				if defect == "artifact statement" && len(layers) == 1 {
+					hash = digest.FromString("different").Encoded()
+				}
+				statement := object{"_type": "https://in-toto.io/Statement/v1", "predicateType": typ, "predicate": object{},
+					"subject": []object{{"digest": object{"sha256": hash}}}}
+				if defect == "artifact missing statement subject" {
+					delete(statement, "subject")
+				}
+				b := blob("application/vnd.in-toto+json", encode(statement))
+				if defect == "artifact predicate" {
+					typ = "other"
+				}
+				if defect == "artifact layer" {
+					b["mediaType"] = v1.MediaTypeImageLayerGzip
+				}
+				b["annotations"] = object{"in-toto.io/predicate-type": typ}
+				if defect == "artifact missing predicate annotation" {
+					delete(b, "annotations")
+				}
+				layers = append(layers, b)
+			}
+			envelope["layers"] = layers
+		}
+		a := blob(v1.MediaTypeImageManifest, encode(envelope))
 		a["platform"] = object{"os": "unknown", "architecture": "unknown"}
 		a["annotations"] = object{"vnd.docker.reference.digest": ref, "vnd.docker.reference.type": "attestation-manifest"}
+		if defect == "artifact missing link" {
+			delete(a["annotations"].(object), "vnd.docker.reference.digest")
+		}
 		entries = append(entries, a)
 	}
 	index := object{"schemaVersion": 2, "mediaType": v1.MediaTypeImageIndex, "manifests": entries}
@@ -214,6 +275,24 @@ func TestLayout(t *testing.T) {
 				}
 			} else if err == nil {
 				t.Fatal("accepted invalid layout")
+			}
+		})
+	}
+}
+
+func TestBuildKitArtifact(t *testing.T) {
+	for _, defect := range []string{"", "type", "missing type", "missing subject", "subject size",
+		"subject digest", "subject media", "config bytes", "config size", "config digest",
+		"config type", "statement", "predicate", "layer", "runnable", "missing statement subject",
+		"missing predicate annotation", "missing link"} {
+		t.Run(defect, func(t *testing.T) {
+			dir, sum := fixture(t, "artifact "+defect)
+			got, err := checkLayout(dir, sum, version, revision)
+			if defect == "" && (err != nil || len(got) != 2) {
+				t.Fatalf("valid BuildKit OCI artifacts: %v", err)
+			}
+			if defect != "" && err == nil {
+				t.Fatal("accepted invalid BuildKit artifact")
 			}
 		})
 	}
